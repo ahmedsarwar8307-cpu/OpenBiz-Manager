@@ -1,0 +1,1979 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import Decimal from 'decimal.js';
+import {
+  Archive,
+  Briefcase,
+  Download,
+  Edit3,
+  FileSpreadsheet,
+  FileText,
+  Link2,
+  Lock,
+  Paperclip,
+  Plus,
+  Receipt,
+  Search,
+  Trash2,
+  Unlink,
+  X,
+} from 'lucide-react';
+import type { OpenBizRepository } from '../data/repository';
+import { exportRowsToCsv } from '../lib/csvExport';
+import { CURRENCIES, formatCurrency, getEffectiveDecimalPlaces } from '../lib/currency';
+import type {
+  BusinessWorkspaceSnapshot,
+  DerivedInvoiceBalanceDetails,
+  Expense,
+  Invoice,
+  PaginatedResult,
+  Party,
+  Project,
+  ProjectCost,
+  ProjectCostCategory,
+  ProjectDocumentRecord,
+  ProjectDocumentType,
+  ProjectExpenseLink,
+  ProjectInvoiceLink,
+  ProjectProfitabilitySummary,
+  ProjectStatus,
+  PurchaseBill,
+} from '../types/openbiz';
+
+interface ProjectsViewProps {
+  repo: OpenBizRepository;
+  snapshot: BusinessWorkspaceSnapshot;
+  onRefreshSnapshot: () => Promise<void>;
+}
+
+const PROJECT_STATUSES: Array<{ value: ProjectStatus; label: string }> = [
+  { value: 'planned', label: 'Planned' },
+  { value: 'active', label: 'Active' },
+  { value: 'on_hold', label: 'On Hold' },
+  { value: 'completed', label: 'Completed' },
+  { value: 'cancelled', label: 'Cancelled' },
+];
+
+const COST_CATEGORIES: Array<{ value: ProjectCostCategory; label: string }> = [
+  { value: 'materials', label: 'Materials' },
+  { value: 'installation', label: 'Installation' },
+  { value: 'carriage', label: 'Carriage & Freight' },
+  { value: 'labour', label: 'Labour & Subcontract' },
+  { value: 'other', label: 'Other Direct Cost' },
+];
+
+const DOCUMENT_TYPES: Array<{ value: ProjectDocumentType; label: string }> = [
+  { value: 'contract', label: 'Contract / Agreement' },
+  { value: 'boq', label: 'Bill of Quantities (BOQ)' },
+  { value: 'drawing', label: 'Technical Drawing' },
+  { value: 'delivery_note', label: 'Delivery Note' },
+  { value: 'site_photo', label: 'Site Photo' },
+  { value: 'general', label: 'General Document' },
+];
+
+function formatProjectStatus(status: ProjectStatus): string {
+  return PROJECT_STATUSES.find((s) => s.value === status)?.label ?? status;
+}
+
+function formatCostCategory(cat: ProjectCostCategory): string {
+  return COST_CATEGORIES.find((c) => c.value === cat)?.label ?? cat;
+}
+
+function formatDocType(docType: ProjectDocumentType): string {
+  return DOCUMENT_TYPES.find((d) => d.value === docType)?.label ?? docType;
+}
+
+export const ProjectsView: React.FC<ProjectsViewProps> = ({
+  repo,
+  snapshot,
+  onRefreshSnapshot,
+}) => {
+  const projectsEnabled = snapshot.modules.some((m) => m.moduleKey === 'projects' && m.isEnabled);
+  const baseCurrency = snapshot.business.defaultCurrency;
+  const currencyOpts = useMemo(
+    () => ({
+      decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+      roundingMode: snapshot.settings.roundingMode,
+    }),
+    [snapshot.settings.decimalPlacesOverride, snapshot.settings.roundingMode],
+  );
+  const today = new Date().toISOString().slice(0, 10);
+
+  // Filters & List State
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<ProjectStatus | 'all'>('all');
+  const [partyFilter, setPartyFilter] = useState('all');
+  const [page, setPage] = useState(1);
+
+  const [projectsResult, setProjectsResult] = useState<PaginatedResult<Project> | null>(null);
+  const [profitabilityMap, setProfitabilityMap] = useState<Record<string, ProjectProfitabilitySummary>>({});
+  const [parties, setParties] = useState<Party[]>([]);
+  const [allInvoices, setAllInvoices] = useState<Invoice[]>([]);
+  const [invoiceBalances, setInvoiceBalances] = useState<Record<string, DerivedInvoiceBalanceDetails>>({});
+  const [allInvoiceLinks, setAllInvoiceLinks] = useState<ProjectInvoiceLink[]>([]);
+  const [allExpenses, setAllExpenses] = useState<Expense[]>([]);
+  const [allExpenseLinks, setAllExpenseLinks] = useState<ProjectExpenseLink[]>([]);
+  const [allBills, setAllBills] = useState<PurchaseBill[]>([]);
+
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<'overview' | 'invoices' | 'costs' | 'expenses'>('overview');
+  const [projectCosts, setProjectCosts] = useState<ProjectCost[]>([]);
+  const [projectDocuments, setProjectDocuments] = useState<ProjectDocumentRecord[]>([]);
+
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // Project Create / Edit Modal
+  const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [editingProject, setEditingProject] = useState<Project | null>(null);
+  const [projCode, setProjCode] = useState('');
+  const [projName, setProjName] = useState('');
+  const [projPartyId, setProjPartyId] = useState('');
+  const [projStatus, setProjStatus] = useState<ProjectStatus>('active');
+  const [projStartDate, setProjStartDate] = useState(today);
+  const [projTargetEndDate, setProjTargetEndDate] = useState('');
+  const [projActualEndDate, setProjActualEndDate] = useState('');
+  const [projCurrency, setProjCurrency] = useState(baseCurrency);
+  const [projRate, setProjRate] = useState('1');
+  const [projEstRev, setProjEstRev] = useState('0');
+  const [projEstCost, setProjEstCost] = useState('0');
+  const [projDesc, setProjDesc] = useState('');
+  const [projNotes, setProjNotes] = useState('');
+
+  // Archive Confirmation Modal
+  const [archivingProject, setArchivingProject] = useState<Project | null>(null);
+
+  // Record Project Cost Modal
+  const [costModalOpen, setCostModalOpen] = useState(false);
+  const [costCategory, setCostCategory] = useState<ProjectCostCategory>('materials');
+  const [costDate, setCostDate] = useState(today);
+  const [costDesc, setCostDesc] = useState('');
+  const [costPartyId, setCostPartyId] = useState('');
+  const [costBillId, setCostBillId] = useState('');
+  const [costRef, setCostRef] = useState('');
+  const [costCurrency, setCostCurrency] = useState(baseCurrency);
+  const [costRate, setCostRate] = useState('1');
+  const [costAmount, setCostAmount] = useState('0');
+
+  // Void Project Cost Modal
+  const [voidingCost, setVoidingCost] = useState<ProjectCost | null>(null);
+  const [voidCostReason, setVoidCostReason] = useState('');
+
+  // Link Invoice / Link Expense / Add Document inputs
+  const [invoiceToLink, setInvoiceToLink] = useState('');
+  const [invoiceLinkNotes, setInvoiceLinkNotes] = useState('');
+  const [expenseToLink, setExpenseToLink] = useState('');
+  const [expenseLinkNotes, setExpenseLinkNotes] = useState('');
+
+  const [docModalOpen, setDocModalOpen] = useState(false);
+  const [docTitle, setDocTitle] = useState('');
+  const [docType, setDocType] = useState<ProjectDocumentType>('boq');
+  const [docFileName, setDocFileName] = useState('');
+  const [docMimeType, setDocMimeType] = useState('application/pdf');
+  const [docSizeBytes, setDocSizeBytes] = useState(0);
+  const [docNotes, setDocNotes] = useState('');
+
+  const customerParties = useMemo(
+    () => parties.filter((p) => p.roles.some((r) => r.role === 'customer')),
+    [parties],
+  );
+  const vendorParties = useMemo(
+    () => parties.filter((p) => p.roles.some((r) => r.role === 'vendor')),
+    [parties],
+  );
+  const partyMap = useMemo(() => new Map(parties.map((p) => [p.id, p])), [parties]);
+  const invoiceMap = useMemo(() => new Map(allInvoices.map((i) => [i.id, i])), [allInvoices]);
+  const expenseMap = useMemo(() => new Map(allExpenses.map((e) => [e.id, e])), [allExpenses]);
+  const billMap = useMemo(() => new Map(allBills.map((b) => [b.id, b])), [allBills]);
+
+  const loadWorkspaceData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [
+        projRes,
+        profRes,
+        partiesRes,
+        invRes,
+        invLinksRes,
+        expRes,
+        expLinksRes,
+        billsRes,
+      ] = await Promise.all([
+        repo.queryProjects(snapshot.business.id, {
+          search,
+          status: statusFilter,
+          partyId: partyFilter,
+          page,
+          pageSize: 15,
+        }),
+        repo.getProjectProfitability(snapshot.business.id),
+        repo.queryParties(snapshot.business.id, { role: 'all', status: 'all', pageSize: 300 }),
+        repo.queryInvoices(snapshot.business.id, { pageSize: 300 }),
+        repo.listProjectInvoices(snapshot.business.id),
+        repo.queryExpenses(snapshot.business.id, { status: 'recorded', pageSize: 300 }),
+        repo.listProjectExpenses(snapshot.business.id),
+        repo.queryPurchaseBills(snapshot.business.id, { pageSize: 300 }),
+      ]);
+
+      const invBal = await repo.getInvoiceBalances(
+        snapshot.business.id,
+        invRes.items.map((i) => i.id),
+      );
+
+      setProjectsResult(projRes);
+      setProfitabilityMap(profRes);
+      setParties(partiesRes.items);
+      setAllInvoices(invRes.items);
+      setInvoiceBalances(invBal);
+      setAllInvoiceLinks(invLinksRes);
+      setAllExpenses(expRes.items);
+      setAllExpenseLinks(expLinksRes);
+      setAllBills(billsRes.items);
+
+      setSelectedProjectId((prev) => {
+        if (prev && projRes.items.some((p) => p.id === prev)) return prev;
+        return projRes.items[0]?.id ?? null;
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load projects.');
+    } finally {
+      setLoading(false);
+    }
+  }, [repo, snapshot.business.id, search, statusFilter, partyFilter, page]);
+
+  useEffect(() => {
+    loadWorkspaceData();
+  }, [loadWorkspaceData]);
+
+  const loadSelectedProjectDetails = useCallback(async () => {
+    if (!selectedProjectId) {
+      setProjectCosts([]);
+      setProjectDocuments([]);
+      return;
+    }
+    try {
+      const [costs, docs] = await Promise.all([
+        repo.listProjectCosts(snapshot.business.id, selectedProjectId),
+        repo.listProjectDocuments(snapshot.business.id, selectedProjectId),
+      ]);
+      setProjectCosts(costs);
+      setProjectDocuments(docs);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load project details.');
+    }
+  }, [repo, snapshot.business.id, selectedProjectId]);
+
+  useEffect(() => {
+    loadSelectedProjectDetails();
+  }, [loadSelectedProjectDetails]);
+
+  const selectedProject = useMemo(
+    () => projectsResult?.items.find((p) => p.id === selectedProjectId) ?? null,
+    [projectsResult, selectedProjectId],
+  );
+
+  const selectedSummary = selectedProject ? profitabilityMap[selectedProject.id] ?? null : null;
+
+  const selectedInvoiceLinks = useMemo(
+    () => allInvoiceLinks.filter((l) => l.projectId === selectedProjectId),
+    [allInvoiceLinks, selectedProjectId],
+  );
+
+  const selectedExpenseLinks = useMemo(
+    () => allExpenseLinks.filter((l) => l.projectId === selectedProjectId),
+    [allExpenseLinks, selectedProjectId],
+  );
+
+  const linkedInvoiceIdsAnyProject = useMemo(
+    () => new Set(allInvoiceLinks.map((l) => l.invoiceId)),
+    [allInvoiceLinks],
+  );
+
+  const availableInvoicesToLink = useMemo(
+    () => allInvoices.filter((inv) => !linkedInvoiceIdsAnyProject.has(inv.id) && inv.status !== 'cancelled'),
+    [allInvoices, linkedInvoiceIdsAnyProject],
+  );
+
+  const linkedExpenseIdsAnyProject = useMemo(
+    () => new Set(allExpenseLinks.map((l) => l.expenseId)),
+    [allExpenseLinks],
+  );
+
+  const availableExpensesToLink = useMemo(
+    () => allExpenses.filter((exp) => exp.status === 'recorded' && !linkedExpenseIdsAnyProject.has(exp.id)),
+    [allExpenses, linkedExpenseIdsAnyProject],
+  );
+
+  const kpiTotals = useMemo(() => {
+    const items = projectsResult?.items ?? [];
+    let estCost = new Decimal(0);
+    let actCost = new Decimal(0);
+    let revExTax = new Decimal(0);
+    let cashCollected = new Decimal(0);
+    let profit = new Decimal(0);
+    let activeCount = 0;
+
+    for (const p of items) {
+      if (p.status === 'active' || p.status === 'planned') activeCount += 1;
+      const sum = profitabilityMap[p.id];
+      if (!sum) continue;
+      estCost = estCost.plus(sum.estimatedCostBase || 0);
+      actCost = actCost.plus(sum.actualCost || 0);
+      revExTax = revExTax.plus(sum.revenueExTax || 0);
+      cashCollected = cashCollected.plus(sum.cashCollected || 0);
+      profit = profit.plus(sum.profit || 0);
+    }
+
+    return {
+      activeCount,
+      estCost: estCost.toString(),
+      actCost: actCost.toString(),
+      variance: estCost.minus(actCost).toString(),
+      revExTax: revExTax.toString(),
+      cashCollected: cashCollected.toString(),
+      profit: profit.toString(),
+    };
+  }, [projectsResult, profitabilityMap]);
+
+  const openCreateModal = () => {
+    setEditingProject(null);
+    setProjCode('');
+    setProjName('');
+    setProjPartyId(customerParties[0]?.id ?? '');
+    setProjStatus('active');
+    setProjStartDate(today);
+    setProjTargetEndDate('');
+    setProjActualEndDate('');
+    setProjCurrency(baseCurrency);
+    setProjRate('1');
+    setProjEstRev('0');
+    setProjEstCost('0');
+    setProjDesc('');
+    setProjNotes('');
+    setProjectModalOpen(true);
+  };
+
+  const openEditModal = (project: Project) => {
+    setEditingProject(project);
+    setProjCode(project.projectCode);
+    setProjName(project.name);
+    setProjPartyId(project.partyId ?? '');
+    setProjStatus(project.status);
+    setProjStartDate(project.startDate ?? '');
+    setProjTargetEndDate(project.targetEndDate ?? '');
+    setProjActualEndDate(project.actualEndDate ?? '');
+    setProjCurrency(project.currency);
+    setProjRate(project.exchangeRate);
+    setProjEstRev(project.estimatedRevenue);
+    setProjEstCost(project.estimatedCost);
+    setProjDesc(project.description ?? '');
+    setProjNotes(project.notes ?? '');
+    setProjectModalOpen(true);
+  };
+
+  const handleSaveProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!projName.trim()) {
+      setError('Project name is required.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const saved = await repo.saveProject(
+        snapshot.business.id,
+        {
+          projectCode: projCode.trim() || undefined,
+          name: projName.trim(),
+          description: projDesc.trim() || null,
+          partyId: projPartyId || null,
+          status: projStatus,
+          startDate: projStartDate || null,
+          targetEndDate: projTargetEndDate || null,
+          actualEndDate: projActualEndDate || null,
+          currency: projCurrency,
+          exchangeRate: projCurrency === baseCurrency ? '1' : projRate || '1',
+          estimatedRevenue: projEstRev || '0',
+          estimatedCost: projEstCost || '0',
+          notes: projNotes.trim() || null,
+        },
+        editingProject?.id,
+      );
+      setProjectModalOpen(false);
+      setSelectedProjectId(saved.id);
+      setNotice(`${editingProject ? 'Updated' : 'Created'} project ${saved.projectCode} · ${saved.name}.`);
+      await Promise.all([loadWorkspaceData(), onRefreshSnapshot()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save project.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleArchiveProject = async () => {
+    if (!archivingProject) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await repo.deleteProject(snapshot.business.id, archivingProject.id);
+      setNotice(`Archived project ${archivingProject.projectCode}.`);
+      setArchivingProject(null);
+      await Promise.all([loadWorkspaceData(), onRefreshSnapshot()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to archive project.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLinkInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProject || !invoiceToLink) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await repo.linkProjectInvoice(
+        snapshot.business.id,
+        selectedProject.id,
+        invoiceToLink,
+        invoiceLinkNotes.trim() || undefined,
+      );
+      setInvoiceToLink('');
+      setInvoiceLinkNotes('');
+      setNotice('Linked invoice to project.');
+      await Promise.all([loadWorkspaceData(), onRefreshSnapshot()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to link invoice.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUnlinkInvoice = async (invoiceId: string) => {
+    if (!selectedProject) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await repo.unlinkProjectInvoice(snapshot.business.id, selectedProject.id, invoiceId);
+      setNotice('Unlinked invoice from project.');
+      await Promise.all([loadWorkspaceData(), onRefreshSnapshot()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to unlink invoice.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRecordCost = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProject) return;
+    if (!costDesc.trim()) {
+      setError('Cost description is required.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await repo.recordProjectCost(snapshot.business.id, {
+        projectId: selectedProject.id,
+        costCategory,
+        costDate,
+        description: costDesc.trim(),
+        partyId: costPartyId || null,
+        purchaseBillId: costBillId || null,
+        referenceNo: costRef.trim() || null,
+        transactionCurrency: costCurrency,
+        exchangeRate: costCurrency === baseCurrency ? '1' : costRate || '1',
+        amount: costAmount || '0',
+      });
+      setCostModalOpen(false);
+      setCostDesc('');
+      setCostRef('');
+      setCostAmount('0');
+      setCostPartyId('');
+      setCostBillId('');
+      setNotice(`Recorded ${formatCostCategory(costCategory)} cost on ${selectedProject.projectCode}.`);
+      await Promise.all([loadWorkspaceData(), loadSelectedProjectDetails(), onRefreshSnapshot()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to record project cost.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVoidCost = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!voidingCost) return;
+    if (!voidCostReason.trim()) {
+      setError('Void reason is required for the audit trail.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await repo.voidProjectCost(snapshot.business.id, voidingCost.id, voidCostReason.trim());
+      setVoidingCost(null);
+      setVoidCostReason('');
+      setNotice('Voided project cost entry.');
+      await Promise.all([loadWorkspaceData(), loadSelectedProjectDetails(), onRefreshSnapshot()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to void project cost.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLinkExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProject || !expenseToLink) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await repo.linkProjectExpense(
+        snapshot.business.id,
+        selectedProject.id,
+        expenseToLink,
+        expenseLinkNotes.trim() || undefined,
+      );
+      setExpenseToLink('');
+      setExpenseLinkNotes('');
+      setNotice('Linked operating expense to project.');
+      await Promise.all([loadWorkspaceData(), onRefreshSnapshot()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to link expense.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUnlinkExpense = async (expenseId: string) => {
+    if (!selectedProject) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await repo.unlinkProjectExpense(snapshot.business.id, selectedProject.id, expenseId);
+      setNotice('Unlinked operating expense from project.');
+      await Promise.all([loadWorkspaceData(), onRefreshSnapshot()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to unlink expense.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddDocument = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProject) return;
+    if (!docTitle.trim()) {
+      setError('Document title is required.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await repo.addProjectDocument(snapshot.business.id, {
+        projectId: selectedProject.id,
+        title: docTitle.trim(),
+        documentType: docType,
+        fileName: docFileName.trim() || `${docTitle.trim().toLowerCase().replace(/\s+/g, '-')}.pdf`,
+        mimeType: docMimeType || 'application/pdf',
+        fileSizeBytes: docSizeBytes,
+        notes: docNotes.trim() || null,
+      });
+      setDocModalOpen(false);
+      setDocTitle('');
+      setDocFileName('');
+      setDocSizeBytes(0);
+      setDocNotes('');
+      setNotice('Attached project document record.');
+      await Promise.all([loadSelectedProjectDetails(), onRefreshSnapshot()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to add project document.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteDocument = async (docId: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await repo.deleteProjectDocument(snapshot.business.id, docId);
+      setNotice('Removed project document record.');
+      await Promise.all([loadSelectedProjectDetails(), onRefreshSnapshot()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to remove project document.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const items = projectsResult?.items ?? [];
+    exportRowsToCsv(
+      `${snapshot.business.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-projects.csv`,
+      [
+        'Project Code',
+        'Project Name',
+        'Customer',
+        'Status',
+        `Estimated Revenue (${baseCurrency})`,
+        `Estimated Cost (${baseCurrency})`,
+        `Actual Cost (${baseCurrency})`,
+        `Cost Variance (${baseCurrency})`,
+        `Revenue Ex-Tax (${baseCurrency})`,
+        `Cash Collected (${baseCurrency})`,
+        `Profit (${baseCurrency})`,
+        'Margin %',
+      ],
+      items.map((p) => {
+        const s = profitabilityMap[p.id];
+        return [
+          p.projectCode,
+          p.name,
+          p.partyId ? partyMap.get(p.partyId)?.displayName ?? '' : '',
+          formatProjectStatus(p.status),
+          s?.estimatedRevenueBase ?? '0',
+          s?.estimatedCostBase ?? '0',
+          s?.actualCost ?? '0',
+          s?.costVariance ?? '0',
+          s?.revenueExTax ?? '0',
+          s?.cashCollected ?? '0',
+          s?.profit ?? '0',
+          s?.profitMarginPercent ?? '0.00',
+        ];
+      }),
+    );
+  };
+
+  const filteredBillsForCost = useMemo(() => {
+    if (!costPartyId) return allBills.filter((b) => b.status === 'issued');
+    return allBills.filter((b) => b.status === 'issued' && b.partyId === costPartyId);
+  }, [allBills, costPartyId]);
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+            Projects &amp; Job Costing
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            Track estimated vs. actual costs, multi-invoice billing, categorized job expenses, and profitability in {baseCurrency}.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={!projectsResult?.items.length}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export CSV
+          </button>
+          <button
+            type="button"
+            disabled={!projectsEnabled}
+            onClick={openCreateModal}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 dark:hover:bg-blue-500 disabled:opacity-50"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New Project
+          </button>
+        </div>
+      </div>
+
+      {!projectsEnabled ? (
+        <div className="rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/60 px-4 py-3 text-xs text-amber-900 dark:text-amber-100 flex items-center gap-2">
+          <Lock className="h-4 w-4 shrink-0" />
+          <span>
+            The <strong>Projects</strong> module is disabled for this business. Historical records remain readable, while creating projects, linking invoices/expenses, and recording project costs are blocked until re-enabled in Settings.
+          </span>
+        </div>
+      ) : null}
+
+      {error ? (
+        <div role="alert" className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/60 px-4 py-3 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)} className="text-xs underline">
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
+      {notice ? (
+        <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/50 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} className="text-xs underline">
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Ex-Tax Invoiced Revenue</div>
+          <div className="mt-1.5 text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
+            {formatCurrency(kpiTotals.revExTax, baseCurrency, currencyOpts)}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums-mono">
+            Cash collected: {formatCurrency(kpiTotals.cashCollected, baseCurrency, currencyOpts)}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Actual vs. Estimated Cost</div>
+          <div className="mt-1.5 text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
+            {formatCurrency(kpiTotals.actCost, baseCurrency, currencyOpts)}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums-mono">
+            Budget: {formatCurrency(kpiTotals.estCost, baseCurrency, currencyOpts)}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Net Project Profit (Ex-Tax)</div>
+          <div
+            className={`mt-1.5 text-lg font-semibold tabular-nums-mono ${
+              new Decimal(kpiTotals.profit).gte(0)
+                ? 'text-emerald-700 dark:text-emerald-400'
+                : 'text-red-700 dark:text-red-400'
+            }`}
+          >
+            {formatCurrency(kpiTotals.profit, baseCurrency, currencyOpts)}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums-mono">
+            Variance (Est − Act): {formatCurrency(kpiTotals.variance, baseCurrency, currencyOpts)}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Portfolio Volume</div>
+          <div className="mt-1.5 text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
+            {projectsResult ? `${projectsResult.total} projects` : '—'}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums-mono">
+            {kpiTotals.activeCount} active or planned on page
+          </div>
+        </div>
+      </div>
+
+      {/* Filter Bar */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-wrap items-center gap-3">
+        <div className="relative flex-1 min-w-[200px]">
+          <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
+            placeholder="Search by project code, name, or description..."
+            className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-8 pr-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+          />
+        </div>
+        <select
+          aria-label="Filter by project status"
+          value={statusFilter}
+          onChange={(e) => {
+            setStatusFilter(e.target.value as ProjectStatus | 'all');
+            setPage(1);
+          }}
+          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+        >
+          <option value="all">All Statuses</option>
+          {PROJECT_STATUSES.map((s) => (
+            <option key={s.value} value={s.value}>
+              {s.label}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Filter by customer"
+          value={partyFilter}
+          onChange={(e) => {
+            setPartyFilter(e.target.value);
+            setPage(1);
+          }}
+          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+        >
+          <option value="all">All Customers</option>
+          {customerParties.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.displayName}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Master List Table */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-500 dark:text-slate-400">
+              <tr>
+                <th className="px-4 py-3 font-medium">Project</th>
+                <th className="px-4 py-3 font-medium">Customer</th>
+                <th className="px-4 py-3 font-medium">Status</th>
+                <th className="px-4 py-3 font-medium text-right">Est. Cost</th>
+                <th className="px-4 py-3 font-medium text-right">Actual Cost</th>
+                <th className="px-4 py-3 font-medium text-right">Rev. Ex-Tax</th>
+                <th className="px-4 py-3 font-medium text-right">Collected</th>
+                <th className="px-4 py-3 font-medium text-right">Profit &amp; Margin</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {loading ? (
+                <tr>
+                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                    Loading projects...
+                  </td>
+                </tr>
+              ) : !projectsResult || projectsResult.items.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-4 py-10 text-center text-slate-500 dark:text-slate-400">
+                    No projects found. Create a project to link customer invoices, track job costs, and calculate profitability.
+                  </td>
+                </tr>
+              ) : (
+                projectsResult.items.map((proj) => {
+                  const sum = profitabilityMap[proj.id];
+                  const isSelected = proj.id === selectedProjectId;
+                  const custName = proj.partyId ? partyMap.get(proj.partyId)?.displayName ?? 'Customer' : 'Internal / Unassigned';
+                  const profitPos = sum ? new Decimal(sum.profit).gte(0) : true;
+                  return (
+                    <tr
+                      key={proj.id}
+                      onClick={() => setSelectedProjectId(proj.id)}
+                      className={`cursor-pointer transition-colors ${
+                        isSelected
+                          ? 'bg-blue-50/70 dark:bg-blue-950/30'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <td className="px-4 py-3">
+                        <div className="font-semibold text-slate-900 dark:text-slate-100">
+                          {proj.projectCode} · {proj.name}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums-mono">
+                          {proj.startDate || 'No start'} → {proj.targetEndDate || 'Open target'} · {sum?.linkedInvoiceCount ?? 0} linked invoices
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-slate-700 dark:text-slate-300">{custName}</td>
+                      <td className="px-4 py-3 text-slate-700 dark:text-slate-300">{formatProjectStatus(proj.status)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums-mono text-slate-700 dark:text-slate-300">
+                        {sum ? formatCurrency(sum.estimatedCostBase, baseCurrency, currencyOpts) : '—'}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums-mono text-slate-900 dark:text-slate-100 font-medium">
+                        {sum ? formatCurrency(sum.actualCost, baseCurrency, currencyOpts) : '—'}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums-mono text-slate-900 dark:text-slate-100 font-medium">
+                        {sum ? formatCurrency(sum.revenueExTax, baseCurrency, currencyOpts) : '—'}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums-mono text-slate-600 dark:text-slate-300">
+                        {sum ? formatCurrency(sum.cashCollected, baseCurrency, currencyOpts) : '—'}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums-mono">
+                        <div className={`font-semibold ${profitPos ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'}`}>
+                          {sum ? formatCurrency(sum.profit, baseCurrency, currencyOpts) : '—'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {sum ? `${sum.profitMarginPercent}% margin` : ''}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {projectsResult && projectsResult.totalPages > 1 ? (
+          <div className="flex items-center justify-between px-4 py-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500">
+            <span className="tabular-nums-mono">
+              Page {projectsResult.page} of {projectsResult.totalPages} ({projectsResult.total} total)
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                disabled={page >= projectsResult.totalPages}
+                onClick={() => setPage((p) => p + 1)}
+                className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      {/* Selected Project Detail Workspace */}
+      {selectedProject && selectedSummary ? (
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
+          <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Briefcase className="h-4 w-4 text-slate-500" />
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  {selectedProject.projectCode} · {selectedProject.name}
+                </h2>
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                Customer: {selectedProject.partyId ? partyMap.get(selectedProject.partyId)?.displayName ?? 'Customer' : 'Internal / Unassigned'} · Status: {formatProjectStatus(selectedProject.status)} · Budget Currency: {selectedProject.currency}
+              </div>
+              {selectedProject.description ? (
+                <p className="text-xs text-slate-600 dark:text-slate-300 pt-1">{selectedProject.description}</p>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={!projectsEnabled}
+                onClick={() => openEditModal(selectedProject)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+                Edit Project
+              </button>
+              <button
+                type="button"
+                disabled={!projectsEnabled}
+                onClick={() => setArchivingProject(selectedProject)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 dark:border-red-900 px-3 py-1.5 text-xs font-medium text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/50 disabled:opacity-50"
+              >
+                <Archive className="h-3.5 w-3.5" />
+                Archive
+              </button>
+            </div>
+          </div>
+
+          {/* Detail Tabs */}
+          <div className="flex flex-wrap gap-1 border-b border-slate-200 dark:border-slate-800 pb-2">
+            {(
+              [
+                { id: 'overview', label: 'Overview & Profitability' },
+                { id: 'invoices', label: `Linked Invoices (${selectedInvoiceLinks.length})` },
+                { id: 'costs', label: `Direct Costs (${projectCosts.filter((c) => c.status === 'recorded').length})` },
+                { id: 'expenses', label: `Expenses (${selectedExpenseLinks.length}) & Docs (${projectDocuments.length})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setDetailTab(tab.id)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                  detailTab === tab.id
+                    ? 'bg-slate-900 dark:bg-blue-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Tab 1: Overview & Profitability */}
+          {detailTab === 'overview' ? (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="lg:col-span-6 space-y-4">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Billing vs. Cash Collection (Ex-Tax Profitability Basis)
+                </h3>
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  <div className="flex justify-between px-4 py-2.5">
+                    <span className="text-slate-600 dark:text-slate-400">Estimated Revenue (Budget)</span>
+                    <span className="tabular-nums-mono font-medium">
+                      {formatCurrency(selectedSummary.estimatedRevenueBase, baseCurrency, currencyOpts)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between px-4 py-2.5">
+                    <span className="text-slate-600 dark:text-slate-400">Invoiced Revenue (Ex-Tax)</span>
+                    <span className="tabular-nums-mono font-semibold text-slate-900 dark:text-slate-100">
+                      {formatCurrency(selectedSummary.revenueExTax, baseCurrency, currencyOpts)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between px-4 py-2.5">
+                    <span className="text-slate-600 dark:text-slate-400">Invoiced Tax Total</span>
+                    <span className="tabular-nums-mono text-slate-600 dark:text-slate-300">
+                      {formatCurrency(selectedSummary.invoicedTaxTotal, baseCurrency, currencyOpts)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between px-4 py-2.5">
+                    <span className="text-slate-600 dark:text-slate-400">Invoiced Gross Total</span>
+                    <span className="tabular-nums-mono font-medium">
+                      {formatCurrency(selectedSummary.invoicedGrossTotal, baseCurrency, currencyOpts)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between px-4 py-2.5 bg-slate-50/70 dark:bg-slate-950/40">
+                    <span className="text-slate-600 dark:text-slate-400">Cash Collected (Net Customer Payments)</span>
+                    <span className="tabular-nums-mono font-medium text-emerald-700 dark:text-emerald-400">
+                      {formatCurrency(selectedSummary.cashCollected, baseCurrency, currencyOpts)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between px-4 py-2.5 bg-slate-50/70 dark:bg-slate-950/40">
+                    <span className="text-slate-600 dark:text-slate-400">Outstanding Receivable Due</span>
+                    <span className="tabular-nums-mono font-medium text-amber-700 dark:text-amber-400">
+                      {formatCurrency(selectedSummary.receivableDue, baseCurrency, currencyOpts)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="lg:col-span-6 space-y-4">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Cost Breakdown &amp; Estimated vs. Actual Variance
+                </h3>
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  <div className="flex justify-between px-4 py-2">
+                    <span className="text-slate-600 dark:text-slate-400">Materials</span>
+                    <span className="tabular-nums-mono">{formatCurrency(selectedSummary.materialsCost, baseCurrency, currencyOpts)}</span>
+                  </div>
+                  <div className="flex justify-between px-4 py-2">
+                    <span className="text-slate-600 dark:text-slate-400">Installation</span>
+                    <span className="tabular-nums-mono">{formatCurrency(selectedSummary.installationCost, baseCurrency, currencyOpts)}</span>
+                  </div>
+                  <div className="flex justify-between px-4 py-2">
+                    <span className="text-slate-600 dark:text-slate-400">Carriage &amp; Freight</span>
+                    <span className="tabular-nums-mono">{formatCurrency(selectedSummary.carriageCost, baseCurrency, currencyOpts)}</span>
+                  </div>
+                  <div className="flex justify-between px-4 py-2">
+                    <span className="text-slate-600 dark:text-slate-400">Labour &amp; Subcontract</span>
+                    <span className="tabular-nums-mono">{formatCurrency(selectedSummary.labourCost, baseCurrency, currencyOpts)}</span>
+                  </div>
+                  <div className="flex justify-between px-4 py-2">
+                    <span className="text-slate-600 dark:text-slate-400">Other Direct Costs</span>
+                    <span className="tabular-nums-mono">{formatCurrency(selectedSummary.otherCost, baseCurrency, currencyOpts)}</span>
+                  </div>
+                  <div className="flex justify-between px-4 py-2">
+                    <span className="text-slate-600 dark:text-slate-400">Linked General Expenses</span>
+                    <span className="tabular-nums-mono">{formatCurrency(selectedSummary.linkedExpensesTotal, baseCurrency, currencyOpts)}</span>
+                  </div>
+                  <div className="flex justify-between px-4 py-2.5 font-semibold bg-slate-50/70 dark:bg-slate-950/40">
+                    <span>Actual Cost vs. Estimated ({formatCurrency(selectedSummary.estimatedCostBase, baseCurrency, currencyOpts)})</span>
+                    <span className="tabular-nums-mono">{formatCurrency(selectedSummary.actualCost, baseCurrency, currencyOpts)}</span>
+                  </div>
+                  <div className="flex justify-between px-4 py-2.5">
+                    <span className="text-slate-600 dark:text-slate-400">Cost Variance (Estimated − Actual)</span>
+                    <span
+                      className={`tabular-nums-mono font-semibold ${
+                        new Decimal(selectedSummary.costVariance).gte(0)
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-red-700 dark:text-red-400'
+                      }`}
+                    >
+                      {formatCurrency(selectedSummary.costVariance, baseCurrency, currencyOpts)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between px-4 py-3 font-semibold text-sm">
+                    <span>Project Net Profit &amp; Margin</span>
+                    <span
+                      className={`tabular-nums-mono ${
+                        new Decimal(selectedSummary.profit).gte(0)
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-red-700 dark:text-red-400'
+                      }`}
+                    >
+                      {formatCurrency(selectedSummary.profit, baseCurrency, currencyOpts)} ({selectedSummary.profitMarginPercent}%)
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Tab 2: Linked Invoices */}
+          {detailTab === 'invoices' ? (
+            <div className="space-y-4">
+              <form onSubmit={handleLinkInvoice} className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-3">
+                <div className="flex-1 min-w-[220px]">
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Link Unassigned Invoice to {selectedProject.projectCode}
+                  </label>
+                  <select
+                    value={invoiceToLink}
+                    onChange={(e) => setInvoiceToLink(e.target.value)}
+                    disabled={!projectsEnabled || busy}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
+                  >
+                    <option value="">Select an invoice...</option>
+                    {availableInvoicesToLink.map((inv) => {
+                      const recName =
+                        (inv.partyId ? partyMap.get(inv.partyId)?.displayName : null) ||
+                        inv.partySnapshot?.displayName ||
+                        inv.recipientSnapshot?.displayName ||
+                        'Recipient';
+                      return (
+                        <option key={inv.id} value={inv.id}>
+                          {inv.documentNumber || 'Draft'} · {recName} · {inv.transactionCurrency} {inv.grandTotal} ({inv.status})
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+                <div className="w-56">
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Milestone / Link Note (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={invoiceLinkNotes}
+                    onChange={(e) => setInvoiceLinkNotes(e.target.value)}
+                    disabled={!projectsEnabled || busy}
+                    placeholder="e.g. Phase 1 milestone"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={!projectsEnabled || !invoiceToLink || busy}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white disabled:opacity-40"
+                >
+                  <Link2 className="h-3.5 w-3.5" />
+                  Link Invoice
+                </button>
+              </form>
+
+              <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-500">
+                    <tr>
+                      <th className="px-4 py-2.5 font-medium">Invoice</th>
+                      <th className="px-4 py-2.5 font-medium">Date</th>
+                      <th className="px-4 py-2.5 font-medium">Recipient</th>
+                      <th className="px-4 py-2.5 font-medium">Status</th>
+                      <th className="px-4 py-2.5 font-medium text-right">Subtotal Ex-Tax</th>
+                      <th className="px-4 py-2.5 font-medium text-right">Gross Total</th>
+                      <th className="px-4 py-2.5 font-medium text-right">Paid / Due</th>
+                      <th className="px-4 py-2.5 font-medium text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {selectedInvoiceLinks.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
+                          No invoices linked to this project yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      selectedInvoiceLinks.map((link) => {
+                        const inv = invoiceMap.get(link.invoiceId);
+                        if (!inv) return null;
+                        const bal = invoiceBalances[inv.id];
+                        const recName =
+                          (inv.partyId ? partyMap.get(inv.partyId)?.displayName : null) ||
+                          inv.partySnapshot?.displayName ||
+                          inv.recipientSnapshot?.displayName ||
+                          'Recipient';
+                        return (
+                          <tr key={link.id}>
+                            <td className="px-4 py-2.5 font-medium">
+                              <div className="flex items-center gap-1.5">
+                                <FileSpreadsheet className="h-3.5 w-3.5 text-slate-400" />
+                                <span>{inv.documentNumber || 'Draft Invoice'}</span>
+                              </div>
+                              {link.notes ? <div className="text-[11px] text-slate-500 mt-0.5">{link.notes}</div> : null}
+                            </td>
+                            <td className="px-4 py-2.5 tabular-nums-mono">{inv.issueDate}</td>
+                            <td className="px-4 py-2.5">{recName}</td>
+                            <td className="px-4 py-2.5">
+                              {inv.status} · {bal?.paymentStatus ?? 'unpaid'}
+                            </td>
+                            <td className="px-4 py-2.5 text-right tabular-nums-mono">
+                              {formatCurrency(inv.subtotal, inv.transactionCurrency, currencyOpts)}
+                            </td>
+                            <td className="px-4 py-2.5 text-right tabular-nums-mono font-medium">
+                              {formatCurrency(inv.grandTotal, inv.transactionCurrency, currencyOpts)}
+                            </td>
+                            <td className="px-4 py-2.5 text-right tabular-nums-mono">
+                              <div>Paid: {formatCurrency(bal?.netAmountPaid ?? '0', inv.transactionCurrency, currencyOpts)}</div>
+                              <div className="text-[11px] text-slate-500">
+                                Due: {formatCurrency(bal?.balanceDue ?? inv.grandTotal, inv.transactionCurrency, currencyOpts)}
+                              </div>
+                            </td>
+                            <td className="px-4 py-2.5 text-right">
+                              <button
+                                type="button"
+                                disabled={!projectsEnabled || busy}
+                                onClick={() => handleUnlinkInvoice(inv.id)}
+                                className="inline-flex items-center gap-1 text-xs text-red-600 dark:text-red-400 hover:underline disabled:opacity-40"
+                              >
+                                <Unlink className="h-3 w-3" />
+                                Unlink
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Tab 3: Direct Project Costs */}
+          {detailTab === 'costs' ? (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Categorized direct job costs are immutable financial entries. Use Void with an audit reason to reverse an incorrect entry.
+                </p>
+                <button
+                  type="button"
+                  disabled={!projectsEnabled}
+                  onClick={() => {
+                    setCostCurrency(baseCurrency);
+                    setCostRate('1');
+                    setCostDate(today);
+                    setCostModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Record Cost
+                </button>
+              </div>
+
+              <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-500">
+                    <tr>
+                      <th className="px-4 py-2.5 font-medium">Date</th>
+                      <th className="px-4 py-2.5 font-medium">Category</th>
+                      <th className="px-4 py-2.5 font-medium">Description &amp; Reference</th>
+                      <th className="px-4 py-2.5 font-medium">Vendor / Bill</th>
+                      <th className="px-4 py-2.5 font-medium text-right">Amount</th>
+                      <th className="px-4 py-2.5 font-medium text-right">Base ({baseCurrency})</th>
+                      <th className="px-4 py-2.5 font-medium">Status</th>
+                      <th className="px-4 py-2.5 font-medium text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {projectCosts.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
+                          No direct costs recorded for this project yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      projectCosts.map((cost) => {
+                        const vendorName = cost.partyId ? partyMap.get(cost.partyId)?.displayName : null;
+                        const billDoc = cost.purchaseBillId ? billMap.get(cost.purchaseBillId)?.documentNumber : null;
+                        const isVoided = cost.status === 'voided';
+                        return (
+                          <tr key={cost.id} className={isVoided ? 'opacity-60' : undefined}>
+                            <td className="px-4 py-2.5 tabular-nums-mono">{cost.costDate}</td>
+                            <td className="px-4 py-2.5">{formatCostCategory(cost.costCategory)}</td>
+                            <td className="px-4 py-2.5">
+                              <div className={isVoided ? 'line-through' : 'font-medium text-slate-900 dark:text-slate-100'}>
+                                {cost.description}
+                              </div>
+                              {cost.referenceNo ? (
+                                <div className="text-[11px] text-slate-500">Ref: {cost.referenceNo}</div>
+                              ) : null}
+                              {isVoided && cost.voidReason ? (
+                                <div className="text-[11px] text-red-600 dark:text-red-400">Voided: {cost.voidReason}</div>
+                              ) : null}
+                            </td>
+                            <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">
+                              {vendorName || '—'}
+                              {billDoc ? <div className="text-[11px] text-slate-500">{billDoc}</div> : null}
+                            </td>
+                            <td className="px-4 py-2.5 text-right tabular-nums-mono">
+                              {formatCurrency(cost.amount, cost.transactionCurrency, currencyOpts)}
+                            </td>
+                            <td className="px-4 py-2.5 text-right tabular-nums-mono font-medium">
+                              {formatCurrency(cost.baseAmount, baseCurrency, currencyOpts)}
+                            </td>
+                            <td className="px-4 py-2.5">{isVoided ? 'Voided' : 'Recorded'}</td>
+                            <td className="px-4 py-2.5 text-right">
+                              {!isVoided ? (
+                                <button
+                                  type="button"
+                                  disabled={!projectsEnabled || busy}
+                                  onClick={() => {
+                                    setVoidingCost(cost);
+                                    setVoidCostReason('');
+                                  }}
+                                  className="text-xs text-red-600 dark:text-red-400 hover:underline disabled:opacity-40"
+                                >
+                                  Void
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Tab 4: Linked Expenses & Project Documents */}
+          {detailTab === 'expenses' ? (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Linked Operating Expenses */}
+              <div className="lg:col-span-7 space-y-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Linked Operating Expenses
+                </h3>
+                <form onSubmit={handleLinkExpense} className="flex flex-wrap items-end gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-3">
+                  <div className="flex-1 min-w-[200px]">
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Link Recorded Expense
+                    </label>
+                    <select
+                      value={expenseToLink}
+                      onChange={(e) => setExpenseToLink(e.target.value)}
+                      disabled={!projectsEnabled || busy}
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
+                    >
+                      <option value="">Select expense...</option>
+                      {availableExpensesToLink.map((exp) => (
+                        <option key={exp.id} value={exp.id}>
+                          {exp.documentNumber} · {exp.description} · {exp.transactionCurrency} {exp.totalAmount}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <input
+                    type="text"
+                    value={expenseLinkNotes}
+                    onChange={(e) => setExpenseLinkNotes(e.target.value)}
+                    disabled={!projectsEnabled || busy}
+                    placeholder="Allocation note"
+                    className="w-40 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!projectsEnabled || !expenseToLink || busy}
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-900 dark:bg-blue-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
+                  >
+                    <Link2 className="h-3.5 w-3.5" />
+                    Link
+                  </button>
+                </form>
+
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  {selectedExpenseLinks.length === 0 ? (
+                    <div className="p-4 text-center text-slate-500">No general expenses linked to this project.</div>
+                  ) : (
+                    selectedExpenseLinks.map((link) => {
+                      const exp = expenseMap.get(link.expenseId);
+                      if (!exp) return null;
+                      return (
+                        <div key={link.id} className="p-3 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="font-medium text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                              <Receipt className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                              <span className="truncate">{exp.documentNumber} · {exp.description}</span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums-mono">
+                              {exp.expenseDate} · Base {formatCurrency(exp.baseTotalAmount, baseCurrency, currencyOpts)}
+                              {link.notes ? ` · ${link.notes}` : ''}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={!projectsEnabled || busy}
+                            onClick={() => handleUnlinkExpense(exp.id)}
+                            className="text-xs text-red-600 dark:text-red-400 hover:underline shrink-0 disabled:opacity-40"
+                          >
+                            Unlink
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* Project Documents Metadata */}
+              <div className="lg:col-span-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                    Project Documents
+                  </h3>
+                  <button
+                    type="button"
+                    disabled={!projectsEnabled}
+                    onClick={() => setDocModalOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    <Paperclip className="h-3 w-3" />
+                    Attach
+                  </button>
+                </div>
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  {projectDocuments.length === 0 ? (
+                    <div className="p-4 text-center text-slate-500">No project documents attached yet.</div>
+                  ) : (
+                    projectDocuments.map((doc) => (
+                      <div key={doc.id} className="p-3 flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                            <FileText className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                            <span className="truncate">{doc.title}</span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {formatDocType(doc.documentType)} · {doc.fileName} ({Math.max(1, Math.round(doc.fileSizeBytes / 1024))} KB)
+                          </div>
+                          {doc.notes ? <div className="text-[11px] text-slate-500 mt-0.5">{doc.notes}</div> : null}
+                        </div>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${doc.title}`}
+                          disabled={!projectsEnabled || busy}
+                          onClick={() => handleDeleteDocument(doc.id)}
+                          className="p-1 text-slate-400 hover:text-red-600 disabled:opacity-40"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {/* Create / Edit Project Modal */}
+      {projectModalOpen ? (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto">
+          <form
+            onSubmit={handleSaveProject}
+            className="w-full max-w-xl rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 my-auto"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                {editingProject ? `Edit Project ${editingProject.projectCode}` : 'New Project'}
+              </h2>
+              <button type="button" onClick={() => setProjectModalOpen(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Project Code (leave blank for auto)
+                </label>
+                <input
+                  type="text"
+                  value={projCode}
+                  onChange={(e) => setProjCode(e.target.value)}
+                  placeholder="PRJ-0002"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Status</label>
+                <select
+                  value={projStatus}
+                  onChange={(e) => setProjStatus(e.target.value as ProjectStatus)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                >
+                  {PROJECT_STATUSES.map((s) => (
+                    <option key={s.value} value={s.value}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Project Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={projName}
+                  onChange={(e) => setProjName(e.target.value)}
+                  placeholder="Warehouse Mezzanine Fit-Out"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Customer</label>
+                <select
+                  value={projPartyId}
+                  onChange={(e) => setProjPartyId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                >
+                  <option value="">Internal / No customer</option>
+                  {customerParties.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.displayName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Start Date</label>
+                <input
+                  type="date"
+                  value={projStartDate}
+                  onChange={(e) => setProjStartDate(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Target Completion</label>
+                <input
+                  type="date"
+                  value={projTargetEndDate}
+                  onChange={(e) => setProjTargetEndDate(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Budget Currency</label>
+                <select
+                  value={projCurrency}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setProjCurrency(next);
+                    if (next === baseCurrency) setProjRate('1');
+                  }}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                >
+                  {CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code} — {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Exchange Rate to {baseCurrency}
+                </label>
+                <input
+                  type="number"
+                  step="0.000001"
+                  min="0.000001"
+                  disabled={projCurrency === baseCurrency}
+                  value={projCurrency === baseCurrency ? '1' : projRate}
+                  onChange={(e) => setProjRate(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 tabular-nums-mono disabled:opacity-50"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Estimated Revenue ({projCurrency})
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step={String(10 ** -getEffectiveDecimalPlaces(projCurrency, snapshot.settings.decimalPlacesOverride))}
+                  value={projEstRev}
+                  onChange={(e) => setProjEstRev(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 tabular-nums-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Estimated Cost ({projCurrency})
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step={String(10 ** -getEffectiveDecimalPlaces(projCurrency, snapshot.settings.decimalPlacesOverride))}
+                  value={projEstCost}
+                  onChange={(e) => setProjEstCost(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 tabular-nums-mono"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Description</label>
+                <textarea
+                  rows={2}
+                  value={projDesc}
+                  onChange={(e) => setProjDesc(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Internal Notes</label>
+                <input
+                  type="text"
+                  value={projNotes}
+                  onChange={(e) => setProjNotes(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setProjectModalOpen(false)}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-lg bg-slate-900 dark:bg-blue-600 px-4 py-2 text-xs font-medium text-white disabled:opacity-50"
+              >
+                {busy ? 'Saving...' : editingProject ? 'Save Changes' : 'Create Project'}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
+      {/* Archive Confirmation Modal */}
+      {archivingProject ? (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Archive Project {archivingProject.projectCode}?
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Archiving hides this project from active lists while preserving linked invoices, expenses, and audit records.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setArchivingProject(null)}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleArchiveProject}
+                className="rounded-lg bg-red-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                {busy ? 'Archiving...' : 'Archive Project'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Record Project Cost Modal */}
+      {costModalOpen && selectedProject ? (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto">
+          <form
+            onSubmit={handleRecordCost}
+            className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 my-auto"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Record Project Cost · {selectedProject.projectCode}
+              </h2>
+              <button type="button" onClick={() => setCostModalOpen(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Category *</label>
+                <select
+                  value={costCategory}
+                  onChange={(e) => setCostCategory(e.target.value as ProjectCostCategory)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                >
+                  {COST_CATEGORIES.map((c) => (
+                    <option key={c.value} value={c.value}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Cost Date *</label>
+                <input
+                  type="date"
+                  required
+                  value={costDate}
+                  onChange={(e) => setCostDate(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Description *</label>
+                <input
+                  type="text"
+                  required
+                  value={costDesc}
+                  onChange={(e) => setCostDesc(e.target.value)}
+                  placeholder="On-site rigging and anchor bolting crew"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Vendor (optional)</label>
+                <select
+                  value={costPartyId}
+                  onChange={(e) => {
+                    setCostPartyId(e.target.value);
+                    setCostBillId('');
+                  }}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                >
+                  <option value="">None / Direct cash cost</option>
+                  {vendorParties.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.displayName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Purchase Bill (optional)</label>
+                <select
+                  value={costBillId}
+                  onChange={(e) => setCostBillId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                >
+                  <option value="">None</option>
+                  {filteredBillsForCost.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.documentNumber} · {b.transactionCurrency} {b.grandTotal}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Currency</label>
+                <select
+                  value={costCurrency}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setCostCurrency(next);
+                    if (next === baseCurrency) setCostRate('1');
+                  }}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                >
+                  {CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code} — {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Exchange Rate to {baseCurrency}
+                </label>
+                <input
+                  type="number"
+                  step="0.000001"
+                  min="0.000001"
+                  disabled={costCurrency === baseCurrency}
+                  value={costCurrency === baseCurrency ? '1' : costRate}
+                  onChange={(e) => setCostRate(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 tabular-nums-mono disabled:opacity-50"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Amount ({costCurrency}) *</label>
+                <input
+                  type="number"
+                  required
+                  min="0.001"
+                  step={String(10 ** -getEffectiveDecimalPlaces(costCurrency, snapshot.settings.decimalPlacesOverride))}
+                  value={costAmount}
+                  onChange={(e) => setCostAmount(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 tabular-nums-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Reference No.</label>
+                <input
+                  type="text"
+                  value={costRef}
+                  onChange={(e) => setCostRef(e.target.value)}
+                  placeholder="DC-4410"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setCostModalOpen(false)}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-lg bg-slate-900 dark:bg-blue-600 px-4 py-2 text-xs font-medium text-white disabled:opacity-50"
+              >
+                {busy ? 'Recording...' : 'Record Cost'}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
+      {/* Void Cost Modal */}
+      {voidingCost ? (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleVoidCost}
+            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
+          >
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Void Project Cost</h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Voiding &ldquo;{voidingCost.description}&rdquo; ({formatCurrency(voidingCost.baseAmount, baseCurrency, currencyOpts)}) excludes it from project actual costs while retaining the audit history.
+            </p>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Void Reason *</label>
+              <input
+                type="text"
+                required
+                value={voidCostReason}
+                onChange={(e) => setVoidCostReason(e.target.value)}
+                placeholder="Duplicate entry or vendor cancelled charge"
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setVoidingCost(null)}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-lg bg-red-600 px-3.5 py-2 text-xs font-medium text-white disabled:opacity-50"
+              >
+                {busy ? 'Voiding...' : 'Confirm Void'}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
+      {/* Attach Document Modal */}
+      {docModalOpen && selectedProject ? (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleAddDocument}
+            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Attach Project Document
+              </h2>
+              <button type="button" onClick={() => setDocModalOpen(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Title *</label>
+                <input
+                  type="text"
+                  required
+                  value={docTitle}
+                  onChange={(e) => setDocTitle(e.target.value)}
+                  placeholder="Signed BOQ Revision 2"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Document Type</label>
+                <select
+                  value={docType}
+                  onChange={(e) => setDocType(e.target.value as ProjectDocumentType)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                >
+                  {DOCUMENT_TYPES.map((d) => (
+                    <option key={d.value} value={d.value}>
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Pick Local File (optional)</label>
+                <input
+                  type="file"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) {
+                      setDocFileName(f.name);
+                      setDocMimeType(f.type || 'application/octet-stream');
+                      setDocSizeBytes(f.size);
+                      if (!docTitle.trim()) setDocTitle(f.name.replace(/\.[^.]+$/, ''));
+                    }
+                  }}
+                  className="w-full text-xs text-slate-500"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">File Name</label>
+                <input
+                  type="text"
+                  value={docFileName}
+                  onChange={(e) => setDocFileName(e.target.value)}
+                  placeholder="boq-signed-v2.pdf"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Notes</label>
+                <input
+                  type="text"
+                  value={docNotes}
+                  onChange={(e) => setDocNotes(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDocModalOpen(false)}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-lg bg-slate-900 dark:bg-blue-600 px-3.5 py-2 text-xs font-medium text-white disabled:opacity-50"
+              >
+                {busy ? 'Attaching...' : 'Attach Document'}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+    </div>
+  );
+};

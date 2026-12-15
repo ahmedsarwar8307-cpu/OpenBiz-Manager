@@ -1,0 +1,3615 @@
+import Decimal from 'decimal.js';
+import { getEffectiveDecimalPlaces } from '../lib/currency';
+import {
+  calculateDocumentTotals,
+  calculatePurchaseBillTotals,
+  deriveStage4BusinessReport,
+  type Stage4BusinessReport,
+} from '../lib/salesMath';
+import { getSupabaseClient } from '../lib/supabase';
+import { demoStore } from './demoStore';
+import type {
+  Business,
+  BusinessSettings,
+  BusinessWorkspaceSnapshot,
+  CreateBusinessInput,
+  CreditNote,
+  CreditNoteInput,
+  CreditNoteQueryParams,
+  CustomerPayment,
+  CustomerPaymentInput,
+  CustomerPaymentQueryParams,
+  DerivedInvoiceBalanceDetails,
+  DerivedPaymentStatus,
+  DerivedPurchaseBillBalance,
+  DocumentAsset,
+  DocumentFileRecord,
+  DocumentFooterConfig,
+  DocumentHeaderConfig,
+  DocumentSequence,
+  DocumentTaxLine,
+  DocumentTemplate,
+  Expense,
+  ExpenseCategory,
+  ExpenseInput,
+  ExpenseQueryParams,
+  Invoice,
+  InvoiceInput,
+  InvoiceQueryParams,
+  ModuleKey,
+  OneTimeRecipientSnapshot,
+  PaginatedResult,
+  Party,
+  PartyInput,
+  PartyLedgerSummary,
+  PartyQueryParams,
+  PaymentAllocation,
+  PaymentAllocationInput,
+  PaymentMethod,
+  PaymentRefund,
+  PaymentRefundInput,
+  Product,
+  ProductCategory,
+  ProductInput,
+  ProductQueryParams,
+  Project,
+  ProjectCost,
+  ProjectCostCategory,
+  ProjectCostInput,
+  ProjectDocumentInput,
+  ProjectDocumentRecord,
+  ProjectDocumentType,
+  ProjectExpenseLink,
+  ProjectInput,
+  ProjectInvoiceLink,
+  ProjectProfitabilitySummary,
+  ProjectQueryParams,
+  ProjectStatus,
+  PurchaseBill,
+  PurchaseBillInput,
+  PurchaseBillLineItem,
+  PurchaseBillQueryParams,
+  Quotation,
+  QuotationInput,
+  QuotationQueryParams,
+  QuotationStatus,
+  RefundAllocation,
+  RefundType,
+  RoundingMode,
+  SalesDocumentType,
+  SalesLineItem,
+  Salesperson,
+  SalespersonInput,
+  SalespersonQueryParams,
+  SavedFilter,
+  Stage5ReportFilters,
+  StampSignaturePlacement,
+  TaxRate,
+  TaxType,
+  Unit,
+  VendorPayment,
+  VendorPaymentAllocation,
+  VendorPaymentAllocationInput,
+  VendorPaymentInput,
+  VendorPaymentQueryParams,
+  VendorPaymentRefund,
+  VendorPaymentRefundInput,
+  VendorRefundAllocation,
+  WorkspaceMode,
+} from '../types/openbiz';
+
+function requireSupabase() {
+  const client = getSupabaseClient();
+  if (!client) {
+    throw new Error('Supabase environment variables are not configured.');
+  }
+  return client;
+}
+
+function sanitizePostgrestSearch(raw: string): string {
+  return raw.trim().replace(/[,()%*\\]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+export function base64ToPdfBlob(base64: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: 'application/pdf' });
+}
+
+function mapLineItemRow(row: Record<string, unknown>): SalesLineItem {
+  return {
+    id: String(row.id),
+    businessId: String(row.business_id),
+    lineOrder: Number(row.line_order ?? 0),
+    productId: row.product_id ? String(row.product_id) : null,
+    itemType: row.item_type as SalesLineItem['itemType'],
+    sku: row.sku ? String(row.sku) : null,
+    description: String(row.description),
+    quantity: String(row.quantity),
+    unitId: row.unit_id ? String(row.unit_id) : null,
+    unitSymbol: row.unit_symbol ? String(row.unit_symbol) : null,
+    unitPrice: String(row.unit_price),
+    discountType: row.discount_type as SalesLineItem['discountType'],
+    discountValue: String(row.discount_value ?? '0'),
+    discountAmount: String(row.discount_amount ?? '0'),
+    taxRateId: row.tax_rate_id ? String(row.tax_rate_id) : null,
+    taxRateName: row.tax_rate_name ? String(row.tax_rate_name) : null,
+    taxType: row.tax_type as TaxType,
+    taxRatePercent: String(row.tax_rate_percent ?? '0'),
+    lineSubtotal: String(row.line_subtotal ?? '0'),
+    lineTaxAmount: String(row.line_tax_amount ?? '0'),
+    lineTotal: String(row.line_total ?? '0'),
+  };
+}
+
+function mapTaxLineRow(row: Record<string, unknown>): DocumentTaxLine {
+  return {
+    taxRateId: row.tax_rate_id ? String(row.tax_rate_id) : null,
+    taxName: String(row.tax_name),
+    taxType: row.tax_type as TaxType,
+    ratePercent: String(row.rate_percent),
+    taxableAmount: String(row.taxable_amount),
+    taxAmount: String(row.tax_amount),
+  };
+}
+
+function mapTemplateRow(t: Record<string, unknown>): DocumentTemplate {
+  const docType = (t.document_type as DocumentTemplate['documentType']) || 'invoice';
+  const rawHeader = (t.header_config as Record<string, unknown> | null) ?? {};
+  const rawFooter = (t.footer_config as Record<string, unknown> | null) ?? {};
+  return {
+    id: String(t.id),
+    businessId: String(t.business_id),
+    documentType: docType,
+    name: String(t.name),
+    layoutKey: (t.layout_key as DocumentTemplate['layoutKey']) || 'classic_ledger',
+    showLogo: Boolean(t.show_logo ?? true),
+    showLetterhead: Boolean(t.show_letterhead ?? false),
+    showStamp: Boolean(t.show_stamp ?? false),
+    showSignature: Boolean(t.show_signature ?? false),
+    headerConfig: {
+      customHeading: typeof rawHeader.customHeading === 'string' ? rawHeader.customHeading : '',
+      subtitleText: typeof rawHeader.subtitleText === 'string' ? rawHeader.subtitleText : '',
+      showTaxId: rawHeader.showTaxId !== false,
+      showContact: rawHeader.showContact !== false,
+    },
+    footerConfig: {
+      footerText:
+        typeof rawFooter.footerText === 'string'
+          ? rawFooter.footerText
+          : docType === 'quotation'
+            ? 'Thank you for considering our quotation.'
+            : 'Thank you for your business.',
+      showPageNumbers: rawFooter.showPageNumbers !== false,
+    },
+    marginTopMm: Number(t.margin_top_mm ?? 15),
+    marginRightMm: Number(t.margin_right_mm ?? 15),
+    marginBottomMm: Number(t.margin_bottom_mm ?? 15),
+    marginLeftMm: Number(t.margin_left_mm ?? 15),
+    stampPlacement: (t.stamp_placement as StampSignaturePlacement) || 'totals_left',
+    signaturePlacement: (t.signature_placement as StampSignaturePlacement) || 'totals_right',
+    isDefault: Boolean(t.is_default),
+  };
+}
+
+function normalizeRecipientInput(rec?: OneTimeRecipientSnapshot | null): OneTimeRecipientSnapshot {
+  const displayName = rec?.displayName?.trim() || '';
+  if (!displayName) {
+    throw new Error('Recipient name is required when no existing customer is selected.');
+  }
+  return {
+    displayName,
+    legalName: rec?.legalName?.trim() || null,
+    email: rec?.email?.trim() || null,
+    phone: rec?.phone?.trim() || null,
+    taxId: rec?.taxId?.trim() || null,
+    billingAddress: rec?.billingAddress?.trim() || null,
+  };
+}
+
+function mapQuotationRow(q: Record<string, unknown>, taxLines: DocumentTaxLine[] = []): Quotation {
+  const rawItems = Array.isArray(q.quotation_items) ? (q.quotation_items as Record<string, unknown>[]) : [];
+  rawItems.sort((a, b) => Number(a.line_order ?? 0) - Number(b.line_order ?? 0));
+  return {
+    id: String(q.id),
+    businessId: String(q.business_id),
+    documentNumber: q.document_number ? String(q.document_number) : null,
+    status: q.status as QuotationStatus,
+    partyId: q.party_id ? String(q.party_id) : null,
+    recipientSnapshot: (q.recipient_snapshot as OneTimeRecipientSnapshot | null) ?? null,
+    salespersonId: q.salesperson_id ? String(q.salesperson_id) : null,
+    templateId: q.template_id ? String(q.template_id) : null,
+    issueDate: String(q.issue_date),
+    expiryDate: q.expiry_date ? String(q.expiry_date) : null,
+    transactionCurrency: String(q.transaction_currency),
+    baseCurrency: String(q.base_currency),
+    exchangeRate: String(q.exchange_rate),
+    subtotal: String(q.subtotal),
+    discountTotal: String(q.discount_total),
+    taxTotal: String(q.tax_total),
+    grandTotal: String(q.grand_total),
+    baseGrandTotal: String(q.base_grand_total),
+    notes: q.notes ? String(q.notes) : null,
+    terms: q.terms ? String(q.terms) : null,
+    businessSnapshot: (q.business_snapshot as Quotation['businessSnapshot']) ?? null,
+    partySnapshot: (q.party_snapshot as Quotation['partySnapshot']) ?? null,
+    convertedInvoiceId: q.converted_invoice_id ? String(q.converted_invoice_id) : null,
+    lockedAt: q.locked_at ? String(q.locked_at) : null,
+    cancelledAt: q.cancelled_at ? String(q.cancelled_at) : null,
+    cancelReason: q.cancel_reason ? String(q.cancel_reason) : null,
+    createdAt: String(q.created_at),
+    updatedAt: String(q.updated_at),
+    items: rawItems.map(mapLineItemRow),
+    taxLines,
+  };
+}
+
+function mapInvoiceRow(inv: Record<string, unknown>, taxLines: DocumentTaxLine[] = []): Invoice {
+  const rawItems = Array.isArray(inv.invoice_items) ? (inv.invoice_items as Record<string, unknown>[]) : [];
+  rawItems.sort((a, b) => Number(a.line_order ?? 0) - Number(b.line_order ?? 0));
+  return {
+    id: String(inv.id),
+    businessId: String(inv.business_id),
+    documentNumber: inv.document_number ? String(inv.document_number) : null,
+    status: inv.status as Invoice['status'],
+    partyId: inv.party_id ? String(inv.party_id) : null,
+    recipientSnapshot: (inv.recipient_snapshot as OneTimeRecipientSnapshot | null) ?? null,
+    salespersonId: inv.salesperson_id ? String(inv.salesperson_id) : null,
+    sourceQuotationId: inv.source_quotation_id ? String(inv.source_quotation_id) : null,
+    templateId: inv.template_id ? String(inv.template_id) : null,
+    issueDate: String(inv.issue_date),
+    dueDate: inv.due_date ? String(inv.due_date) : null,
+    transactionCurrency: String(inv.transaction_currency),
+    baseCurrency: String(inv.base_currency),
+    exchangeRate: String(inv.exchange_rate),
+    subtotal: String(inv.subtotal),
+    discountTotal: String(inv.discount_total),
+    taxTotal: String(inv.tax_total),
+    grandTotal: String(inv.grand_total),
+    baseGrandTotal: String(inv.base_grand_total),
+    notes: inv.notes ? String(inv.notes) : null,
+    terms: inv.terms ? String(inv.terms) : null,
+    businessSnapshot: (inv.business_snapshot as Invoice['businessSnapshot']) ?? null,
+    partySnapshot: (inv.party_snapshot as Invoice['partySnapshot']) ?? null,
+    lockedAt: inv.locked_at ? String(inv.locked_at) : null,
+    cancelledAt: inv.cancelled_at ? String(inv.cancelled_at) : null,
+    cancelReason: inv.cancel_reason ? String(inv.cancel_reason) : null,
+    createdAt: String(inv.created_at),
+    updatedAt: String(inv.updated_at),
+    items: rawItems.map(mapLineItemRow),
+    taxLines,
+  };
+}
+
+function mapPurchaseBillItemRow(row: Record<string, unknown>): PurchaseBillLineItem {
+  return {
+    id: String(row.id),
+    businessId: String(row.business_id),
+    lineOrder: Number(row.line_order ?? 0),
+    productId: row.product_id ? String(row.product_id) : null,
+    itemType: row.item_type as PurchaseBillLineItem['itemType'],
+    sku: row.sku ? String(row.sku) : null,
+    description: String(row.description),
+    quantity: String(row.quantity),
+    unitId: row.unit_id ? String(row.unit_id) : null,
+    unitSymbol: row.unit_symbol ? String(row.unit_symbol) : null,
+    unitCost: String(row.unit_cost),
+    discountType: row.discount_type as PurchaseBillLineItem['discountType'],
+    discountValue: String(row.discount_value ?? '0'),
+    discountAmount: String(row.discount_amount ?? '0'),
+    taxRateId: row.tax_rate_id ? String(row.tax_rate_id) : null,
+    taxRateName: row.tax_rate_name ? String(row.tax_rate_name) : null,
+    taxType: row.tax_type as TaxType,
+    taxRatePercent: String(row.tax_rate_percent ?? '0'),
+    lineSubtotal: String(row.line_subtotal ?? '0'),
+    lineTaxAmount: String(row.line_tax_amount ?? '0'),
+    lineTotal: String(row.line_total ?? '0'),
+  };
+}
+
+function mapPurchaseBillRow(pb: Record<string, unknown>, taxLines: DocumentTaxLine[] = []): PurchaseBill {
+  const rawItems = Array.isArray(pb.purchase_bill_items) ? (pb.purchase_bill_items as Record<string, unknown>[]) : [];
+  rawItems.sort((a, b) => Number(a.line_order ?? 0) - Number(b.line_order ?? 0));
+  return {
+    id: String(pb.id),
+    businessId: String(pb.business_id),
+    documentNumber: pb.document_number ? String(pb.document_number) : null,
+    vendorBillNumber: pb.vendor_bill_number ? String(pb.vendor_bill_number) : null,
+    status: pb.status as PurchaseBill['status'],
+    partyId: String(pb.party_id),
+    issueDate: String(pb.issue_date),
+    dueDate: pb.due_date ? String(pb.due_date) : null,
+    transactionCurrency: String(pb.transaction_currency),
+    baseCurrency: String(pb.base_currency),
+    exchangeRate: String(pb.exchange_rate),
+    subtotal: String(pb.subtotal),
+    discountTotal: String(pb.discount_total),
+    taxTotal: String(pb.tax_total),
+    grandTotal: String(pb.grand_total),
+    baseGrandTotal: String(pb.base_grand_total),
+    notes: pb.notes ? String(pb.notes) : null,
+    terms: pb.terms ? String(pb.terms) : null,
+    businessSnapshot: (pb.business_snapshot as PurchaseBill['businessSnapshot']) ?? null,
+    partySnapshot: (pb.party_snapshot as PurchaseBill['partySnapshot']) ?? null,
+    lockedAt: pb.locked_at ? String(pb.locked_at) : null,
+    cancelledAt: pb.cancelled_at ? String(pb.cancelled_at) : null,
+    cancelReason: pb.cancel_reason ? String(pb.cancel_reason) : null,
+    createdAt: String(pb.created_at),
+    updatedAt: String(pb.updated_at),
+    items: rawItems.map(mapPurchaseBillItemRow),
+    taxLines,
+  };
+}
+
+function mapCustomerPaymentRow(p: Record<string, unknown>): CustomerPayment {
+  const rawAllocs = Array.isArray(p.payment_allocations) ? (p.payment_allocations as Record<string, unknown>[]) : [];
+  return {
+    id: String(p.id),
+    businessId: String(p.business_id),
+    documentNumber: String(p.document_number),
+    partyId: String(p.party_id),
+    paymentDate: String(p.payment_date),
+    transactionCurrency: String(p.transaction_currency),
+    baseCurrency: String(p.base_currency),
+    exchangeRate: String(p.exchange_rate),
+    amount: String(p.amount),
+    baseAmount: String(p.base_amount),
+    paymentMethod: p.payment_method as PaymentMethod,
+    referenceNo: p.reference_no ? String(p.reference_no) : null,
+    notes: p.notes ? String(p.notes) : null,
+    status: p.status as CustomerPayment['status'],
+    createdAt: String(p.created_at),
+    updatedAt: String(p.updated_at),
+    allocations: rawAllocs.map((a): PaymentAllocation => ({
+      id: String(a.id),
+      businessId: String(a.business_id),
+      paymentId: String(a.payment_id),
+      invoiceId: String(a.invoice_id),
+      allocatedAmount: String(a.allocated_amount),
+      createdAt: String(a.created_at),
+    })),
+  };
+}
+
+function mapPaymentRefundRow(r: Record<string, unknown>): PaymentRefund {
+  const rawAllocs = Array.isArray(r.refund_allocations) ? (r.refund_allocations as Record<string, unknown>[]) : [];
+  return {
+    id: String(r.id),
+    businessId: String(r.business_id),
+    refundNumber: String(r.refund_number),
+    originalPaymentId: String(r.original_payment_id),
+    refundType: r.refund_type as RefundType,
+    refundDate: String(r.refund_date),
+    amount: String(r.amount),
+    baseAmount: String(r.base_amount),
+    unallocatedRefundAmount: String(r.unallocated_refund_amount ?? '0'),
+    paymentMethod: r.payment_method as PaymentMethod,
+    referenceNo: r.reference_no ? String(r.reference_no) : null,
+    reason: String(r.reason),
+    status: r.status as PaymentRefund['status'],
+    voidedAt: r.voided_at ? String(r.voided_at) : null,
+    voidReason: r.void_reason ? String(r.void_reason) : null,
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+    allocations: rawAllocs.map((a): RefundAllocation => ({
+      id: String(a.id),
+      businessId: String(a.business_id),
+      paymentRefundId: String(a.payment_refund_id),
+      originalPaymentAllocationId: String(a.original_payment_allocation_id),
+      invoiceId: String(a.invoice_id),
+      refundedAmount: String(a.refunded_amount),
+      createdAt: String(a.created_at),
+    })),
+  };
+}
+
+function mapCreditNoteRow(c: Record<string, unknown>): CreditNote {
+  return {
+    id: String(c.id),
+    businessId: String(c.business_id),
+    documentNumber: String(c.document_number),
+    status: c.status as CreditNote['status'],
+    partyId: String(c.party_id),
+    invoiceId: c.invoice_id ? String(c.invoice_id) : null,
+    issueDate: String(c.issue_date),
+    transactionCurrency: String(c.transaction_currency),
+    baseCurrency: String(c.base_currency),
+    exchangeRate: String(c.exchange_rate),
+    totalAmount: String(c.total_amount),
+    baseTotalAmount: String(c.base_total_amount),
+    reason: String(c.reason),
+    lockedAt: String(c.locked_at),
+    voidedAt: c.voided_at ? String(c.voided_at) : null,
+    voidReason: c.void_reason ? String(c.void_reason) : null,
+    createdAt: String(c.created_at),
+    updatedAt: String(c.updated_at),
+  };
+}
+
+function mapVendorPaymentRow(p: Record<string, unknown>): VendorPayment {
+  const rawAllocs = Array.isArray(p.vendor_payment_allocations)
+    ? (p.vendor_payment_allocations as Record<string, unknown>[])
+    : [];
+  return {
+    id: String(p.id),
+    businessId: String(p.business_id),
+    documentNumber: String(p.document_number),
+    partyId: String(p.party_id),
+    paymentDate: String(p.payment_date),
+    transactionCurrency: String(p.transaction_currency),
+    baseCurrency: String(p.base_currency),
+    exchangeRate: String(p.exchange_rate),
+    amount: String(p.amount),
+    baseAmount: String(p.base_amount),
+    paymentMethod: p.payment_method as PaymentMethod,
+    referenceNo: p.reference_no ? String(p.reference_no) : null,
+    notes: p.notes ? String(p.notes) : null,
+    status: p.status as VendorPayment['status'],
+    createdAt: String(p.created_at),
+    updatedAt: String(p.updated_at),
+    allocations: rawAllocs.map((a): VendorPaymentAllocation => ({
+      id: String(a.id),
+      businessId: String(a.business_id),
+      vendorPaymentId: String(a.vendor_payment_id),
+      purchaseBillId: String(a.purchase_bill_id),
+      allocatedAmount: String(a.allocated_amount),
+      createdAt: String(a.created_at),
+    })),
+  };
+}
+
+function mapVendorRefundRow(r: Record<string, unknown>): VendorPaymentRefund {
+  const rawAllocs = Array.isArray(r.vendor_refund_allocations)
+    ? (r.vendor_refund_allocations as Record<string, unknown>[])
+    : [];
+  return {
+    id: String(r.id),
+    businessId: String(r.business_id),
+    refundNumber: String(r.refund_number),
+    originalVendorPaymentId: String(r.original_vendor_payment_id),
+    refundType: r.refund_type as RefundType,
+    refundDate: String(r.refund_date),
+    amount: String(r.amount),
+    baseAmount: String(r.base_amount),
+    unallocatedRefundAmount: String(r.unallocated_refund_amount ?? '0'),
+    paymentMethod: r.payment_method as PaymentMethod,
+    referenceNo: r.reference_no ? String(r.reference_no) : null,
+    reason: String(r.reason),
+    status: r.status as VendorPaymentRefund['status'],
+    voidedAt: r.voided_at ? String(r.voided_at) : null,
+    voidReason: r.void_reason ? String(r.void_reason) : null,
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+    allocations: rawAllocs.map((a): VendorRefundAllocation => ({
+      id: String(a.id),
+      businessId: String(a.business_id),
+      vendorPaymentRefundId: String(a.vendor_payment_refund_id),
+      originalVendorPaymentAllocationId: String(a.original_vendor_payment_allocation_id),
+      purchaseBillId: String(a.purchase_bill_id),
+      refundedAmount: String(a.refunded_amount),
+      createdAt: String(a.created_at),
+    })),
+  };
+}
+
+function mapExpenseRow(e: Record<string, unknown>): Expense {
+  return {
+    id: String(e.id),
+    businessId: String(e.business_id),
+    documentNumber: String(e.document_number),
+    categoryId: String(e.category_id),
+    partyId: e.party_id ? String(e.party_id) : null,
+    expenseDate: String(e.expense_date),
+    paymentMethod: e.payment_method as PaymentMethod,
+    referenceNo: e.reference_no ? String(e.reference_no) : null,
+    transactionCurrency: String(e.transaction_currency),
+    baseCurrency: String(e.base_currency),
+    exchangeRate: String(e.exchange_rate),
+    subtotal: String(e.subtotal),
+    taxRateId: e.tax_rate_id ? String(e.tax_rate_id) : null,
+    taxRateName: e.tax_rate_name ? String(e.tax_rate_name) : null,
+    taxAmount: String(e.tax_amount),
+    totalAmount: String(e.total_amount),
+    baseTotalAmount: String(e.base_total_amount),
+    description: String(e.description),
+    receiptFileName: e.receipt_file_name ? String(e.receipt_file_name) : null,
+    receiptStoragePath: e.receipt_storage_path ? String(e.receipt_storage_path) : null,
+    status: e.status as Expense['status'],
+    voidedAt: e.voided_at ? String(e.voided_at) : null,
+    voidReason: e.void_reason ? String(e.void_reason) : null,
+    createdAt: String(e.created_at),
+    updatedAt: String(e.updated_at),
+  };
+}
+
+function mapProjectRow(p: Record<string, unknown>): Project {
+  return {
+    id: String(p.id),
+    businessId: String(p.business_id),
+    projectCode: String(p.project_code),
+    name: String(p.name),
+    description: p.description ? String(p.description) : null,
+    partyId: p.party_id ? String(p.party_id) : null,
+    status: p.status as ProjectStatus,
+    startDate: p.start_date ? String(p.start_date) : null,
+    targetEndDate: p.target_end_date ? String(p.target_end_date) : null,
+    actualEndDate: p.actual_end_date ? String(p.actual_end_date) : null,
+    currency: String(p.currency),
+    exchangeRate: String(p.exchange_rate ?? '1'),
+    estimatedRevenue: String(p.estimated_revenue ?? '0'),
+    estimatedCost: String(p.estimated_cost ?? '0'),
+    notes: p.notes ? String(p.notes) : null,
+    createdAt: String(p.created_at),
+    updatedAt: String(p.updated_at),
+    deletedAt: p.deleted_at ? String(p.deleted_at) : null,
+  };
+}
+
+function mapProjectCostRow(c: Record<string, unknown>): ProjectCost {
+  return {
+    id: String(c.id),
+    businessId: String(c.business_id),
+    projectId: String(c.project_id),
+    costCategory: c.cost_category as ProjectCostCategory,
+    costDate: String(c.cost_date),
+    description: String(c.description),
+    partyId: c.party_id ? String(c.party_id) : null,
+    purchaseBillId: c.purchase_bill_id ? String(c.purchase_bill_id) : null,
+    referenceNo: c.reference_no ? String(c.reference_no) : null,
+    transactionCurrency: String(c.transaction_currency),
+    baseCurrency: String(c.base_currency),
+    exchangeRate: String(c.exchange_rate ?? '1'),
+    amount: String(c.amount),
+    baseAmount: String(c.base_amount),
+    status: c.status as ProjectCost['status'],
+    voidedAt: c.voided_at ? String(c.voided_at) : null,
+    voidReason: c.void_reason ? String(c.void_reason) : null,
+    createdAt: String(c.created_at),
+    updatedAt: String(c.updated_at),
+  };
+}
+
+function mapProjectProfitabilityRow(row: Record<string, unknown>): ProjectProfitabilitySummary {
+  return {
+    projectId: String(row.project_id),
+    baseCurrency: String(row.base_currency),
+    estimatedRevenueBase: String(row.estimated_revenue_base ?? '0'),
+    estimatedCostBase: String(row.estimated_cost_base ?? '0'),
+    linkedInvoiceCount: Number(row.linked_invoice_count ?? 0),
+    revenueExTax: String(row.revenue_ex_tax ?? '0'),
+    invoicedTaxTotal: String(row.invoiced_tax_total ?? '0'),
+    invoicedGrossTotal: String(row.invoiced_gross_total ?? '0'),
+    cashCollected: String(row.cash_collected ?? '0'),
+    receivableDue: String(row.receivable_due ?? '0'),
+    materialsCost: String(row.materials_cost ?? '0'),
+    installationCost: String(row.installation_cost ?? '0'),
+    carriageCost: String(row.carriage_cost ?? '0'),
+    labourCost: String(row.labour_cost ?? '0'),
+    otherCost: String(row.other_cost ?? '0'),
+    directCostsTotal: String(row.direct_costs_total ?? '0'),
+    linkedExpensesTotal: String(row.linked_expenses_total ?? '0'),
+    actualCost: String(row.actual_cost ?? '0'),
+    costVariance: String(row.cost_variance ?? '0'),
+    profit: String(row.profit ?? '0'),
+    profitMarginPercent: String(row.profit_margin_percent ?? '0.00'),
+  };
+}
+
+/**
+ * Unified repository adapter.
+ * Routes strictly by explicit WorkspaceMode ('demo' vs 'live').
+ * Never silently falls back from Live Supabase mode to Demo Mode.
+ */
+export function createRepository(mode: WorkspaceMode) {
+  if (mode === 'demo') {
+    return {
+      mode: 'demo' as const,
+      listBusinesses: async () => demoStore.listBusinesses(),
+      getWorkspaceSnapshot: async (businessId: string) => demoStore.getWorkspaceSnapshot(businessId),
+      createBusiness: async (input: CreateBusinessInput) => demoStore.createBusiness(input),
+      updateBusinessProfile: async (
+        businessId: string,
+        patch: Partial<Pick<Business, 'name' | 'legalName' | 'businessType' | 'email' | 'phone' | 'website' | 'taxRegistrationNo' | 'countryCode' | 'timezone' | 'defaultCurrency'>>,
+        settingsPatch: Partial<Omit<BusinessSettings, 'businessId'>>,
+      ) => demoStore.updateBusinessProfile(businessId, patch, settingsPatch),
+      setModuleEnabled: async (businessId: string, moduleKey: ModuleKey, enabled: boolean) =>
+        demoStore.setModuleEnabled(businessId, moduleKey, enabled),
+      upsertTaxRate: async (
+        businessId: string,
+        input: { id?: string; name: string; code: string; ratePercent: string; taxType: TaxType; isDefault: boolean; isActive: boolean },
+      ) => demoStore.upsertTaxRate(businessId, input),
+      updateSequence: async (
+        businessId: string,
+        sequenceId: string,
+        patch: Pick<DocumentSequence, 'prefix' | 'nextNumber' | 'padding' | 'resetPolicy'>,
+      ) => demoStore.updateSequence(businessId, sequenceId, patch),
+      saveAsset: async (
+        businessId: string,
+        input: { assetType: DocumentAsset['assetType']; fileName: string; mimeType: string; fileSizeBytes: number; previewDataUrl: string },
+      ) => demoStore.saveAsset(businessId, input),
+      removeAsset: async (businessId: string, assetId: string) => demoStore.removeAsset(businessId, assetId),
+      queryParties: async (businessId: string, params: PartyQueryParams) => demoStore.queryParties(businessId, params),
+      saveParty: async (businessId: string, input: PartyInput, partyId?: string) => demoStore.saveParty(businessId, input, partyId),
+      deleteParty: async (businessId: string, partyId: string) => demoStore.deleteParty(businessId, partyId),
+      queryProducts: async (businessId: string, params: ProductQueryParams) => demoStore.queryProducts(businessId, params),
+      findSimilarProducts: async (businessId: string, name: string, sku?: string | null, excludeId?: string) =>
+        demoStore.findSimilarProducts(businessId, name, sku, excludeId),
+      saveProduct: async (businessId: string, input: ProductInput, productId?: string) =>
+        demoStore.saveProduct(businessId, input, productId),
+      deleteProduct: async (businessId: string, productId: string) => demoStore.deleteProduct(businessId, productId),
+      createCategory: async (businessId: string, name: string, description?: string) =>
+        demoStore.createCategory(businessId, name, description),
+      createUnit: async (businessId: string, name: string, symbol: string, precisionScale: number) =>
+        demoStore.createUnit(businessId, name, symbol, precisionScale),
+      querySalespeople: async (businessId: string, params: SalespersonQueryParams) =>
+        demoStore.querySalespeople(businessId, params),
+      saveSalesperson: async (businessId: string, input: SalespersonInput, salespersonId?: string) =>
+        demoStore.saveSalesperson(businessId, input, salespersonId),
+      deleteSalesperson: async (businessId: string, salespersonId: string) => demoStore.deleteSalesperson(businessId, salespersonId),
+      listSavedFilters: async (businessId: string, moduleKey: string) => demoStore.listSavedFilters(businessId, moduleKey),
+      saveFilterPreset: async (businessId: string, moduleKey: string, name: string, filterJson: SavedFilter['filterJson']) =>
+        demoStore.saveFilterPreset(businessId, moduleKey, name, filterJson),
+      deleteSavedFilter: async (businessId: string, filterId: string) => demoStore.deleteSavedFilter(businessId, filterId),
+      markNotificationRead: async (businessId: string, notificationId: string) =>
+        demoStore.markNotificationRead(businessId, notificationId),
+      saveDocumentTemplate: async (
+        businessId: string,
+        templateId: string,
+        patch: Partial<{
+          name: string;
+          layoutKey: DocumentTemplate['layoutKey'];
+          showLogo: boolean;
+          showLetterhead: boolean;
+          showStamp: boolean;
+          showSignature: boolean;
+          headerConfig: Partial<DocumentHeaderConfig>;
+          footerConfig: Partial<DocumentFooterConfig>;
+          marginTopMm: number;
+          marginRightMm: number;
+          marginBottomMm: number;
+          marginLeftMm: number;
+          stampPlacement: StampSignaturePlacement;
+          signaturePlacement: StampSignaturePlacement;
+        }>,
+      ) => demoStore.saveDocumentTemplate(businessId, templateId, patch),
+      queryQuotations: async (businessId: string, params: QuotationQueryParams) =>
+        demoStore.queryQuotations(businessId, params),
+      getQuotation: async (businessId: string, quotationId: string) =>
+        demoStore.getQuotation(businessId, quotationId),
+      saveQuotationDraft: async (businessId: string, input: QuotationInput, quotationId?: string) =>
+        demoStore.saveQuotationDraft(businessId, input, quotationId),
+      issueQuotation: async (businessId: string, quotationId: string) =>
+        demoStore.issueQuotation(businessId, quotationId),
+      updateQuotationStatus: async (businessId: string, quotationId: string, nextStatus: Exclude<QuotationStatus, 'draft'>) =>
+        demoStore.updateQuotationStatus(businessId, quotationId, nextStatus),
+      deleteQuotationDraft: async (businessId: string, quotationId: string) =>
+        demoStore.deleteQuotationDraft(businessId, quotationId),
+      convertQuotationToInvoice: async (businessId: string, quotationId: string, issueImmediately = false) =>
+        demoStore.convertQuotationToInvoice(businessId, quotationId, issueImmediately),
+      queryInvoices: async (businessId: string, params: InvoiceQueryParams) =>
+        demoStore.queryInvoices(businessId, params),
+      getInvoice: async (businessId: string, invoiceId: string) =>
+        demoStore.getInvoice(businessId, invoiceId),
+      saveInvoiceDraft: async (businessId: string, input: InvoiceInput, invoiceId?: string) =>
+        demoStore.saveInvoiceDraft(businessId, input, invoiceId),
+      issueInvoice: async (businessId: string, invoiceId: string) =>
+        demoStore.issueInvoice(businessId, invoiceId),
+      saveRecipientAsCustomer: async (businessId: string, documentType: SalesDocumentType, documentId: string) =>
+        demoStore.saveRecipientAsCustomer(businessId, documentType, documentId),
+      cancelInvoice: async (businessId: string, invoiceId: string, reason: string) =>
+        demoStore.cancelInvoice(businessId, invoiceId, reason),
+      deleteInvoiceDraft: async (businessId: string, invoiceId: string) =>
+        demoStore.deleteInvoiceDraft(businessId, invoiceId),
+      listDocumentFiles: async (businessId: string, docType?: SalesDocumentType, docId?: string) =>
+        demoStore.listDocumentFiles(businessId, docType, docId),
+      generateAndFetchDocumentPdf: async (
+        businessId: string,
+        docType: SalesDocumentType,
+        docId: string,
+      ): Promise<{ blob: Blob; fileName: string; sha256: string | null }> => {
+        const payload = demoStore.buildPdfPayloadForDemo(businessId, docType, docId);
+        const res = await fetch(`/api/demo/documents/${docType}/${docId}/pdf`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({ error: 'Failed to generate Demo PDF.' }));
+          throw new Error(errBody.error || 'Failed to generate Demo PDF.');
+        }
+        const arrayBuf = await res.arrayBuffer();
+        const sha256 = res.headers.get('X-Document-Sha256');
+        const safeName = `${payload.documentNumber.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`;
+        demoStore.saveDemoDocumentFile(businessId, {
+          documentType: docType,
+          documentId: docId,
+          documentNumber: payload.documentNumber,
+          templateKey: payload.template.layoutKey,
+          fileName: safeName,
+          mimeType: 'application/pdf',
+          fileSizeBytes: arrayBuf.byteLength,
+          storagePath: `demo/${businessId}/${safeName}`,
+          sha256Hex: sha256,
+          demoPdfBase64: arrayBufferToBase64(arrayBuf),
+        });
+        return {
+          blob: new Blob([arrayBuf], { type: 'application/pdf' }),
+          fileName: safeName,
+          sha256,
+        };
+      },
+      downloadArchivedDocumentFile: async (_businessId: string, file: DocumentFileRecord): Promise<Blob> => {
+        if (!file.demoPdfBase64) throw new Error('Archived Demo PDF data is unavailable.');
+        return base64ToPdfBlob(file.demoPdfBase64);
+      },
+      // Stage 3 Demo Adapter
+      getInvoiceBalances: async (businessId: string, invoiceIds?: string[]) =>
+        demoStore.getInvoiceBalances(businessId, invoiceIds),
+      queryCustomerPayments: async (businessId: string, params: CustomerPaymentQueryParams) =>
+        demoStore.queryCustomerPayments(businessId, params),
+      listPaymentRefunds: async (businessId: string, paymentId?: string) =>
+        demoStore.listPaymentRefunds(businessId, paymentId),
+      recordCustomerPayment: async (businessId: string, input: CustomerPaymentInput) =>
+        demoStore.recordCustomerPayment(businessId, input),
+      allocateCustomerPayment: async (businessId: string, paymentId: string, allocations: PaymentAllocationInput[]) =>
+        demoStore.allocateCustomerPayment(businessId, paymentId, allocations),
+      recordPaymentRefund: async (businessId: string, input: PaymentRefundInput) =>
+        demoStore.recordPaymentRefund(businessId, input),
+      voidPaymentRefund: async (businessId: string, refundId: string, reason: string) =>
+        demoStore.voidPaymentRefund(businessId, refundId, reason),
+      queryCreditNotes: async (businessId: string, params: CreditNoteQueryParams) =>
+        demoStore.queryCreditNotes(businessId, params),
+      issueCreditNote: async (businessId: string, input: CreditNoteInput) =>
+        demoStore.issueCreditNote(businessId, input),
+      voidCreditNote: async (businessId: string, creditNoteId: string, reason: string) =>
+        demoStore.voidCreditNote(businessId, creditNoteId, reason),
+      queryPurchaseBills: async (businessId: string, params: PurchaseBillQueryParams) =>
+        demoStore.queryPurchaseBills(businessId, params),
+      getPurchaseBill: async (businessId: string, billId: string) =>
+        demoStore.getPurchaseBill(businessId, billId),
+      getPurchaseBillBalances: async (businessId: string, billIds?: string[]) =>
+        demoStore.getPurchaseBillBalances(businessId, billIds),
+      savePurchaseBillDraft: async (businessId: string, input: PurchaseBillInput, billId?: string) =>
+        demoStore.savePurchaseBillDraft(businessId, input, billId),
+      issuePurchaseBill: async (businessId: string, billId: string) =>
+        demoStore.issuePurchaseBill(businessId, billId),
+      cancelPurchaseBill: async (businessId: string, billId: string, reason: string) =>
+        demoStore.cancelPurchaseBill(businessId, billId, reason),
+      deletePurchaseBillDraft: async (businessId: string, billId: string) =>
+        demoStore.deletePurchaseBillDraft(businessId, billId),
+      queryVendorPayments: async (businessId: string, params: VendorPaymentQueryParams) =>
+        demoStore.queryVendorPayments(businessId, params),
+      listVendorPaymentRefunds: async (businessId: string, vendorPaymentId?: string) =>
+        demoStore.listVendorPaymentRefunds(businessId, vendorPaymentId),
+      recordVendorPayment: async (businessId: string, input: VendorPaymentInput) =>
+        demoStore.recordVendorPayment(businessId, input),
+      allocateVendorPayment: async (businessId: string, vendorPaymentId: string, allocations: VendorPaymentAllocationInput[]) =>
+        demoStore.allocateVendorPayment(businessId, vendorPaymentId, allocations),
+      recordVendorRefund: async (businessId: string, input: VendorPaymentRefundInput) =>
+        demoStore.recordVendorRefund(businessId, input),
+      voidVendorRefund: async (businessId: string, refundId: string, reason: string) =>
+        demoStore.voidVendorRefund(businessId, refundId, reason),
+      listExpenseCategories: async (businessId: string) => demoStore.listExpenseCategories(businessId),
+      createExpenseCategory: async (businessId: string, name: string, description?: string) =>
+        demoStore.createExpenseCategory(businessId, name, description),
+      queryExpenses: async (businessId: string, params: ExpenseQueryParams) =>
+        demoStore.queryExpenses(businessId, params),
+      recordExpense: async (businessId: string, input: ExpenseInput) => demoStore.recordExpense(businessId, input),
+      voidExpense: async (businessId: string, expenseId: string, reason: string) =>
+        demoStore.voidExpense(businessId, expenseId, reason),
+      getPartyLedgerSummary: async (businessId: string) => demoStore.getPartyLedgerSummary(businessId),
+      // Stage 4 Demo Adapter
+      queryProjects: async (businessId: string, params: ProjectQueryParams = {}) =>
+        demoStore.queryProjects(businessId, params),
+      getProject: async (businessId: string, projectId: string) => demoStore.getProject(businessId, projectId),
+      saveProject: async (businessId: string, input: ProjectInput, projectId?: string) =>
+        demoStore.saveProject(businessId, input, projectId),
+      deleteProject: async (businessId: string, projectId: string) => demoStore.deleteProject(businessId, projectId),
+      listProjectInvoices: async (businessId: string, projectId?: string) =>
+        demoStore.listProjectInvoices(businessId, projectId),
+      linkProjectInvoice: async (businessId: string, projectId: string, invoiceId: string, notes?: string) =>
+        demoStore.linkProjectInvoice(businessId, projectId, invoiceId, notes),
+      unlinkProjectInvoice: async (businessId: string, projectId: string, invoiceId: string) =>
+        demoStore.unlinkProjectInvoice(businessId, projectId, invoiceId),
+      listProjectCosts: async (businessId: string, projectId?: string) => demoStore.listProjectCosts(businessId, projectId),
+      recordProjectCost: async (businessId: string, input: ProjectCostInput) =>
+        demoStore.recordProjectCost(businessId, input),
+      voidProjectCost: async (businessId: string, projectCostId: string, reason: string) =>
+        demoStore.voidProjectCost(businessId, projectCostId, reason),
+      listProjectExpenses: async (businessId: string, projectId?: string) =>
+        demoStore.listProjectExpenses(businessId, projectId),
+      linkProjectExpense: async (businessId: string, projectId: string, expenseId: string, notes?: string) =>
+        demoStore.linkProjectExpense(businessId, projectId, expenseId, notes),
+      unlinkProjectExpense: async (businessId: string, projectId: string, expenseId: string) =>
+        demoStore.unlinkProjectExpense(businessId, projectId, expenseId),
+      listProjectDocuments: async (businessId: string, projectId: string) =>
+        demoStore.listProjectDocuments(businessId, projectId),
+      addProjectDocument: async (businessId: string, input: ProjectDocumentInput) =>
+        demoStore.addProjectDocument(businessId, input),
+      deleteProjectDocument: async (businessId: string, documentId: string) =>
+        demoStore.deleteProjectDocument(businessId, documentId),
+      getProjectProfitability: async (businessId: string, projectId?: string) =>
+        demoStore.getProjectProfitability(businessId, projectId),
+      getBusinessReport: async (businessId: string, params: Stage5ReportFilters = {}) =>
+        demoStore.getBusinessReport(businessId, params),
+    };
+  }
+
+  // Live Supabase Mode — strictly uses authenticated user session + PostgreSQL RLS
+  return {
+    mode: 'live' as const,
+
+    async listBusinesses(): Promise<Business[]> {
+      const sb = requireSupabase();
+      const { data, error } = await sb
+        .from('businesses')
+        .select('*')
+        .is('deleted_at', null)
+        .order('created_at', { ascending: true });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((b) => ({
+        id: b.id,
+        name: b.name,
+        legalName: b.legal_name,
+        businessType: b.business_type,
+        email: b.email,
+        phone: b.phone,
+        website: b.website,
+        taxRegistrationNo: b.tax_registration_no,
+        countryCode: b.country_code,
+        timezone: b.timezone,
+        defaultCurrency: b.default_currency,
+        status: b.status,
+        createdAt: b.created_at,
+        updatedAt: b.updated_at,
+      }));
+    },
+
+    async getWorkspaceSnapshot(businessId: string): Promise<BusinessWorkspaceSnapshot> {
+      const sb = requireSupabase();
+      const [bizRes, setRes, modRes, taxRes, seqRes, assetRes, tmplRes, catRes, expCatRes, unitRes, notifRes, auditRes] = await Promise.all([
+        sb.from('businesses').select('*').eq('id', businessId).single(),
+        sb.from('business_settings').select('*').eq('business_id', businessId).single(),
+        sb.from('business_modules').select('*').eq('business_id', businessId),
+        sb.from('tax_rates').select('*').eq('business_id', businessId).is('deleted_at', null),
+        sb.from('document_sequences').select('*').eq('business_id', businessId),
+        sb.from('document_assets').select('*').eq('business_id', businessId).eq('is_active', true),
+        sb.from('document_templates').select('*').eq('business_id', businessId),
+        sb.from('product_categories').select('*').eq('business_id', businessId).order('name'),
+        sb.from('expense_categories').select('*').eq('business_id', businessId).order('name'),
+        sb.from('units').select('*').eq('business_id', businessId).order('name'),
+        sb.from('notifications').select('*').eq('business_id', businessId).order('created_at', { ascending: false }).limit(20),
+        sb.from('audit_logs').select('*').eq('business_id', businessId).order('created_at', { ascending: false }).limit(50),
+      ]);
+
+      if (bizRes.error) throw new Error(bizRes.error.message);
+      if (setRes.error) throw new Error(setRes.error.message);
+
+      const b = bizRes.data;
+      const s = setRes.data;
+      return {
+        business: {
+          id: b.id,
+          name: b.name,
+          legalName: b.legal_name,
+          businessType: b.business_type,
+          email: b.email,
+          phone: b.phone,
+          website: b.website,
+          taxRegistrationNo: b.tax_registration_no,
+          countryCode: b.country_code,
+          timezone: b.timezone,
+          defaultCurrency: b.default_currency,
+          status: b.status,
+          createdAt: b.created_at,
+          updatedAt: b.updated_at,
+        },
+        settings: {
+          businessId: s.business_id,
+          dateFormat: s.date_format,
+          numberFormat: s.number_format,
+          roundingMode: s.rounding_mode,
+          decimalPlacesOverride: s.decimal_places_override,
+          fiscalYearStartMonth: s.fiscal_year_start_month,
+          defaultQuotationTerms: s.default_quotation_terms,
+          defaultInvoiceTerms: s.default_invoice_terms,
+          allowOverpayment: s.allow_overpayment,
+          addressLine1: s.address_line1,
+          addressLine2: s.address_line2,
+          city: s.city,
+          state: s.state,
+          postalCode: s.postal_code,
+        },
+        modules: (modRes.data ?? []).map((m) => ({
+          id: m.id,
+          businessId: m.business_id,
+          moduleKey: m.module_key,
+          isEnabled: m.is_enabled,
+          enabledAt: m.enabled_at,
+          disabledAt: m.disabled_at,
+        })),
+        taxRates: (taxRes.data ?? []).map((t) => ({
+          id: t.id,
+          businessId: t.business_id,
+          name: t.name,
+          code: t.code,
+          ratePercent: String(t.rate_percent),
+          taxType: t.tax_type,
+          isCompound: t.is_compound,
+          isDefault: t.is_default,
+          isActive: t.is_active,
+        })),
+        sequences: (seqRes.data ?? []).map((seq) => ({
+          id: seq.id,
+          businessId: seq.business_id,
+          documentType: seq.document_type,
+          prefix: seq.prefix,
+          nextNumber: Number(seq.next_number),
+          padding: seq.padding,
+          resetPolicy: seq.reset_policy,
+          lastResetPeriod: seq.last_reset_period ?? null,
+        })),
+        assets: await Promise.all(
+          (assetRes.data ?? []).map(async (a) => {
+            const { data: signed } = await sb.storage.from('business-assets').createSignedUrl(a.storage_path, 3600);
+            return {
+              id: a.id,
+              businessId: a.business_id,
+              assetType: a.asset_type,
+              fileName: a.file_name,
+              mimeType: a.mime_type,
+              fileSizeBytes: Number(a.file_size_bytes),
+              previewDataUrl: signed?.signedUrl ?? null,
+              storagePath: a.storage_path,
+              isActive: a.is_active,
+              createdAt: a.created_at,
+            };
+          }),
+        ),
+        templates: (tmplRes.data ?? []).map((t) => mapTemplateRow(t as Record<string, unknown>)),
+        categories: (catRes.data ?? []).map((c) => ({
+          id: c.id,
+          businessId: c.business_id,
+          name: c.name,
+          description: c.description,
+        })),
+        expenseCategories: (expCatRes.data ?? []).map((ec) => ({
+          id: ec.id,
+          businessId: ec.business_id,
+          name: ec.name,
+          description: ec.description,
+          isActive: Boolean(ec.is_active),
+        })),
+        units: (unitRes.data ?? []).map((u) => ({
+          id: u.id,
+          businessId: u.business_id,
+          name: u.name,
+          symbol: u.symbol,
+          precisionScale: u.precision_scale,
+        })),
+        notifications: (notifRes.data ?? []).map((n) => ({
+          id: n.id,
+          businessId: n.business_id,
+          severity: n.severity,
+          title: n.title,
+          body: n.body,
+          readAt: n.read_at,
+          createdAt: n.created_at,
+        })),
+        auditLogs: (auditRes.data ?? []).map((l) => ({
+          id: l.id,
+          businessId: l.business_id,
+          actorLabel: l.actor_user_id ? 'Authenticated User' : 'System',
+          action: l.action,
+          entityType: l.entity_type,
+          entityId: l.entity_id,
+          summary: `${l.action} on ${l.entity_type}`,
+          createdAt: l.created_at,
+        })),
+      };
+    },
+
+    async createBusiness(input: CreateBusinessInput): Promise<Business> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_create_business', {
+        p_name: input.name,
+        p_business_type: input.businessType,
+        p_country_code: input.countryCode,
+        p_timezone: input.timezone,
+        p_default_currency: input.defaultCurrency,
+        p_rounding_mode: input.roundingMode,
+      });
+      if (error) throw new Error(error.message);
+      const { data: biz, error: fetchErr } = await sb.from('businesses').select('*').eq('id', data).single();
+      if (fetchErr) throw new Error(fetchErr.message);
+      return {
+        id: biz.id,
+        name: biz.name,
+        legalName: biz.legal_name,
+        businessType: biz.business_type,
+        email: biz.email,
+        phone: biz.phone,
+        website: biz.website,
+        taxRegistrationNo: biz.tax_registration_no,
+        countryCode: biz.country_code,
+        timezone: biz.timezone,
+        defaultCurrency: biz.default_currency,
+        status: biz.status,
+        createdAt: biz.created_at,
+        updatedAt: biz.updated_at,
+      };
+    },
+
+    async updateBusinessProfile(
+      businessId: string,
+      patch: Partial<Pick<Business, 'name' | 'legalName' | 'businessType' | 'email' | 'phone' | 'website' | 'taxRegistrationNo' | 'countryCode' | 'timezone' | 'defaultCurrency'>>,
+      settingsPatch: Partial<Omit<BusinessSettings, 'businessId'>>,
+    ): Promise<void> {
+      const sb = requireSupabase();
+      const { error: bErr } = await sb
+        .from('businesses')
+        .update({
+          name: patch.name,
+          legal_name: patch.legalName,
+          business_type: patch.businessType,
+          email: patch.email,
+          phone: patch.phone,
+          website: patch.website,
+          tax_registration_no: patch.taxRegistrationNo,
+          country_code: patch.countryCode,
+          timezone: patch.timezone,
+          default_currency: patch.defaultCurrency,
+        })
+        .eq('id', businessId);
+      if (bErr) throw new Error(bErr.message);
+
+      const { error: sErr } = await sb
+        .from('business_settings')
+        .update({
+          date_format: settingsPatch.dateFormat,
+          number_format: settingsPatch.numberFormat,
+          rounding_mode: settingsPatch.roundingMode,
+          decimal_places_override: settingsPatch.decimalPlacesOverride,
+          fiscal_year_start_month: settingsPatch.fiscalYearStartMonth,
+          default_quotation_terms: settingsPatch.defaultQuotationTerms,
+          default_invoice_terms: settingsPatch.defaultInvoiceTerms,
+          allow_overpayment: settingsPatch.allowOverpayment,
+          address_line1: settingsPatch.addressLine1,
+          address_line2: settingsPatch.addressLine2,
+          city: settingsPatch.city,
+          state: settingsPatch.state,
+          postal_code: settingsPatch.postalCode,
+        })
+        .eq('business_id', businessId);
+      if (sErr) throw new Error(sErr.message);
+    },
+
+    async setModuleEnabled(businessId: string, moduleKey: ModuleKey, enabled: boolean): Promise<void> {
+      const sb = requireSupabase();
+      const { error } = await sb
+        .from('business_modules')
+        .update({
+          is_enabled: enabled,
+          enabled_at: enabled ? new Date().toISOString() : undefined,
+          disabled_at: enabled ? undefined : new Date().toISOString(),
+        })
+        .eq('business_id', businessId)
+        .eq('module_key', moduleKey);
+      if (error) throw new Error(error.message);
+    },
+
+    async upsertTaxRate(
+      businessId: string,
+      input: { id?: string; name: string; code: string; ratePercent: string; taxType: TaxType; isDefault: boolean; isActive: boolean },
+    ): Promise<TaxRate> {
+      const sb = requireSupabase();
+      if (input.isDefault) {
+        await sb.from('tax_rates').update({ is_default: false }).eq('business_id', businessId);
+      }
+      const payload = {
+        business_id: businessId,
+        name: input.name.trim(),
+        code: input.code.trim().toUpperCase(),
+        rate_percent: input.ratePercent,
+        tax_type: input.taxType,
+        is_default: input.isDefault,
+        is_active: input.isActive,
+      };
+      const query = input.id
+        ? sb.from('tax_rates').update(payload).eq('id', input.id).eq('business_id', businessId).select('*').single()
+        : sb.from('tax_rates').insert(payload).select('*').single();
+      const { data, error } = await query;
+      if (error) throw new Error(error.message);
+      return {
+        id: data.id,
+        businessId: data.business_id,
+        name: data.name,
+        code: data.code,
+        ratePercent: String(data.rate_percent),
+        taxType: data.tax_type,
+        isCompound: data.is_compound,
+        isDefault: data.is_default,
+        isActive: data.is_active,
+      };
+    },
+
+    async updateSequence(
+      businessId: string,
+      sequenceId: string,
+      patch: Pick<DocumentSequence, 'prefix' | 'nextNumber' | 'padding' | 'resetPolicy'>,
+    ): Promise<void> {
+      const sb = requireSupabase();
+      const { error } = await sb
+        .from('document_sequences')
+        .update({
+          prefix: patch.prefix,
+          next_number: patch.nextNumber,
+          padding: patch.padding,
+          reset_policy: patch.resetPolicy,
+        })
+        .eq('id', sequenceId)
+        .eq('business_id', businessId);
+      if (error) throw new Error(error.message);
+    },
+
+    async saveAsset(
+      businessId: string,
+      input: { assetType: DocumentAsset['assetType']; fileName: string; mimeType: string; fileSizeBytes: number; previewDataUrl: string },
+    ): Promise<DocumentAsset> {
+      const sb = requireSupabase();
+      const storagePath = `${businessId}/${input.assetType}/${Date.now()}-${input.fileName}`;
+      const res = await fetch(input.previewDataUrl);
+      const blob = await res.blob();
+      const { error: uploadErr } = await sb.storage.from('business-assets').upload(storagePath, blob, {
+        contentType: input.mimeType,
+        upsert: true,
+      });
+      if (uploadErr) throw new Error(uploadErr.message);
+
+      await sb.from('document_assets').update({ is_active: false }).eq('business_id', businessId).eq('asset_type', input.assetType);
+      const { data, error } = await sb
+        .from('document_assets')
+        .insert({
+          business_id: businessId,
+          asset_type: input.assetType,
+          storage_path: storagePath,
+          file_name: input.fileName,
+          mime_type: input.mimeType,
+          file_size_bytes: input.fileSizeBytes,
+          is_active: true,
+        })
+        .select('*')
+        .single();
+      if (error) throw new Error(error.message);
+      return {
+        id: data.id,
+        businessId: data.business_id,
+        assetType: data.asset_type,
+        fileName: data.file_name,
+        mimeType: data.mime_type,
+        fileSizeBytes: Number(data.file_size_bytes),
+        previewDataUrl: input.previewDataUrl,
+        storagePath: data.storage_path,
+        isActive: data.is_active,
+        createdAt: data.created_at,
+      };
+    },
+
+    async removeAsset(businessId: string, assetId: string): Promise<void> {
+      const sb = requireSupabase();
+      const { data: assetRow } = await sb
+        .from('document_assets')
+        .select('storage_path')
+        .eq('id', assetId)
+        .eq('business_id', businessId)
+        .maybeSingle();
+      if (assetRow?.storage_path) {
+        await sb.storage.from('business-assets').remove([String(assetRow.storage_path)]);
+      }
+      const { error } = await sb.from('document_assets').delete().eq('id', assetId).eq('business_id', businessId);
+      if (error) throw new Error(error.message);
+    },
+
+    async queryParties(businessId: string, params: PartyQueryParams): Promise<PaginatedResult<Party>> {
+      const sb = requireSupabase();
+      const page = params.page ?? 1;
+      const pageSize = params.pageSize ?? 15;
+      const from = (page - 1) * pageSize;
+      const to = from + pageSize - 1;
+
+      const selectClause =
+        params.role && params.role !== 'all'
+          ? '*, party_roles!inner(*), party_addresses(*)'
+          : '*, party_roles(*), party_addresses(*)';
+
+      let query = sb
+        .from('parties')
+        .select(selectClause, { count: 'exact' })
+        .eq('business_id', businessId)
+        .is('deleted_at', null);
+
+      if (params.role && params.role !== 'all') query = query.eq('party_roles.role', params.role);
+      if (params.status === 'active') query = query.eq('is_active', true);
+      if (params.status === 'inactive') query = query.eq('is_active', false);
+      if (params.currency && params.currency !== 'all') query = query.eq('default_currency', params.currency);
+      if (params.search?.trim()) {
+        const q = sanitizePostgrestSearch(params.search);
+        if (q) {
+          query = query.or(`display_name.ilike.%${q}%,email.ilike.%${q}%,phone.ilike.%${q}%,tax_id.ilike.%${q}%`);
+        }
+      }
+
+      const sortColumn = params.sortBy === 'paymentTermsDays' ? 'payment_terms_days' : params.sortBy === 'createdAt' ? 'created_at' : 'display_name';
+      query = query.order(sortColumn, { ascending: params.sortDir !== 'desc' }).range(from, to);
+
+      const { data, error, count } = await query;
+      if (error) throw new Error(error.message);
+
+      const items: Party[] = (data ?? []).map((p) => ({
+        id: p.id,
+        businessId: p.business_id,
+        displayName: p.display_name,
+        legalName: p.legal_name,
+        email: p.email,
+        phone: p.phone,
+        taxId: p.tax_id,
+        defaultCurrency: p.default_currency,
+        paymentTermsDays: p.payment_terms_days,
+        notes: p.notes,
+        isActive: p.is_active,
+        createdAt: p.created_at,
+        updatedAt: p.updated_at,
+        deletedAt: p.deleted_at,
+        roles: (p.party_roles ?? []).map((r: Record<string, unknown>) => ({
+          id: String(r.id),
+          businessId: String(r.business_id),
+          partyId: String(r.party_id),
+          role: r.role as 'customer' | 'vendor',
+          creditLimit: String(r.credit_limit),
+          openingBalance: String(r.opening_balance),
+        })),
+        addresses: (p.party_addresses ?? []).map((a: Record<string, unknown>) => ({
+          id: String(a.id),
+          businessId: String(a.business_id),
+          partyId: String(a.party_id),
+          addressType: a.address_type as 'billing' | 'shipping' | 'registered',
+          line1: String(a.line1),
+          line2: a.line2 ? String(a.line2) : null,
+          city: a.city ? String(a.city) : null,
+          state: a.state ? String(a.state) : null,
+          postalCode: a.postal_code ? String(a.postal_code) : null,
+          countryCode: String(a.country_code),
+          isDefault: Boolean(a.is_default),
+        })),
+      }));
+
+      const total = count ?? items.length;
+      return {
+        items,
+        total,
+        page,
+        pageSize,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      };
+    },
+
+    async saveParty(businessId: string, input: PartyInput, partyId?: string): Promise<Party> {
+      const sb = requireSupabase();
+      const payload = {
+        business_id: businessId,
+        display_name: input.displayName.trim(),
+        legal_name: input.legalName?.trim() || null,
+        email: input.email?.trim() || null,
+        phone: input.phone?.trim() || null,
+        tax_id: input.taxId?.trim() || null,
+        default_currency: input.defaultCurrency || null,
+        payment_terms_days: input.paymentTermsDays,
+        notes: input.notes?.trim() || null,
+        is_active: input.isActive,
+      };
+      const partyQuery = partyId
+        ? sb.from('parties').update(payload).eq('id', partyId).eq('business_id', businessId).select('*').single()
+        : sb.from('parties').insert(payload).select('*').single();
+      const { data: savedParty, error } = await partyQuery;
+      if (error) throw new Error(error.message);
+
+      if (partyId) {
+        await sb.from('party_roles').delete().eq('business_id', businessId).eq('party_id', savedParty.id);
+      }
+      const { error: rolesErr } = await sb.from('party_roles').insert(
+        input.roles.map((r) => ({
+          business_id: businessId,
+          party_id: savedParty.id,
+          role: r.role,
+          credit_limit: r.creditLimit || '0',
+          opening_balance: r.openingBalance || '0',
+        })),
+      );
+      if (rolesErr) throw new Error(rolesErr.message);
+
+      if (input.primaryAddress && input.primaryAddress.line1.trim()) {
+        if (partyId) {
+          await sb.from('party_addresses').delete().eq('business_id', businessId).eq('party_id', savedParty.id);
+        }
+        await sb.from('party_addresses').insert({
+          business_id: businessId,
+          party_id: savedParty.id,
+          address_type: input.primaryAddress.addressType,
+          line1: input.primaryAddress.line1.trim(),
+          line2: input.primaryAddress.line2?.trim() || null,
+          city: input.primaryAddress.city?.trim() || null,
+          state: input.primaryAddress.state?.trim() || null,
+          postal_code: input.primaryAddress.postalCode?.trim() || null,
+          country_code: input.primaryAddress.countryCode,
+          is_default: true,
+        });
+      }
+
+      const refreshed = await this.queryParties(businessId, { search: savedParty.display_name, pageSize: 5 });
+      const found = refreshed.items.find((p) => p.id === savedParty.id);
+      if (!found) throw new Error('Failed to reload saved party.');
+      return found;
+    },
+
+    async deleteParty(businessId: string, partyId: string): Promise<void> {
+      const sb = requireSupabase();
+      const { error } = await sb
+        .from('parties')
+        .update({ deleted_at: new Date().toISOString() })
+        .eq('id', partyId)
+        .eq('business_id', businessId);
+      if (error) throw new Error(error.message);
+    },
+
+    async queryProducts(businessId: string, params: ProductQueryParams): Promise<PaginatedResult<Product>> {
+      const sb = requireSupabase();
+      const page = params.page ?? 1;
+      const pageSize = params.pageSize ?? 15;
+      const from = (page - 1) * pageSize;
+      const to = from + pageSize - 1;
+
+      let query = sb
+        .from('products')
+        .select('*', { count: 'exact' })
+        .eq('business_id', businessId)
+        .is('deleted_at', null);
+
+      if (params.itemType && params.itemType !== 'all') query = query.eq('item_type', params.itemType);
+      if (params.categoryId && params.categoryId !== 'all') query = query.eq('category_id', params.categoryId);
+      if (params.status === 'active') query = query.eq('is_active', true);
+      if (params.status === 'inactive') query = query.eq('is_active', false);
+      if (params.minPrice?.trim()) query = query.gte('default_price', params.minPrice.trim());
+      if (params.maxPrice?.trim()) query = query.lte('default_price', params.maxPrice.trim());
+      if (params.search?.trim()) {
+        const q = sanitizePostgrestSearch(params.search);
+        if (q) {
+          query = query.or(`name.ilike.%${q}%,sku.ilike.%${q}%,description.ilike.%${q}%`);
+        }
+      }
+
+      const sortColumn = params.sortBy === 'defaultPrice' ? 'default_price' : params.sortBy === 'createdAt' ? 'created_at' : 'name';
+      query = query.order(sortColumn, { ascending: params.sortDir !== 'desc' }).range(from, to);
+
+      const { data, error, count } = await query;
+      if (error) throw new Error(error.message);
+
+      const items: Product[] = (data ?? []).map((p) => ({
+        id: p.id,
+        businessId: p.business_id,
+        itemType: p.item_type,
+        sku: p.sku,
+        name: p.name,
+        description: p.description,
+        categoryId: p.category_id,
+        unitId: p.unit_id,
+        defaultPrice: String(p.default_price),
+        defaultCost: String(p.default_cost),
+        defaultTaxRateId: p.default_tax_rate_id,
+        isActive: p.is_active,
+        createdAt: p.created_at,
+        updatedAt: p.updated_at,
+        deletedAt: p.deleted_at,
+      }));
+      const total = count ?? items.length;
+      return {
+        items,
+        total,
+        page,
+        pageSize,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      };
+    },
+
+    async findSimilarProducts(businessId: string, name: string, sku?: string | null, excludeId?: string): Promise<Product[]> {
+      requireSupabase();
+      const q = name.trim().split(/\s+/)[0] || '';
+      if (!q && !sku?.trim()) return [];
+      const res = await this.queryProducts(businessId, { search: q || sku || '', pageSize: 25 });
+      return res.items.filter((p) => p.id !== excludeId);
+    },
+
+    async saveProduct(businessId: string, input: ProductInput, productId?: string): Promise<Product> {
+      const sb = requireSupabase();
+      const payload = {
+        business_id: businessId,
+        item_type: input.itemType,
+        sku: input.sku?.trim() || null,
+        name: input.name.trim(),
+        description: input.description?.trim() || null,
+        category_id: input.categoryId || null,
+        unit_id: input.unitId || null,
+        default_price: input.defaultPrice || '0',
+        default_cost: input.defaultCost || '0',
+        default_tax_rate_id: input.defaultTaxRateId || null,
+        is_active: input.isActive,
+      };
+      const query = productId
+        ? sb.from('products').update(payload).eq('id', productId).eq('business_id', businessId).select('*').single()
+        : sb.from('products').insert(payload).select('*').single();
+      const { data, error } = await query;
+      if (error) throw new Error(error.message);
+      return {
+        id: data.id,
+        businessId: data.business_id,
+        itemType: data.item_type,
+        sku: data.sku,
+        name: data.name,
+        description: data.description,
+        categoryId: data.category_id,
+        unitId: data.unit_id,
+        defaultPrice: String(data.default_price),
+        defaultCost: String(data.default_cost),
+        defaultTaxRateId: data.default_tax_rate_id,
+        isActive: data.is_active,
+        createdAt: data.created_at,
+        updatedAt: data.updated_at,
+        deletedAt: data.deleted_at,
+      };
+    },
+
+    async deleteProduct(businessId: string, productId: string): Promise<void> {
+      const sb = requireSupabase();
+      const { error } = await sb
+        .from('products')
+        .update({ deleted_at: new Date().toISOString() })
+        .eq('id', productId)
+        .eq('business_id', businessId);
+      if (error) throw new Error(error.message);
+    },
+
+    async createCategory(businessId: string, name: string, description?: string): Promise<ProductCategory> {
+      const sb = requireSupabase();
+      const { data, error } = await sb
+        .from('product_categories')
+        .insert({ business_id: businessId, name: name.trim(), description: description?.trim() || null })
+        .select('*')
+        .single();
+      if (error) throw new Error(error.message);
+      return { id: data.id, businessId: data.business_id, name: data.name, description: data.description };
+    },
+
+    async createUnit(businessId: string, name: string, symbol: string, precisionScale: number): Promise<Unit> {
+      const sb = requireSupabase();
+      const { data, error } = await sb
+        .from('units')
+        .insert({ business_id: businessId, name: name.trim(), symbol: symbol.trim(), precision_scale: precisionScale })
+        .select('*')
+        .single();
+      if (error) throw new Error(error.message);
+      return { id: data.id, businessId: data.business_id, name: data.name, symbol: data.symbol, precisionScale: data.precision_scale };
+    },
+
+    async querySalespeople(businessId: string, params: SalespersonQueryParams): Promise<PaginatedResult<Salesperson>> {
+      const sb = requireSupabase();
+      const page = params.page ?? 1;
+      const pageSize = params.pageSize ?? 15;
+      const from = (page - 1) * pageSize;
+      const to = from + pageSize - 1;
+
+      let query = sb
+        .from('salespeople')
+        .select('*', { count: 'exact' })
+        .eq('business_id', businessId)
+        .is('deleted_at', null);
+
+      if (params.status === 'active') query = query.eq('is_active', true);
+      if (params.status === 'inactive') query = query.eq('is_active', false);
+      if (params.search?.trim()) {
+        const q = sanitizePostgrestSearch(params.search);
+        if (q) {
+          query = query.or(`name.ilike.%${q}%,email.ilike.%${q}%,phone.ilike.%${q}%`);
+        }
+      }
+      const sortColumn = params.sortBy === 'commissionRate' ? 'commission_rate' : params.sortBy === 'createdAt' ? 'created_at' : 'name';
+      query = query.order(sortColumn, { ascending: params.sortDir !== 'desc' }).range(from, to);
+
+      const { data, error, count } = await query;
+      if (error) throw new Error(error.message);
+
+      const items: Salesperson[] = (data ?? []).map((s) => ({
+        id: s.id,
+        businessId: s.business_id,
+        name: s.name,
+        email: s.email,
+        phone: s.phone,
+        commissionRate: String(s.commission_rate),
+        isActive: s.is_active,
+        createdAt: s.created_at,
+        updatedAt: s.updated_at,
+        deletedAt: s.deleted_at,
+      }));
+      const total = count ?? items.length;
+      return {
+        items,
+        total,
+        page,
+        pageSize,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      };
+    },
+
+    async saveSalesperson(businessId: string, input: SalespersonInput, salespersonId?: string): Promise<Salesperson> {
+      const sb = requireSupabase();
+      const payload = {
+        business_id: businessId,
+        name: input.name.trim(),
+        email: input.email?.trim() || null,
+        phone: input.phone?.trim() || null,
+        commission_rate: input.commissionRate || '0',
+        is_active: input.isActive,
+      };
+      const query = salespersonId
+        ? sb.from('salespeople').update(payload).eq('id', salespersonId).eq('business_id', businessId).select('*').single()
+        : sb.from('salespeople').insert(payload).select('*').single();
+      const { data, error } = await query;
+      if (error) throw new Error(error.message);
+      return {
+        id: data.id,
+        businessId: data.business_id,
+        name: data.name,
+        email: data.email,
+        phone: data.phone,
+        commissionRate: String(data.commission_rate),
+        isActive: data.is_active,
+        createdAt: data.created_at,
+        updatedAt: data.updated_at,
+        deletedAt: data.deleted_at,
+      };
+    },
+
+    async deleteSalesperson(businessId: string, salespersonId: string): Promise<void> {
+      const sb = requireSupabase();
+      const { error } = await sb
+        .from('salespeople')
+        .update({ deleted_at: new Date().toISOString() })
+        .eq('id', salespersonId)
+        .eq('business_id', businessId);
+      if (error) throw new Error(error.message);
+    },
+
+    async listSavedFilters(businessId: string, moduleKey: string): Promise<SavedFilter[]> {
+      const sb = requireSupabase();
+      const { data, error } = await sb
+        .from('saved_filters')
+        .select('*')
+        .eq('business_id', businessId)
+        .eq('module_key', moduleKey)
+        .order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((f) => ({
+        id: f.id,
+        businessId: f.business_id,
+        moduleKey: f.module_key,
+        name: f.name,
+        filterJson: f.filter_json,
+        createdAt: f.created_at,
+      }));
+    },
+
+    async saveFilterPreset(businessId: string, moduleKey: string, name: string, filterJson: SavedFilter['filterJson']): Promise<SavedFilter> {
+      const sb = requireSupabase();
+      const { data: userData } = await sb.auth.getUser();
+      if (!userData.user) throw new Error('Authenticated user required.');
+      const { data, error } = await sb
+        .from('saved_filters')
+        .insert({
+          business_id: businessId,
+          user_id: userData.user.id,
+          module_key: moduleKey,
+          name: name.trim(),
+          filter_json: filterJson,
+        })
+        .select('*')
+        .single();
+      if (error) throw new Error(error.message);
+      return {
+        id: data.id,
+        businessId: data.business_id,
+        moduleKey: data.module_key,
+        name: data.name,
+        filterJson: data.filter_json,
+        createdAt: data.created_at,
+      };
+    },
+
+    async deleteSavedFilter(businessId: string, filterId: string): Promise<void> {
+      const sb = requireSupabase();
+      const { error } = await sb.from('saved_filters').delete().eq('id', filterId).eq('business_id', businessId);
+      if (error) throw new Error(error.message);
+    },
+
+    async markNotificationRead(businessId: string, notificationId: string): Promise<void> {
+      const sb = requireSupabase();
+      await sb
+        .from('notifications')
+        .update({ read_at: new Date().toISOString() })
+        .eq('id', notificationId)
+        .eq('business_id', businessId);
+    },
+
+    async saveDocumentTemplate(
+      businessId: string,
+      templateId: string,
+      patch: Partial<{
+        name: string;
+        layoutKey: DocumentTemplate['layoutKey'];
+        showLogo: boolean;
+        showLetterhead: boolean;
+        showStamp: boolean;
+        showSignature: boolean;
+        headerConfig: Partial<DocumentHeaderConfig>;
+        footerConfig: Partial<DocumentFooterConfig>;
+        marginTopMm: number;
+        marginRightMm: number;
+        marginBottomMm: number;
+        marginLeftMm: number;
+        stampPlacement: StampSignaturePlacement;
+        signaturePlacement: StampSignaturePlacement;
+      }>,
+    ): Promise<DocumentTemplate> {
+      const sb = requireSupabase();
+      const { data: existing, error: fetchErr } = await sb
+        .from('document_templates')
+        .select('*')
+        .eq('id', templateId)
+        .eq('business_id', businessId)
+        .single();
+      if (fetchErr || !existing) throw new Error(fetchErr?.message || 'Template not found.');
+
+      const curr = mapTemplateRow(existing as Record<string, unknown>);
+      const clampMargin = (val: number | undefined, fallback: number) =>
+        typeof val === 'number' && Number.isFinite(val) ? Math.min(50, Math.max(5, Math.round(val))) : fallback;
+
+      const { data, error } = await sb
+        .from('document_templates')
+        .update({
+          name: patch.name !== undefined ? patch.name.trim() || curr.name : curr.name,
+          layout_key: patch.layoutKey ?? curr.layoutKey,
+          show_logo: patch.showLogo ?? curr.showLogo,
+          show_letterhead: patch.showLetterhead ?? curr.showLetterhead,
+          show_stamp: patch.showStamp ?? curr.showStamp,
+          show_signature: patch.showSignature ?? curr.showSignature,
+          header_config: patch.headerConfig ? { ...curr.headerConfig, ...patch.headerConfig } : curr.headerConfig,
+          footer_config: patch.footerConfig ? { ...curr.footerConfig, ...patch.footerConfig } : curr.footerConfig,
+          margin_top_mm: clampMargin(patch.marginTopMm, curr.marginTopMm),
+          margin_right_mm: clampMargin(patch.marginRightMm, curr.marginRightMm),
+          margin_bottom_mm: clampMargin(patch.marginBottomMm, curr.marginBottomMm),
+          margin_left_mm: clampMargin(patch.marginLeftMm, curr.marginLeftMm),
+          stamp_placement: patch.stampPlacement ?? curr.stampPlacement,
+          signature_placement: patch.signaturePlacement ?? curr.signaturePlacement,
+        })
+        .eq('id', templateId)
+        .eq('business_id', businessId)
+        .select('*')
+        .single();
+      if (error) throw new Error(error.message);
+      return mapTemplateRow(data as Record<string, unknown>);
+    },
+
+    async queryQuotations(businessId: string, params: QuotationQueryParams = {}): Promise<PaginatedResult<Quotation>> {
+      const sb = requireSupabase();
+      const page = params.page ?? 1;
+      const pageSize = params.pageSize ?? 15;
+      const from = (page - 1) * pageSize;
+      const to = from + pageSize - 1;
+
+      let query = sb
+        .from('quotations')
+        .select('*, quotation_items(*)', { count: 'exact' })
+        .eq('business_id', businessId);
+
+      if (params.status && params.status !== 'all') query = query.eq('status', params.status);
+      if (params.partyId && params.partyId !== 'all') query = query.eq('party_id', params.partyId);
+      if (params.dateFrom) query = query.gte('issue_date', params.dateFrom);
+      if (params.dateTo) query = query.lte('issue_date', params.dateTo);
+      if (params.search?.trim()) {
+        const q = sanitizePostgrestSearch(params.search);
+        if (q) {
+          query = query.or(
+            `document_number.ilike.%${q}%,notes.ilike.%${q}%,party_snapshot->>displayName.ilike.%${q}%,recipient_snapshot->>displayName.ilike.%${q}%`,
+          );
+        }
+      }
+
+      const sortColumn =
+        params.sortBy === 'grandTotal' ? 'grand_total' : params.sortBy === 'documentNumber' ? 'document_number' : 'issue_date';
+      query = query.order(sortColumn, { ascending: params.sortDir === 'asc' }).range(from, to);
+
+      const { data, error, count } = await query;
+      if (error) throw new Error(error.message);
+
+      const docIds = (data ?? []).map((r) => String(r.id));
+      let taxMap = new Map<string, DocumentTaxLine[]>();
+      if (docIds.length > 0) {
+        const { data: taxRows } = await sb
+          .from('document_tax_lines')
+          .select('*')
+          .eq('business_id', businessId)
+          .eq('document_type', 'quotation')
+          .in('document_id', docIds);
+        for (const tr of taxRows ?? []) {
+          const did = String(tr.document_id);
+          const arr = taxMap.get(did) ?? [];
+          arr.push(mapTaxLineRow(tr as Record<string, unknown>));
+          taxMap.set(did, arr);
+        }
+      }
+
+      const items = (data ?? []).map((row) =>
+        mapQuotationRow(row as Record<string, unknown>, taxMap.get(String(row.id)) ?? []),
+      );
+      const total = count ?? items.length;
+      return {
+        items,
+        total,
+        page,
+        pageSize,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      };
+    },
+
+    async getQuotation(businessId: string, quotationId: string): Promise<Quotation> {
+      const sb = requireSupabase();
+      const [{ data, error }, { data: taxRows }] = await Promise.all([
+        sb.from('quotations').select('*, quotation_items(*)').eq('business_id', businessId).eq('id', quotationId).single(),
+        sb
+          .from('document_tax_lines')
+          .select('*')
+          .eq('business_id', businessId)
+          .eq('document_type', 'quotation')
+          .eq('document_id', quotationId),
+      ]);
+      if (error) throw new Error(error.message);
+      return mapQuotationRow(
+        data as Record<string, unknown>,
+        (taxRows ?? []).map((r) => mapTaxLineRow(r as Record<string, unknown>)),
+      );
+    },
+
+    async saveQuotationDraft(businessId: string, input: QuotationInput, quotationId?: string): Promise<Quotation> {
+      const sb = requireSupabase();
+      if (!input.items.length) throw new Error('At least one line item is required.');
+      const resolvedPartyId = input.partyId || null;
+      const resolvedRecipientSnap = resolvedPartyId ? null : normalizeRecipientInput(input.recipientSnapshot);
+
+      const [{ data: biz, error: bErr }, { data: set, error: sErr }] = await Promise.all([
+        sb.from('businesses').select('default_currency').eq('id', businessId).single(),
+        sb.from('business_settings').select('rounding_mode, decimal_places_override').eq('business_id', businessId).single(),
+      ]);
+      if (bErr || sErr || !biz || !set) throw new Error('Failed to load business currency configuration.');
+
+      const calculated = calculateDocumentTotals({
+        items: input.items,
+        transactionCurrency: input.transactionCurrency || biz.default_currency,
+        baseCurrency: biz.default_currency,
+        exchangeRate: input.exchangeRate || '1',
+        roundingMode: set.rounding_mode,
+        decimalPlacesOverride: set.decimal_places_override,
+      });
+
+      const headerPayload = {
+        business_id: businessId,
+        party_id: resolvedPartyId,
+        recipient_snapshot: resolvedRecipientSnap,
+        salesperson_id: input.salespersonId || null,
+        template_id: input.templateId || null,
+        issue_date: input.issueDate,
+        expiry_date: input.expiryDate || null,
+        transaction_currency: input.transactionCurrency || biz.default_currency,
+        base_currency: biz.default_currency,
+        exchange_rate: input.exchangeRate || '1',
+        subtotal: calculated.subtotal,
+        discount_total: calculated.discountTotal,
+        tax_total: calculated.taxTotal,
+        grand_total: calculated.grandTotal,
+        base_grand_total: calculated.baseGrandTotal,
+        notes: input.notes?.trim() || null,
+        terms: input.terms?.trim() || null,
+      };
+
+      const { data: savedHeader, error: hErr } = quotationId
+        ? await sb
+            .from('quotations')
+            .update(headerPayload)
+            .eq('id', quotationId)
+            .eq('business_id', businessId)
+            .is('locked_at', null)
+            .select('id')
+            .single()
+        : await sb.from('quotations').insert({ ...headerPayload, status: 'draft' }).select('id').single();
+
+      if (hErr) throw new Error(hErr.message);
+
+      if (quotationId) {
+        const { error: delErr } = await sb
+          .from('quotation_items')
+          .delete()
+          .eq('business_id', businessId)
+          .eq('quotation_id', savedHeader.id);
+        if (delErr) throw new Error(delErr.message);
+      }
+
+      const { error: itemsErr } = await sb.from('quotation_items').insert(
+        calculated.lines.map((l, idx) => ({
+          business_id: businessId,
+          quotation_id: savedHeader.id,
+          line_order: idx,
+          product_id: l.productId || null,
+          item_type: l.itemType,
+          sku: l.sku?.trim() || null,
+          description: l.description.trim(),
+          quantity: l.quantity,
+          unit_id: l.unitId || null,
+          unit_symbol: l.unitSymbol || null,
+          unit_price: l.unitPrice,
+          discount_type: l.discountType,
+          discount_value: l.discountValue || '0',
+          discount_amount: l.discountAmount,
+          tax_rate_id: l.taxRateId || null,
+          tax_rate_name: l.taxRateName || null,
+          tax_type: l.taxType,
+          tax_rate_percent: l.taxRatePercent || '0',
+          line_subtotal: l.lineSubtotal,
+          line_tax_amount: l.lineTaxAmount,
+          line_total: l.lineTotal,
+        })),
+      );
+      if (itemsErr) throw new Error(itemsErr.message);
+
+      return this.getQuotation(businessId, savedHeader.id);
+    },
+
+    async issueQuotation(businessId: string, quotationId: string): Promise<Quotation> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_issue_quotation', {
+        p_business_id: businessId,
+        p_quotation_id: quotationId,
+      });
+      if (error) throw new Error(error.message);
+      return this.getQuotation(businessId, quotationId);
+    },
+
+    async updateQuotationStatus(
+      businessId: string,
+      quotationId: string,
+      nextStatus: Exclude<QuotationStatus, 'draft'>,
+    ): Promise<Quotation> {
+      const sb = requireSupabase();
+      const { error } = await sb
+        .from('quotations')
+        .update({
+          status: nextStatus,
+          cancelled_at: nextStatus === 'cancelled' ? new Date().toISOString() : undefined,
+        })
+        .eq('id', quotationId)
+        .eq('business_id', businessId);
+      if (error) throw new Error(error.message);
+      return this.getQuotation(businessId, quotationId);
+    },
+
+    async deleteQuotationDraft(businessId: string, quotationId: string): Promise<void> {
+      const sb = requireSupabase();
+      const { error } = await sb
+        .from('quotations')
+        .delete()
+        .eq('id', quotationId)
+        .eq('business_id', businessId)
+        .is('locked_at', null);
+      if (error) throw new Error(error.message);
+    },
+
+    async convertQuotationToInvoice(businessId: string, quotationId: string, issueImmediately = false): Promise<Invoice> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_convert_quotation_to_invoice', {
+        p_business_id: businessId,
+        p_quotation_id: quotationId,
+        p_issue_immediately: issueImmediately,
+      });
+      if (error) throw new Error(error.message);
+      return this.getInvoice(businessId, String((data as { id: string }).id));
+    },
+
+    async queryInvoices(businessId: string, params: InvoiceQueryParams = {}): Promise<PaginatedResult<Invoice>> {
+      const sb = requireSupabase();
+      const page = params.page ?? 1;
+      const pageSize = params.pageSize ?? 15;
+      const from = (page - 1) * pageSize;
+      const to = from + pageSize - 1;
+
+      let query = sb
+        .from('invoices')
+        .select('*, invoice_items(*)', { count: 'exact' })
+        .eq('business_id', businessId);
+
+      if (params.status && params.status !== 'all') query = query.eq('status', params.status);
+      if (params.partyId && params.partyId !== 'all') query = query.eq('party_id', params.partyId);
+      if (params.dateFrom) query = query.gte('issue_date', params.dateFrom);
+      if (params.dateTo) query = query.lte('issue_date', params.dateTo);
+      if (params.search?.trim()) {
+        const q = sanitizePostgrestSearch(params.search);
+        if (q) {
+          query = query.or(
+            `document_number.ilike.%${q}%,notes.ilike.%${q}%,party_snapshot->>displayName.ilike.%${q}%,recipient_snapshot->>displayName.ilike.%${q}%`,
+          );
+        }
+      }
+
+      const sortColumn =
+        params.sortBy === 'grandTotal'
+          ? 'grand_total'
+          : params.sortBy === 'dueDate'
+            ? 'due_date'
+            : params.sortBy === 'documentNumber'
+              ? 'document_number'
+              : 'issue_date';
+      query = query.order(sortColumn, { ascending: params.sortDir === 'asc' }).range(from, to);
+
+      const { data, error, count } = await query;
+      if (error) throw new Error(error.message);
+
+      const docIds = (data ?? []).map((r) => String(r.id));
+      let taxMap = new Map<string, DocumentTaxLine[]>();
+      if (docIds.length > 0) {
+        const { data: taxRows } = await sb
+          .from('document_tax_lines')
+          .select('*')
+          .eq('business_id', businessId)
+          .eq('document_type', 'invoice')
+          .in('document_id', docIds);
+        for (const tr of taxRows ?? []) {
+          const did = String(tr.document_id);
+          const arr = taxMap.get(did) ?? [];
+          arr.push(mapTaxLineRow(tr as Record<string, unknown>));
+          taxMap.set(did, arr);
+        }
+      }
+
+      const items = (data ?? []).map((row) =>
+        mapInvoiceRow(row as Record<string, unknown>, taxMap.get(String(row.id)) ?? []),
+      );
+      const total = count ?? items.length;
+      return {
+        items,
+        total,
+        page,
+        pageSize,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      };
+    },
+
+    async getInvoice(businessId: string, invoiceId: string): Promise<Invoice> {
+      const sb = requireSupabase();
+      const [{ data, error }, { data: taxRows }] = await Promise.all([
+        sb.from('invoices').select('*, invoice_items(*)').eq('business_id', businessId).eq('id', invoiceId).single(),
+        sb
+          .from('document_tax_lines')
+          .select('*')
+          .eq('business_id', businessId)
+          .eq('document_type', 'invoice')
+          .eq('document_id', invoiceId),
+      ]);
+      if (error) throw new Error(error.message);
+      return mapInvoiceRow(
+        data as Record<string, unknown>,
+        (taxRows ?? []).map((r) => mapTaxLineRow(r as Record<string, unknown>)),
+      );
+    },
+
+    async saveInvoiceDraft(businessId: string, input: InvoiceInput, invoiceId?: string): Promise<Invoice> {
+      const sb = requireSupabase();
+      if (!input.items.length) throw new Error('At least one line item is required.');
+      const resolvedPartyId = input.partyId || null;
+      const resolvedRecipientSnap = resolvedPartyId ? null : normalizeRecipientInput(input.recipientSnapshot);
+
+      const [{ data: biz, error: bErr }, { data: set, error: sErr }] = await Promise.all([
+        sb.from('businesses').select('default_currency').eq('id', businessId).single(),
+        sb.from('business_settings').select('rounding_mode, decimal_places_override').eq('business_id', businessId).single(),
+      ]);
+      if (bErr || sErr || !biz || !set) throw new Error('Failed to load business currency configuration.');
+
+      const calculated = calculateDocumentTotals({
+        items: input.items,
+        transactionCurrency: input.transactionCurrency || biz.default_currency,
+        baseCurrency: biz.default_currency,
+        exchangeRate: input.exchangeRate || '1',
+        roundingMode: set.rounding_mode,
+        decimalPlacesOverride: set.decimal_places_override,
+      });
+
+      const headerPayload = {
+        business_id: businessId,
+        party_id: resolvedPartyId,
+        recipient_snapshot: resolvedRecipientSnap,
+        salesperson_id: input.salespersonId || null,
+        source_quotation_id: input.sourceQuotationId || null,
+        template_id: input.templateId || null,
+        issue_date: input.issueDate,
+        due_date: input.dueDate || null,
+        transaction_currency: input.transactionCurrency || biz.default_currency,
+        base_currency: biz.default_currency,
+        exchange_rate: input.exchangeRate || '1',
+        subtotal: calculated.subtotal,
+        discount_total: calculated.discountTotal,
+        tax_total: calculated.taxTotal,
+        grand_total: calculated.grandTotal,
+        base_grand_total: calculated.baseGrandTotal,
+        notes: input.notes?.trim() || null,
+        terms: input.terms?.trim() || null,
+      };
+
+      const { data: savedHeader, error: hErr } = invoiceId
+        ? await sb
+            .from('invoices')
+            .update(headerPayload)
+            .eq('id', invoiceId)
+            .eq('business_id', businessId)
+            .is('locked_at', null)
+            .select('id')
+            .single()
+        : await sb.from('invoices').insert({ ...headerPayload, status: 'draft' }).select('id').single();
+
+      if (hErr) throw new Error(hErr.message);
+
+      if (invoiceId) {
+        const { error: delErr } = await sb
+          .from('invoice_items')
+          .delete()
+          .eq('business_id', businessId)
+          .eq('invoice_id', savedHeader.id);
+        if (delErr) throw new Error(delErr.message);
+      }
+
+      const { error: itemsErr } = await sb.from('invoice_items').insert(
+        calculated.lines.map((l, idx) => ({
+          business_id: businessId,
+          invoice_id: savedHeader.id,
+          line_order: idx,
+          product_id: l.productId || null,
+          item_type: l.itemType,
+          sku: l.sku?.trim() || null,
+          description: l.description.trim(),
+          quantity: l.quantity,
+          unit_id: l.unitId || null,
+          unit_symbol: l.unitSymbol || null,
+          unit_price: l.unitPrice,
+          discount_type: l.discountType,
+          discount_value: l.discountValue || '0',
+          discount_amount: l.discountAmount,
+          tax_rate_id: l.taxRateId || null,
+          tax_rate_name: l.taxRateName || null,
+          tax_type: l.taxType,
+          tax_rate_percent: l.taxRatePercent || '0',
+          line_subtotal: l.lineSubtotal,
+          line_tax_amount: l.lineTaxAmount,
+          line_total: l.lineTotal,
+        })),
+      );
+      if (itemsErr) throw new Error(itemsErr.message);
+
+      return this.getInvoice(businessId, savedHeader.id);
+    },
+
+    async issueInvoice(businessId: string, invoiceId: string): Promise<Invoice> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_issue_invoice', {
+        p_business_id: businessId,
+        p_invoice_id: invoiceId,
+      });
+      if (error) throw new Error(error.message);
+      return this.getInvoice(businessId, invoiceId);
+    },
+
+    async saveRecipientAsCustomer(businessId: string, documentType: SalesDocumentType, documentId: string): Promise<Party> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_save_one_time_recipient_as_customer', {
+        p_business_id: businessId,
+        p_document_type: documentType,
+        p_document_id: documentId,
+      });
+      if (error) throw new Error(error.message);
+      const savedId = String((data as { id: string }).id);
+      const { data: partyRow, error: pErr } = await sb
+        .from('parties')
+        .select('*, party_roles(*), party_addresses(*)')
+        .eq('business_id', businessId)
+        .eq('id', savedId)
+        .single();
+      if (pErr || !partyRow) throw new Error(pErr?.message || 'Failed to load created customer.');
+      return {
+        id: partyRow.id,
+        businessId: partyRow.business_id,
+        displayName: partyRow.display_name,
+        legalName: partyRow.legal_name,
+        email: partyRow.email,
+        phone: partyRow.phone,
+        taxId: partyRow.tax_id,
+        defaultCurrency: partyRow.default_currency,
+        paymentTermsDays: partyRow.payment_terms_days,
+        notes: partyRow.notes,
+        isActive: partyRow.is_active,
+        createdAt: partyRow.created_at,
+        updatedAt: partyRow.updated_at,
+        deletedAt: partyRow.deleted_at,
+        roles: (partyRow.party_roles ?? []).map((r: Record<string, unknown>) => ({
+          id: String(r.id),
+          businessId: String(r.business_id),
+          partyId: String(r.party_id),
+          role: r.role as 'customer' | 'vendor',
+          creditLimit: String(r.credit_limit),
+          openingBalance: String(r.opening_balance),
+        })),
+        addresses: (partyRow.party_addresses ?? []).map((a: Record<string, unknown>) => ({
+          id: String(a.id),
+          businessId: String(a.business_id),
+          partyId: String(a.party_id),
+          addressType: a.address_type as 'billing' | 'shipping' | 'registered',
+          line1: String(a.line1),
+          line2: a.line2 ? String(a.line2) : null,
+          city: a.city ? String(a.city) : null,
+          state: a.state ? String(a.state) : null,
+          postalCode: a.postal_code ? String(a.postal_code) : null,
+          countryCode: String(a.country_code),
+          isDefault: Boolean(a.is_default),
+        })),
+      };
+    },
+
+    async cancelInvoice(businessId: string, invoiceId: string, reason: string): Promise<Invoice> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_cancel_invoice', {
+        p_business_id: businessId,
+        p_invoice_id: invoiceId,
+        p_reason: reason,
+      });
+      if (error) throw new Error(error.message);
+      return this.getInvoice(businessId, invoiceId);
+    },
+
+    async deleteInvoiceDraft(businessId: string, invoiceId: string): Promise<void> {
+      const sb = requireSupabase();
+      const { error } = await sb
+        .from('invoices')
+        .delete()
+        .eq('id', invoiceId)
+        .eq('business_id', businessId)
+        .is('locked_at', null);
+      if (error) throw new Error(error.message);
+    },
+
+    async listDocumentFiles(
+      businessId: string,
+      docType?: SalesDocumentType,
+      docId?: string,
+    ): Promise<DocumentFileRecord[]> {
+      const sb = requireSupabase();
+      let query = sb
+        .from('document_files')
+        .select('*')
+        .eq('business_id', businessId)
+        .order('created_at', { ascending: false });
+      if (docType) query = query.eq('document_type', docType);
+      if (docId) query = query.eq('document_id', docId);
+      const { data, error } = await query;
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((f) => ({
+        id: f.id,
+        businessId: f.business_id,
+        documentType: f.document_type,
+        documentId: f.document_id,
+        documentNumber: f.document_number,
+        templateKey: f.template_key,
+        fileName: f.file_name,
+        mimeType: 'application/pdf',
+        fileSizeBytes: Number(f.file_size_bytes),
+        storagePath: f.storage_path,
+        sha256Hex: f.sha256_hex,
+        demoPdfBase64: null,
+        createdAt: f.created_at,
+      }));
+    },
+
+    async generateAndFetchDocumentPdf(
+      _businessId: string,
+      docType: SalesDocumentType,
+      docId: string,
+    ): Promise<{ blob: Blob; fileName: string; sha256: string | null }> {
+      const sb = requireSupabase();
+      const { data } = await sb.auth.getSession();
+      const token = data.session?.access_token;
+      if (!token) throw new Error('Authenticated session required to generate server PDF.');
+
+      const res = await fetch(`/api/documents/${docType}/${docId}/pdf`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({ error: 'Server PDF generation failed.' }));
+        throw new Error(errBody.error || 'Server PDF generation failed.');
+      }
+      const blob = await res.blob();
+      const sha256 = res.headers.get('X-Document-Sha256');
+      const disp = res.headers.get('Content-Disposition') || '';
+      const nameMatch = disp.match(/filename="([^"]+)"/);
+      return {
+        blob,
+        fileName: nameMatch?.[1] || `${docType}-${docId.slice(0, 8)}.pdf`,
+        sha256,
+      };
+    },
+
+    async downloadArchivedDocumentFile(_businessId: string, file: DocumentFileRecord): Promise<Blob> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.storage.from('document-pdfs').download(file.storagePath);
+      if (error || !data) throw new Error(error?.message || 'Failed to download archived PDF.');
+      return data;
+    },
+
+    // Stage 3 Live Supabase Adapter (strict user-session RLS + atomic PostgreSQL RPCs)
+    async getInvoiceBalances(
+      businessId: string,
+      invoiceIds?: string[],
+    ): Promise<Record<string, DerivedInvoiceBalanceDetails>> {
+      const sb = requireSupabase();
+      let query = sb.from('v_invoice_balances').select('*').eq('business_id', businessId);
+      if (invoiceIds && invoiceIds.length > 0) {
+        query = query.in('invoice_id', invoiceIds);
+      }
+      const { data, error } = await query;
+      if (error) throw new Error(error.message);
+
+      const map: Record<string, DerivedInvoiceBalanceDetails> = {};
+      for (const row of data ?? []) {
+        const decimals = getEffectiveDecimalPlaces(String(row.transaction_currency));
+        map[String(row.invoice_id)] = {
+          invoiceId: String(row.invoice_id),
+          grossPaid: new Decimal(String(row.gross_paid ?? 0)).toFixed(decimals),
+          refundedAllocated: new Decimal(String(row.refunded_allocated ?? 0)).toFixed(decimals),
+          netAmountPaid: new Decimal(String(row.net_amount_paid ?? 0)).toFixed(decimals),
+          creditApplied: new Decimal(String(row.credit_applied ?? 0)).toFixed(decimals),
+          balanceDue: new Decimal(String(row.balance_due ?? 0)).toFixed(decimals),
+          paymentStatus: row.payment_status as DerivedPaymentStatus,
+        };
+      }
+      return map;
+    },
+
+    async queryCustomerPayments(
+      businessId: string,
+      params: CustomerPaymentQueryParams = {},
+    ): Promise<PaginatedResult<CustomerPayment>> {
+      const sb = requireSupabase();
+      const page = params.page ?? 1;
+      const pageSize = params.pageSize ?? 15;
+      const from = (page - 1) * pageSize;
+      const to = from + pageSize - 1;
+
+      let query = sb
+        .from('payments')
+        .select('*, payment_allocations(*)', { count: 'exact' })
+        .eq('business_id', businessId);
+
+      if (params.status && params.status !== 'all') query = query.eq('status', params.status);
+      if (params.partyId && params.partyId !== 'all') query = query.eq('party_id', params.partyId);
+      if (params.dateFrom) query = query.gte('payment_date', params.dateFrom);
+      if (params.dateTo) query = query.lte('payment_date', params.dateTo);
+      if (params.search?.trim()) {
+        const q = sanitizePostgrestSearch(params.search);
+        if (q) query = query.or(`document_number.ilike.%${q}%,reference_no.ilike.%${q}%`);
+      }
+
+      const { data, error, count } = await query
+        .order('payment_date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .range(from, to);
+      if (error) throw new Error(error.message);
+
+      const items = (data ?? []).map((row) => mapCustomerPaymentRow(row as Record<string, unknown>));
+      const total = count ?? items.length;
+      return { items, total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
+    },
+
+    async listPaymentRefunds(businessId: string, paymentId?: string): Promise<PaymentRefund[]> {
+      const sb = requireSupabase();
+      let query = sb
+        .from('payment_refunds')
+        .select('*, refund_allocations(*)')
+        .eq('business_id', businessId)
+        .order('refund_date', { ascending: false });
+      if (paymentId) query = query.eq('original_payment_id', paymentId);
+      const { data, error } = await query;
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((row) => mapPaymentRefundRow(row as Record<string, unknown>));
+    },
+
+    async recordCustomerPayment(businessId: string, input: CustomerPaymentInput): Promise<CustomerPayment> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_record_customer_payment', {
+        p_business_id: businessId,
+        p_party_id: input.partyId,
+        p_payment_date: input.paymentDate,
+        p_transaction_currency: input.transactionCurrency,
+        p_exchange_rate: input.exchangeRate,
+        p_amount: input.amount,
+        p_payment_method: input.paymentMethod,
+        p_reference_no: input.referenceNo || null,
+        p_notes: input.notes || null,
+        p_allocations: input.allocations,
+      });
+      if (error) throw new Error(error.message);
+      const paymentId = String((data as { id: string }).id);
+      const { data: row, error: fErr } = await sb
+        .from('payments')
+        .select('*, payment_allocations(*)')
+        .eq('id', paymentId)
+        .eq('business_id', businessId)
+        .single();
+      if (fErr) throw new Error(fErr.message);
+      return mapCustomerPaymentRow(row as Record<string, unknown>);
+    },
+
+    async allocateCustomerPayment(
+      businessId: string,
+      paymentId: string,
+      allocations: PaymentAllocationInput[],
+    ): Promise<CustomerPayment> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_allocate_customer_payment', {
+        p_business_id: businessId,
+        p_payment_id: paymentId,
+        p_allocations: allocations,
+      });
+      if (error) throw new Error(error.message);
+      const { data: row, error: fErr } = await sb
+        .from('payments')
+        .select('*, payment_allocations(*)')
+        .eq('id', paymentId)
+        .eq('business_id', businessId)
+        .single();
+      if (fErr) throw new Error(fErr.message);
+      return mapCustomerPaymentRow(row as Record<string, unknown>);
+    },
+
+    async recordPaymentRefund(businessId: string, input: PaymentRefundInput): Promise<PaymentRefund> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_record_payment_refund', {
+        p_business_id: businessId,
+        p_payment_id: input.paymentId,
+        p_refund_type: input.refundType,
+        p_refund_date: input.refundDate,
+        p_amount: input.amount,
+        p_payment_method: input.paymentMethod,
+        p_reference_no: input.referenceNo || null,
+        p_reason: input.reason,
+        p_refund_allocations: input.refundAllocations,
+      });
+      if (error) throw new Error(error.message);
+      const refundId = String((data as { id: string }).id);
+      const { data: row, error: fErr } = await sb
+        .from('payment_refunds')
+        .select('*, refund_allocations(*)')
+        .eq('id', refundId)
+        .eq('business_id', businessId)
+        .single();
+      if (fErr) throw new Error(fErr.message);
+      return mapPaymentRefundRow(row as Record<string, unknown>);
+    },
+
+    async voidPaymentRefund(businessId: string, refundId: string, reason: string): Promise<PaymentRefund> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_void_payment_refund', {
+        p_business_id: businessId,
+        p_refund_id: refundId,
+        p_reason: reason,
+      });
+      if (error) throw new Error(error.message);
+      const { data: row, error: fErr } = await sb
+        .from('payment_refunds')
+        .select('*, refund_allocations(*)')
+        .eq('id', refundId)
+        .eq('business_id', businessId)
+        .single();
+      if (fErr) throw new Error(fErr.message);
+      return mapPaymentRefundRow(row as Record<string, unknown>);
+    },
+
+    async queryCreditNotes(businessId: string, params: CreditNoteQueryParams = {}): Promise<PaginatedResult<CreditNote>> {
+      const sb = requireSupabase();
+      const page = params.page ?? 1;
+      const pageSize = params.pageSize ?? 15;
+      const from = (page - 1) * pageSize;
+      const to = from + pageSize - 1;
+
+      let query = sb.from('credit_notes').select('*', { count: 'exact' }).eq('business_id', businessId);
+      if (params.status && params.status !== 'all') query = query.eq('status', params.status);
+      if (params.partyId && params.partyId !== 'all') query = query.eq('party_id', params.partyId);
+      if (params.search?.trim()) {
+        const q = sanitizePostgrestSearch(params.search);
+        if (q) query = query.or(`document_number.ilike.%${q}%,reason.ilike.%${q}%`);
+      }
+      const { data, error, count } = await query.order('issue_date', { ascending: false }).range(from, to);
+      if (error) throw new Error(error.message);
+      const items = (data ?? []).map((row) => mapCreditNoteRow(row as Record<string, unknown>));
+      const total = count ?? items.length;
+      return { items, total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
+    },
+
+    async issueCreditNote(businessId: string, input: CreditNoteInput): Promise<CreditNote> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_issue_credit_note', {
+        p_business_id: businessId,
+        p_party_id: input.partyId,
+        p_invoice_id: input.invoiceId || null,
+        p_issue_date: input.issueDate,
+        p_transaction_currency: input.transactionCurrency,
+        p_exchange_rate: input.exchangeRate,
+        p_total_amount: input.totalAmount,
+        p_reason: input.reason,
+      });
+      if (error) throw new Error(error.message);
+      return mapCreditNoteRow(data as Record<string, unknown>);
+    },
+
+    async voidCreditNote(businessId: string, creditNoteId: string, reason: string): Promise<CreditNote> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_void_credit_note', {
+        p_business_id: businessId,
+        p_credit_note_id: creditNoteId,
+        p_reason: reason,
+      });
+      if (error) throw new Error(error.message);
+      return mapCreditNoteRow(data as Record<string, unknown>);
+    },
+
+    async queryPurchaseBills(
+      businessId: string,
+      params: PurchaseBillQueryParams = {},
+    ): Promise<PaginatedResult<PurchaseBill>> {
+      const sb = requireSupabase();
+      const page = params.page ?? 1;
+      const pageSize = params.pageSize ?? 15;
+      const from = (page - 1) * pageSize;
+      const to = from + pageSize - 1;
+
+      let query = sb
+        .from('purchase_bills')
+        .select('*, purchase_bill_items(*)', { count: 'exact' })
+        .eq('business_id', businessId);
+
+      if (params.status && params.status !== 'all') query = query.eq('status', params.status);
+      if (params.partyId && params.partyId !== 'all') query = query.eq('party_id', params.partyId);
+      if (params.dateFrom) query = query.gte('issue_date', params.dateFrom);
+      if (params.dateTo) query = query.lte('issue_date', params.dateTo);
+      if (params.search?.trim()) {
+        const q = sanitizePostgrestSearch(params.search);
+        if (q) query = query.or(`document_number.ilike.%${q}%,vendor_bill_number.ilike.%${q}%,notes.ilike.%${q}%`);
+      }
+
+      const sortColumn =
+        params.sortBy === 'grandTotal'
+          ? 'grand_total'
+          : params.sortBy === 'dueDate'
+            ? 'due_date'
+            : params.sortBy === 'documentNumber'
+              ? 'document_number'
+              : 'issue_date';
+      query = query.order(sortColumn, { ascending: params.sortDir === 'asc' }).range(from, to);
+
+      const { data, error, count } = await query;
+      if (error) throw new Error(error.message);
+
+      const docIds = (data ?? []).map((r) => String(r.id));
+      const taxMap = new Map<string, DocumentTaxLine[]>();
+      if (docIds.length > 0) {
+        const { data: taxRows } = await sb
+          .from('document_tax_lines')
+          .select('*')
+          .eq('business_id', businessId)
+          .eq('document_type', 'purchase_bill')
+          .in('document_id', docIds);
+        for (const tr of taxRows ?? []) {
+          const did = String(tr.document_id);
+          const arr = taxMap.get(did) ?? [];
+          arr.push(mapTaxLineRow(tr as Record<string, unknown>));
+          taxMap.set(did, arr);
+        }
+      }
+
+      const items = (data ?? []).map((row) =>
+        mapPurchaseBillRow(row as Record<string, unknown>, taxMap.get(String(row.id)) ?? []),
+      );
+      const total = count ?? items.length;
+      return { items, total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
+    },
+
+    async getPurchaseBill(businessId: string, billId: string): Promise<PurchaseBill> {
+      const sb = requireSupabase();
+      const [{ data, error }, { data: taxRows }] = await Promise.all([
+        sb
+          .from('purchase_bills')
+          .select('*, purchase_bill_items(*)')
+          .eq('business_id', businessId)
+          .eq('id', billId)
+          .single(),
+        sb
+          .from('document_tax_lines')
+          .select('*')
+          .eq('business_id', businessId)
+          .eq('document_type', 'purchase_bill')
+          .eq('document_id', billId),
+      ]);
+      if (error) throw new Error(error.message);
+      return mapPurchaseBillRow(
+        data as Record<string, unknown>,
+        (taxRows ?? []).map((r) => mapTaxLineRow(r as Record<string, unknown>)),
+      );
+    },
+
+    async getPurchaseBillBalances(
+      businessId: string,
+      billIds?: string[],
+    ): Promise<Record<string, DerivedPurchaseBillBalance>> {
+      const sb = requireSupabase();
+      let query = sb.from('v_purchase_bill_balances').select('*').eq('business_id', businessId);
+      if (billIds && billIds.length > 0) {
+        query = query.in('purchase_bill_id', billIds);
+      }
+      const { data, error } = await query;
+      if (error) throw new Error(error.message);
+      const map: Record<string, DerivedPurchaseBillBalance> = {};
+      for (const row of data ?? []) {
+        const decimals = getEffectiveDecimalPlaces(String(row.transaction_currency));
+        map[String(row.purchase_bill_id)] = {
+          purchaseBillId: String(row.purchase_bill_id),
+          grossPaid: new Decimal(String(row.gross_paid ?? 0)).toFixed(decimals),
+          refundedAllocated: new Decimal(String(row.refunded_allocated ?? 0)).toFixed(decimals),
+          netAmountPaid: new Decimal(String(row.net_amount_paid ?? 0)).toFixed(decimals),
+          balanceDue: new Decimal(String(row.balance_due ?? 0)).toFixed(decimals),
+          paymentStatus: row.payment_status as DerivedPaymentStatus,
+        };
+      }
+      return map;
+    },
+
+    async savePurchaseBillDraft(
+      businessId: string,
+      input: PurchaseBillInput,
+      billId?: string,
+    ): Promise<PurchaseBill> {
+      const sb = requireSupabase();
+      if (!input.items.length) throw new Error('At least one line item is required.');
+
+      const [{ data: biz, error: bErr }, { data: set, error: sErr }] = await Promise.all([
+        sb.from('businesses').select('default_currency').eq('id', businessId).single(),
+        sb.from('business_settings').select('rounding_mode, decimal_places_override').eq('business_id', businessId).single(),
+      ]);
+      if (bErr || sErr || !biz || !set) throw new Error('Failed to load business currency configuration.');
+
+      const calculated = calculatePurchaseBillTotals({
+        items: input.items,
+        transactionCurrency: input.transactionCurrency || biz.default_currency,
+        baseCurrency: biz.default_currency,
+        exchangeRate: input.exchangeRate || '1',
+        roundingMode: set.rounding_mode,
+        decimalPlacesOverride: set.decimal_places_override,
+      });
+
+      const headerPayload = {
+        business_id: businessId,
+        party_id: input.partyId,
+        vendor_bill_number: input.vendorBillNumber?.trim() || null,
+        issue_date: input.issueDate,
+        due_date: input.dueDate || null,
+        transaction_currency: input.transactionCurrency || biz.default_currency,
+        base_currency: biz.default_currency,
+        exchange_rate: input.exchangeRate || '1',
+        subtotal: calculated.subtotal,
+        discount_total: calculated.discountTotal,
+        tax_total: calculated.taxTotal,
+        grand_total: calculated.grandTotal,
+        base_grand_total: calculated.baseGrandTotal,
+        notes: input.notes?.trim() || null,
+        terms: input.terms?.trim() || null,
+      };
+
+      const { data: savedHeader, error: hErr } = billId
+        ? await sb
+            .from('purchase_bills')
+            .update(headerPayload)
+            .eq('id', billId)
+            .eq('business_id', businessId)
+            .is('locked_at', null)
+            .select('id')
+            .single()
+        : await sb.from('purchase_bills').insert({ ...headerPayload, status: 'draft' }).select('id').single();
+
+      if (hErr) throw new Error(hErr.message);
+
+      if (billId) {
+        const { error: delErr } = await sb
+          .from('purchase_bill_items')
+          .delete()
+          .eq('business_id', businessId)
+          .eq('purchase_bill_id', savedHeader.id);
+        if (delErr) throw new Error(delErr.message);
+      }
+
+      const { error: itemsErr } = await sb.from('purchase_bill_items').insert(
+        calculated.lines.map((l, idx) => ({
+          business_id: businessId,
+          purchase_bill_id: savedHeader.id,
+          line_order: idx,
+          product_id: l.productId || null,
+          item_type: l.itemType,
+          sku: l.sku?.trim() || null,
+          description: l.description.trim(),
+          quantity: l.quantity,
+          unit_id: l.unitId || null,
+          unit_symbol: l.unitSymbol || null,
+          unit_cost: l.unitPrice,
+          discount_type: l.discountType,
+          discount_value: l.discountValue || '0',
+          discount_amount: l.discountAmount,
+          tax_rate_id: l.taxRateId || null,
+          tax_rate_name: l.taxRateName || null,
+          tax_type: l.taxType,
+          tax_rate_percent: l.taxRatePercent || '0',
+          line_subtotal: l.lineSubtotal,
+          line_tax_amount: l.lineTaxAmount,
+          line_total: l.lineTotal,
+        })),
+      );
+      if (itemsErr) throw new Error(itemsErr.message);
+
+      return this.getPurchaseBill(businessId, savedHeader.id);
+    },
+
+    async issuePurchaseBill(businessId: string, billId: string): Promise<PurchaseBill> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_issue_purchase_bill', {
+        p_business_id: businessId,
+        p_bill_id: billId,
+      });
+      if (error) throw new Error(error.message);
+      return this.getPurchaseBill(businessId, billId);
+    },
+
+    async cancelPurchaseBill(businessId: string, billId: string, reason: string): Promise<PurchaseBill> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_cancel_purchase_bill', {
+        p_business_id: businessId,
+        p_bill_id: billId,
+        p_reason: reason,
+      });
+      if (error) throw new Error(error.message);
+      return this.getPurchaseBill(businessId, billId);
+    },
+
+    async deletePurchaseBillDraft(businessId: string, billId: string): Promise<void> {
+      const sb = requireSupabase();
+      const { error } = await sb
+        .from('purchase_bills')
+        .delete()
+        .eq('id', billId)
+        .eq('business_id', businessId)
+        .is('locked_at', null);
+      if (error) throw new Error(error.message);
+    },
+
+    async queryVendorPayments(
+      businessId: string,
+      params: VendorPaymentQueryParams = {},
+    ): Promise<PaginatedResult<VendorPayment>> {
+      const sb = requireSupabase();
+      const page = params.page ?? 1;
+      const pageSize = params.pageSize ?? 15;
+      const from = (page - 1) * pageSize;
+      const to = from + pageSize - 1;
+
+      let query = sb
+        .from('vendor_payments')
+        .select('*, vendor_payment_allocations(*)', { count: 'exact' })
+        .eq('business_id', businessId);
+
+      if (params.status && params.status !== 'all') query = query.eq('status', params.status);
+      if (params.partyId && params.partyId !== 'all') query = query.eq('party_id', params.partyId);
+      if (params.dateFrom) query = query.gte('payment_date', params.dateFrom);
+      if (params.dateTo) query = query.lte('payment_date', params.dateTo);
+      if (params.search?.trim()) {
+        const q = sanitizePostgrestSearch(params.search);
+        if (q) query = query.or(`document_number.ilike.%${q}%,reference_no.ilike.%${q}%`);
+      }
+
+      const { data, error, count } = await query
+        .order('payment_date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .range(from, to);
+      if (error) throw new Error(error.message);
+      const items = (data ?? []).map((row) => mapVendorPaymentRow(row as Record<string, unknown>));
+      const total = count ?? items.length;
+      return { items, total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
+    },
+
+    async listVendorPaymentRefunds(businessId: string, vendorPaymentId?: string): Promise<VendorPaymentRefund[]> {
+      const sb = requireSupabase();
+      let query = sb
+        .from('vendor_payment_refunds')
+        .select('*, vendor_refund_allocations(*)')
+        .eq('business_id', businessId)
+        .order('refund_date', { ascending: false });
+      if (vendorPaymentId) query = query.eq('original_vendor_payment_id', vendorPaymentId);
+      const { data, error } = await query;
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((row) => mapVendorRefundRow(row as Record<string, unknown>));
+    },
+
+    async recordVendorPayment(businessId: string, input: VendorPaymentInput): Promise<VendorPayment> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_record_vendor_payment', {
+        p_business_id: businessId,
+        p_party_id: input.partyId,
+        p_payment_date: input.paymentDate,
+        p_transaction_currency: input.transactionCurrency,
+        p_exchange_rate: input.exchangeRate,
+        p_amount: input.amount,
+        p_payment_method: input.paymentMethod,
+        p_reference_no: input.referenceNo || null,
+        p_notes: input.notes || null,
+        p_allocations: input.allocations,
+      });
+      if (error) throw new Error(error.message);
+      const vpId = String((data as { id: string }).id);
+      const { data: row, error: fErr } = await sb
+        .from('vendor_payments')
+        .select('*, vendor_payment_allocations(*)')
+        .eq('id', vpId)
+        .eq('business_id', businessId)
+        .single();
+      if (fErr) throw new Error(fErr.message);
+      return mapVendorPaymentRow(row as Record<string, unknown>);
+    },
+
+    async allocateVendorPayment(
+      businessId: string,
+      vendorPaymentId: string,
+      allocations: VendorPaymentAllocationInput[],
+    ): Promise<VendorPayment> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_allocate_vendor_payment', {
+        p_business_id: businessId,
+        p_vendor_payment_id: vendorPaymentId,
+        p_allocations: allocations,
+      });
+      if (error) throw new Error(error.message);
+      const { data: row, error: fErr } = await sb
+        .from('vendor_payments')
+        .select('*, vendor_payment_allocations(*)')
+        .eq('id', vendorPaymentId)
+        .eq('business_id', businessId)
+        .single();
+      if (fErr) throw new Error(fErr.message);
+      return mapVendorPaymentRow(row as Record<string, unknown>);
+    },
+
+    async recordVendorRefund(businessId: string, input: VendorPaymentRefundInput): Promise<VendorPaymentRefund> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_record_vendor_refund', {
+        p_business_id: businessId,
+        p_vendor_payment_id: input.vendorPaymentId,
+        p_refund_type: input.refundType,
+        p_refund_date: input.refundDate,
+        p_amount: input.amount,
+        p_payment_method: input.paymentMethod,
+        p_reference_no: input.referenceNo || null,
+        p_reason: input.reason,
+        p_refund_allocations: input.refundAllocations,
+      });
+      if (error) throw new Error(error.message);
+      const refundId = String((data as { id: string }).id);
+      const { data: row, error: fErr } = await sb
+        .from('vendor_payment_refunds')
+        .select('*, vendor_refund_allocations(*)')
+        .eq('id', refundId)
+        .eq('business_id', businessId)
+        .single();
+      if (fErr) throw new Error(fErr.message);
+      return mapVendorRefundRow(row as Record<string, unknown>);
+    },
+
+    async voidVendorRefund(businessId: string, refundId: string, reason: string): Promise<VendorPaymentRefund> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_void_vendor_refund', {
+        p_business_id: businessId,
+        p_refund_id: refundId,
+        p_reason: reason,
+      });
+      if (error) throw new Error(error.message);
+      const { data: row, error: fErr } = await sb
+        .from('vendor_payment_refunds')
+        .select('*, vendor_refund_allocations(*)')
+        .eq('id', refundId)
+        .eq('business_id', businessId)
+        .single();
+      if (fErr) throw new Error(fErr.message);
+      return mapVendorRefundRow(row as Record<string, unknown>);
+    },
+
+    async listExpenseCategories(businessId: string): Promise<ExpenseCategory[]> {
+      const sb = requireSupabase();
+      const { data, error } = await sb
+        .from('expense_categories')
+        .select('*')
+        .eq('business_id', businessId)
+        .eq('is_active', true)
+        .order('name');
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((c) => ({
+        id: c.id,
+        businessId: c.business_id,
+        name: c.name,
+        description: c.description,
+        isActive: Boolean(c.is_active),
+      }));
+    },
+
+    async createExpenseCategory(businessId: string, name: string, description?: string): Promise<ExpenseCategory> {
+      const sb = requireSupabase();
+      const { data, error } = await sb
+        .from('expense_categories')
+        .insert({ business_id: businessId, name: name.trim(), description: description?.trim() || null })
+        .select('*')
+        .single();
+      if (error) throw new Error(error.message);
+      return {
+        id: data.id,
+        businessId: data.business_id,
+        name: data.name,
+        description: data.description,
+        isActive: Boolean(data.is_active),
+      };
+    },
+
+    async queryExpenses(businessId: string, params: ExpenseQueryParams = {}): Promise<PaginatedResult<Expense>> {
+      const sb = requireSupabase();
+      const page = params.page ?? 1;
+      const pageSize = params.pageSize ?? 15;
+      const from = (page - 1) * pageSize;
+      const to = from + pageSize - 1;
+
+      let query = sb.from('expenses').select('*', { count: 'exact' }).eq('business_id', businessId);
+      if (params.status && params.status !== 'all') query = query.eq('status', params.status);
+      if (params.categoryId && params.categoryId !== 'all') query = query.eq('category_id', params.categoryId);
+      if (params.partyId && params.partyId !== 'all') query = query.eq('party_id', params.partyId);
+      if (params.dateFrom) query = query.gte('expense_date', params.dateFrom);
+      if (params.dateTo) query = query.lte('expense_date', params.dateTo);
+      if (params.search?.trim()) {
+        const q = sanitizePostgrestSearch(params.search);
+        if (q) query = query.or(`document_number.ilike.%${q}%,description.ilike.%${q}%,reference_no.ilike.%${q}%`);
+      }
+      const { data, error, count } = await query
+        .order('expense_date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .range(from, to);
+      if (error) throw new Error(error.message);
+      const items = (data ?? []).map((row) => mapExpenseRow(row as Record<string, unknown>));
+      const total = count ?? items.length;
+      return { items, total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
+    },
+
+    async recordExpense(businessId: string, input: ExpenseInput): Promise<Expense> {
+      const sb = requireSupabase();
+      let receiptFileName = input.receiptFileName ?? null;
+      let receiptStoragePath = input.receiptStoragePath ?? null;
+
+      if (input.receiptFile) {
+        const safeName = input.receiptFile.name.replace(/[^A-Za-z0-9._-]/g, '_');
+        const pathKey = `${businessId}/expenses/${Date.now()}-${safeName}`;
+        const { error: upErr } = await sb.storage.from('expense-receipts').upload(pathKey, input.receiptFile, {
+          contentType: input.receiptFile.type || 'application/octet-stream',
+          upsert: false,
+        });
+        if (upErr) throw new Error(upErr.message);
+        receiptFileName = input.receiptFile.name;
+        receiptStoragePath = pathKey;
+      }
+
+      const { data, error } = await sb.rpc('rpc_record_expense', {
+        p_business_id: businessId,
+        p_category_id: input.categoryId,
+        p_party_id: input.partyId || null,
+        p_expense_date: input.expenseDate,
+        p_payment_method: input.paymentMethod,
+        p_reference_no: input.referenceNo || null,
+        p_transaction_currency: input.transactionCurrency,
+        p_exchange_rate: input.exchangeRate,
+        p_subtotal: input.subtotal,
+        p_tax_rate_id: input.taxRateId || null,
+        p_tax_amount: input.taxAmount,
+        p_description: input.description,
+        p_receipt_file_name: receiptFileName,
+        p_receipt_storage_path: receiptStoragePath,
+      });
+      if (error) throw new Error(error.message);
+      return mapExpenseRow(data as Record<string, unknown>);
+    },
+
+    async voidExpense(businessId: string, expenseId: string, reason: string): Promise<Expense> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_void_expense', {
+        p_business_id: businessId,
+        p_expense_id: expenseId,
+        p_reason: reason,
+      });
+      if (error) throw new Error(error.message);
+      return mapExpenseRow(data as Record<string, unknown>);
+    },
+
+    async getPartyLedgerSummary(businessId: string): Promise<Record<string, PartyLedgerSummary>> {
+      const sb = requireSupabase();
+      const [invRes, billRes] = await Promise.all([
+        sb
+          .from('v_invoice_balances')
+          .select('party_id, transaction_currency, balance_due, document_status')
+          .eq('business_id', businessId)
+          .eq('document_status', 'issued'),
+        sb
+          .from('v_purchase_bill_balances')
+          .select('party_id, transaction_currency, balance_due, document_status')
+          .eq('business_id', businessId)
+          .eq('document_status', 'issued'),
+      ]);
+      if (invRes.error) throw new Error(invRes.error.message);
+      if (billRes.error) throw new Error(billRes.error.message);
+
+      const map: Record<string, PartyLedgerSummary> = {};
+      const ensure = (partyId: string): PartyLedgerSummary => {
+        if (!map[partyId]) {
+          map[partyId] = { partyId, customerReceivableByCurrency: {}, vendorPayableByCurrency: {} };
+        }
+        return map[partyId];
+      };
+
+      for (const row of invRes.data ?? []) {
+        if (!row.party_id) continue;
+        const due = new Decimal(String(row.balance_due ?? 0));
+        if (due.lte(0)) continue;
+        const pid = String(row.party_id);
+        const cur = String(row.transaction_currency);
+        const dec = getEffectiveDecimalPlaces(cur);
+        const entry = ensure(pid);
+        const prev = new Decimal(entry.customerReceivableByCurrency[cur] || 0);
+        entry.customerReceivableByCurrency[cur] = prev.plus(due).toFixed(dec);
+      }
+
+      for (const row of billRes.data ?? []) {
+        const due = new Decimal(String(row.balance_due ?? 0));
+        if (due.lte(0)) continue;
+        const pid = String(row.party_id);
+        const cur = String(row.transaction_currency);
+        const dec = getEffectiveDecimalPlaces(cur);
+        const entry = ensure(pid);
+        const prev = new Decimal(entry.vendorPayableByCurrency[cur] || 0);
+        entry.vendorPayableByCurrency[cur] = prev.plus(due).toFixed(dec);
+      }
+
+      return map;
+    },
+
+    // Stage 4 Live Supabase Adapter (RLS + Module Write-Gating + Authoritative v_project_profitability)
+    async queryProjects(businessId: string, params: ProjectQueryParams = {}): Promise<PaginatedResult<Project>> {
+      const sb = requireSupabase();
+      const page = params.page ?? 1;
+      const pageSize = params.pageSize ?? 20;
+      const from = (page - 1) * pageSize;
+      const to = from + pageSize - 1;
+
+      let query = sb
+        .from('projects')
+        .select('*', { count: 'exact' })
+        .eq('business_id', businessId)
+        .is('deleted_at', null);
+
+      if (params.status && params.status !== 'all') query = query.eq('status', params.status);
+      if (params.partyId && params.partyId !== 'all') query = query.eq('party_id', params.partyId);
+      if (params.search?.trim()) {
+        const q = sanitizePostgrestSearch(params.search);
+        if (q) query = query.or(`project_code.ilike.%${q}%,name.ilike.%${q}%,description.ilike.%${q}%`);
+      }
+
+      const { data, error, count } = await query
+        .order('updated_at', { ascending: false })
+        .order('created_at', { ascending: false })
+        .range(from, to);
+      if (error) throw new Error(error.message);
+      const items = (data ?? []).map((row) => mapProjectRow(row as Record<string, unknown>));
+      const total = count ?? items.length;
+      return { items, total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
+    },
+
+    async getProject(businessId: string, projectId: string): Promise<Project | null> {
+      const sb = requireSupabase();
+      const { data, error } = await sb
+        .from('projects')
+        .select('*')
+        .eq('business_id', businessId)
+        .eq('id', projectId)
+        .is('deleted_at', null)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      return data ? mapProjectRow(data as Record<string, unknown>) : null;
+    },
+
+    async saveProject(businessId: string, input: ProjectInput, projectId?: string): Promise<Project> {
+      const sb = requireSupabase();
+      if (!projectId) {
+        const { data, error } = await sb.rpc('rpc_create_project', {
+          p_business_id: businessId,
+          p_name: input.name,
+          p_project_code: input.projectCode?.trim() || null,
+          p_party_id: input.partyId || null,
+          p_status: input.status,
+          p_start_date: input.startDate || null,
+          p_target_end_date: input.targetEndDate || null,
+          p_currency: input.currency,
+          p_exchange_rate: input.exchangeRate,
+          p_estimated_revenue: input.estimatedRevenue,
+          p_estimated_cost: input.estimatedCost,
+          p_description: input.description || null,
+          p_notes: input.notes || null,
+        });
+        if (error) throw new Error(error.message);
+        return mapProjectRow(data as Record<string, unknown>);
+      }
+
+      const { data, error } = await sb
+        .from('projects')
+        .update({
+          project_code: input.projectCode?.trim() || undefined,
+          name: input.name.trim(),
+          description: input.description?.trim() || null,
+          party_id: input.partyId || null,
+          status: input.status,
+          start_date: input.startDate || null,
+          target_end_date: input.targetEndDate || null,
+          actual_end_date: input.actualEndDate || null,
+          currency: input.currency,
+          exchange_rate: input.exchangeRate,
+          estimated_revenue: input.estimatedRevenue,
+          estimated_cost: input.estimatedCost,
+          notes: input.notes?.trim() || null,
+        })
+        .eq('business_id', businessId)
+        .eq('id', projectId)
+        .select('*')
+        .single();
+      if (error) throw new Error(error.message);
+      return mapProjectRow(data as Record<string, unknown>);
+    },
+
+    async deleteProject(businessId: string, projectId: string): Promise<void> {
+      const sb = requireSupabase();
+      const { error } = await sb
+        .from('projects')
+        .update({ deleted_at: new Date().toISOString() })
+        .eq('business_id', businessId)
+        .eq('id', projectId);
+      if (error) throw new Error(error.message);
+    },
+
+    async listProjectInvoices(businessId: string, projectId?: string): Promise<ProjectInvoiceLink[]> {
+      const sb = requireSupabase();
+      let q = sb.from('project_invoices').select('*').eq('business_id', businessId);
+      if (projectId) q = q.eq('project_id', projectId);
+      const { data, error } = await q.order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((r) => ({
+        id: String(r.id),
+        businessId: String(r.business_id),
+        projectId: String(r.project_id),
+        invoiceId: String(r.invoice_id),
+        notes: r.notes ? String(r.notes) : null,
+        createdAt: String(r.created_at),
+      }));
+    },
+
+    async linkProjectInvoice(businessId: string, projectId: string, invoiceId: string, notes?: string): Promise<ProjectInvoiceLink> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_link_project_invoice', {
+        p_business_id: businessId,
+        p_project_id: projectId,
+        p_invoice_id: invoiceId,
+        p_notes: notes || null,
+      });
+      if (error) throw new Error(error.message);
+      const r = data as Record<string, unknown>;
+      return {
+        id: String(r.id),
+        businessId: String(r.business_id),
+        projectId: String(r.project_id),
+        invoiceId: String(r.invoice_id),
+        notes: r.notes ? String(r.notes) : null,
+        createdAt: String(r.created_at),
+      };
+    },
+
+    async unlinkProjectInvoice(businessId: string, projectId: string, invoiceId: string): Promise<void> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_unlink_project_invoice', {
+        p_business_id: businessId,
+        p_project_id: projectId,
+        p_invoice_id: invoiceId,
+      });
+      if (error) throw new Error(error.message);
+    },
+
+    async listProjectCosts(businessId: string, projectId?: string): Promise<ProjectCost[]> {
+      const sb = requireSupabase();
+      let q = sb.from('project_costs').select('*').eq('business_id', businessId);
+      if (projectId) q = q.eq('project_id', projectId);
+      const { data, error } = await q.order('cost_date', { ascending: false }).order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((r) => mapProjectCostRow(r as Record<string, unknown>));
+    },
+
+    async recordProjectCost(businessId: string, input: ProjectCostInput): Promise<ProjectCost> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_record_project_cost', {
+        p_business_id: businessId,
+        p_project_id: input.projectId,
+        p_cost_category: input.costCategory,
+        p_cost_date: input.costDate,
+        p_description: input.description,
+        p_transaction_currency: input.transactionCurrency,
+        p_exchange_rate: input.exchangeRate,
+        p_amount: input.amount,
+        p_party_id: input.partyId || null,
+        p_purchase_bill_id: input.purchaseBillId || null,
+        p_reference_no: input.referenceNo || null,
+      });
+      if (error) throw new Error(error.message);
+      return mapProjectCostRow(data as Record<string, unknown>);
+    },
+
+    async voidProjectCost(businessId: string, projectCostId: string, reason: string): Promise<ProjectCost> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_void_project_cost', {
+        p_business_id: businessId,
+        p_project_cost_id: projectCostId,
+        p_reason: reason,
+      });
+      if (error) throw new Error(error.message);
+      return mapProjectCostRow(data as Record<string, unknown>);
+    },
+
+    async listProjectExpenses(businessId: string, projectId?: string): Promise<ProjectExpenseLink[]> {
+      const sb = requireSupabase();
+      let q = sb.from('project_expenses').select('*').eq('business_id', businessId);
+      if (projectId) q = q.eq('project_id', projectId);
+      const { data, error } = await q.order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((r) => ({
+        id: String(r.id),
+        businessId: String(r.business_id),
+        projectId: String(r.project_id),
+        expenseId: String(r.expense_id),
+        notes: r.notes ? String(r.notes) : null,
+        createdAt: String(r.created_at),
+      }));
+    },
+
+    async linkProjectExpense(businessId: string, projectId: string, expenseId: string, notes?: string): Promise<ProjectExpenseLink> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_link_project_expense', {
+        p_business_id: businessId,
+        p_project_id: projectId,
+        p_expense_id: expenseId,
+        p_notes: notes || null,
+      });
+      if (error) throw new Error(error.message);
+      const r = data as Record<string, unknown>;
+      return {
+        id: String(r.id),
+        businessId: String(r.business_id),
+        projectId: String(r.project_id),
+        expenseId: String(r.expense_id),
+        notes: r.notes ? String(r.notes) : null,
+        createdAt: String(r.created_at),
+      };
+    },
+
+    async unlinkProjectExpense(businessId: string, projectId: string, expenseId: string): Promise<void> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_unlink_project_expense', {
+        p_business_id: businessId,
+        p_project_id: projectId,
+        p_expense_id: expenseId,
+      });
+      if (error) throw new Error(error.message);
+    },
+
+    async listProjectDocuments(businessId: string, projectId: string): Promise<ProjectDocumentRecord[]> {
+      const sb = requireSupabase();
+      const { data, error } = await sb
+        .from('project_documents')
+        .select('*')
+        .eq('business_id', businessId)
+        .eq('project_id', projectId)
+        .order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((r) => ({
+        id: String(r.id),
+        businessId: String(r.business_id),
+        projectId: String(r.project_id),
+        title: String(r.title),
+        documentType: r.document_type as ProjectDocumentType,
+        fileName: String(r.file_name),
+        mimeType: String(r.mime_type),
+        fileSizeBytes: Number(r.file_size_bytes ?? 0),
+        storagePath: r.storage_path ? String(r.storage_path) : null,
+        notes: r.notes ? String(r.notes) : null,
+        createdAt: String(r.created_at),
+      }));
+    },
+
+    async addProjectDocument(businessId: string, input: ProjectDocumentInput): Promise<ProjectDocumentRecord> {
+      const sb = requireSupabase();
+      const { data, error } = await sb
+        .from('project_documents')
+        .insert({
+          business_id: businessId,
+          project_id: input.projectId,
+          title: input.title.trim(),
+          document_type: input.documentType,
+          file_name: input.fileName.trim(),
+          mime_type: input.mimeType || 'application/octet-stream',
+          file_size_bytes: Math.max(0, Number(input.fileSizeBytes || 0)),
+          notes: input.notes?.trim() || null,
+        })
+        .select('*')
+        .single();
+      if (error) throw new Error(error.message);
+      const r = data as Record<string, unknown>;
+      return {
+        id: String(r.id),
+        businessId: String(r.business_id),
+        projectId: String(r.project_id),
+        title: String(r.title),
+        documentType: r.document_type as ProjectDocumentType,
+        fileName: String(r.file_name),
+        mimeType: String(r.mime_type),
+        fileSizeBytes: Number(r.file_size_bytes ?? 0),
+        storagePath: r.storage_path ? String(r.storage_path) : null,
+        notes: r.notes ? String(r.notes) : null,
+        createdAt: String(r.created_at),
+      };
+    },
+
+    async deleteProjectDocument(businessId: string, documentId: string): Promise<void> {
+      const sb = requireSupabase();
+      const { error } = await sb
+        .from('project_documents')
+        .delete()
+        .eq('business_id', businessId)
+        .eq('id', documentId);
+      if (error) throw new Error(error.message);
+    },
+
+    async getProjectProfitability(
+      businessId: string,
+      projectId?: string,
+    ): Promise<Record<string, ProjectProfitabilitySummary>> {
+      const sb = requireSupabase();
+      let q = sb.from('v_project_profitability').select('*').eq('business_id', businessId);
+      if (projectId) q = q.eq('project_id', projectId);
+      const { data, error } = await q;
+      if (error) throw new Error(error.message);
+      const map: Record<string, ProjectProfitabilitySummary> = {};
+      for (const row of data ?? []) {
+        const mapped = mapProjectProfitabilityRow(row as Record<string, unknown>);
+        map[mapped.projectId] = mapped;
+      }
+      return map;
+    },
+
+    async getBusinessReport(
+      businessId: string,
+      params: Stage5ReportFilters = {},
+    ): Promise<{
+      report: Stage4BusinessReport;
+      projectSummaries: Array<{ project: Project; customerName: string | null; summary: ProjectProfitabilitySummary }>;
+      filterOptions: {
+        parties: Party[];
+        products: Product[];
+        salespeople: Salesperson[];
+      };
+    }> {
+      const sb = requireSupabase();
+      const [
+        bizRes,
+        setRes,
+        partiesRes,
+        productsRes,
+        salespeopleRes,
+        quotRes,
+        invRes,
+        invBalRes,
+        payRes,
+        refRes,
+        cnRes,
+        billRes,
+        billBalRes,
+        vpRes,
+        expRes,
+        expCatRes,
+        projRes,
+        profRes,
+        projInvRes,
+        projExpRes,
+        projCostRes,
+      ] = await Promise.all([
+        sb.from('businesses').select('default_currency').eq('id', businessId).single(),
+        sb.from('business_settings').select('rounding_mode, decimal_places_override').eq('business_id', businessId).single(),
+        sb.from('parties').select('*, party_roles(*), party_addresses(*)').eq('business_id', businessId).is('deleted_at', null).limit(1000),
+        sb.from('products').select('*').eq('business_id', businessId).is('deleted_at', null).limit(1000),
+        sb.from('salespeople').select('*').eq('business_id', businessId).is('deleted_at', null).limit(500),
+        sb.from('quotations').select('*, quotation_items(*)').eq('business_id', businessId).limit(1000),
+        sb.from('invoices').select('*, invoice_items(*)').eq('business_id', businessId).limit(1000),
+        sb.from('v_invoice_balances').select('*').eq('business_id', businessId).limit(1000),
+        sb.from('payments').select('*, payment_allocations(*)').eq('business_id', businessId).limit(1000),
+        sb.from('payment_refunds').select('*, refund_allocations(*)').eq('business_id', businessId).limit(1000),
+        sb.from('credit_notes').select('*').eq('business_id', businessId).limit(1000),
+        sb.from('purchase_bills').select('*, purchase_bill_items(*)').eq('business_id', businessId).limit(1000),
+        sb.from('v_purchase_bill_balances').select('*').eq('business_id', businessId).limit(1000),
+        sb.from('vendor_payments').select('*, vendor_payment_allocations(*)').eq('business_id', businessId).limit(1000),
+        sb.from('expenses').select('*').eq('business_id', businessId).limit(1000),
+        sb.from('expense_categories').select('*').eq('business_id', businessId).limit(500),
+        sb.from('projects').select('*').eq('business_id', businessId).is('deleted_at', null).limit(500),
+        sb.from('v_project_profitability').select('*').eq('business_id', businessId).limit(500),
+        sb.from('project_invoices').select('*').eq('business_id', businessId).limit(1000),
+        sb.from('project_expenses').select('*').eq('business_id', businessId).limit(1000),
+        sb.from('project_costs').select('*').eq('business_id', businessId).limit(1000),
+      ]);
+
+      if (bizRes.error) throw new Error(bizRes.error.message);
+      if (setRes.error) throw new Error(setRes.error.message);
+      if (partiesRes.error) throw new Error(partiesRes.error.message);
+      if (productsRes.error) throw new Error(productsRes.error.message);
+      if (salespeopleRes.error) throw new Error(salespeopleRes.error.message);
+      if (quotRes.error) throw new Error(quotRes.error.message);
+      if (invRes.error) throw new Error(invRes.error.message);
+      if (invBalRes.error) throw new Error(invBalRes.error.message);
+      if (payRes.error) throw new Error(payRes.error.message);
+      if (refRes.error) throw new Error(refRes.error.message);
+      if (cnRes.error) throw new Error(cnRes.error.message);
+      if (billRes.error) throw new Error(billRes.error.message);
+      if (billBalRes.error) throw new Error(billBalRes.error.message);
+      if (vpRes.error) throw new Error(vpRes.error.message);
+      if (expRes.error) throw new Error(expRes.error.message);
+      if (expCatRes.error) throw new Error(expCatRes.error.message);
+      if (projRes.error) throw new Error(projRes.error.message);
+      if (profRes.error) throw new Error(profRes.error.message);
+      if (projInvRes.error) throw new Error(projInvRes.error.message);
+      if (projExpRes.error) throw new Error(projExpRes.error.message);
+      if (projCostRes.error) throw new Error(projCostRes.error.message);
+
+      const parties: Party[] = (partiesRes.data ?? []).map((p) => ({
+        id: String(p.id),
+        businessId: String(p.business_id),
+        displayName: String(p.display_name),
+        legalName: p.legal_name ? String(p.legal_name) : null,
+        email: p.email ? String(p.email) : null,
+        phone: p.phone ? String(p.phone) : null,
+        taxId: p.tax_id ? String(p.tax_id) : null,
+        defaultCurrency: p.default_currency ? String(p.default_currency) : null,
+        paymentTermsDays: Number(p.payment_terms_days ?? 0),
+        notes: p.notes ? String(p.notes) : null,
+        isActive: Boolean(p.is_active),
+        createdAt: String(p.created_at),
+        updatedAt: String(p.updated_at),
+        deletedAt: p.deleted_at ? String(p.deleted_at) : null,
+        roles: (p.party_roles ?? []).map((r: Record<string, unknown>) => ({
+          id: String(r.id),
+          businessId: String(r.business_id),
+          partyId: String(r.party_id),
+          role: r.role as 'customer' | 'vendor',
+          creditLimit: String(r.credit_limit ?? '0'),
+          openingBalance: String(r.opening_balance ?? '0'),
+        })),
+        addresses: [],
+      }));
+
+      const products: Product[] = (productsRes.data ?? []).map((p) => ({
+        id: String(p.id),
+        businessId: String(p.business_id),
+        itemType: p.item_type as Product['itemType'],
+        sku: p.sku ? String(p.sku) : null,
+        name: String(p.name),
+        description: p.description ? String(p.description) : null,
+        categoryId: p.category_id ? String(p.category_id) : null,
+        unitId: p.unit_id ? String(p.unit_id) : null,
+        defaultPrice: String(p.default_price ?? '0'),
+        defaultCost: String(p.default_cost ?? '0'),
+        defaultTaxRateId: p.default_tax_rate_id ? String(p.default_tax_rate_id) : null,
+        isActive: Boolean(p.is_active),
+        createdAt: String(p.created_at),
+        updatedAt: String(p.updated_at),
+        deletedAt: p.deleted_at ? String(p.deleted_at) : null,
+      }));
+
+      const salespeople: Salesperson[] = (salespeopleRes.data ?? []).map((s) => ({
+        id: String(s.id),
+        businessId: String(s.business_id),
+        name: String(s.name),
+        email: s.email ? String(s.email) : null,
+        phone: s.phone ? String(s.phone) : null,
+        commissionRate: String(s.commission_rate ?? '0'),
+        isActive: Boolean(s.is_active),
+        createdAt: String(s.created_at),
+        updatedAt: String(s.updated_at),
+        deletedAt: s.deleted_at ? String(s.deleted_at) : null,
+      }));
+
+      const quotations = (quotRes.data ?? []).map((r) => mapQuotationRow(r as Record<string, unknown>, []));
+      const invoices = (invRes.data ?? []).map((r) => mapInvoiceRow(r as Record<string, unknown>, []));
+      const invoiceBalances: Record<string, DerivedInvoiceBalanceDetails> = {};
+      for (const r of invBalRes.data ?? []) {
+        invoiceBalances[String(r.invoice_id)] = {
+          invoiceId: String(r.invoice_id),
+          grossPaid: String(r.gross_paid ?? '0'),
+          refundedAllocated: String(r.refunded_allocated ?? '0'),
+          netAmountPaid: String(r.net_amount_paid ?? '0'),
+          creditApplied: String(r.credit_applied ?? '0'),
+          balanceDue: String(r.balance_due ?? '0'),
+          paymentStatus: r.payment_status as DerivedPaymentStatus,
+        };
+      }
+
+      const customerPayments = (payRes.data ?? []).map((r) => mapCustomerPaymentRow(r as Record<string, unknown>));
+      const paymentRefunds = (refRes.data ?? []).map((r) => mapPaymentRefundRow(r as Record<string, unknown>));
+      const creditNotes = (cnRes.data ?? []).map((r) => mapCreditNoteRow(r as Record<string, unknown>));
+      const purchaseBills = (billRes.data ?? []).map((r) => mapPurchaseBillRow(r as Record<string, unknown>, []));
+      const purchaseBillBalances: Record<string, DerivedPurchaseBillBalance> = {};
+      for (const r of billBalRes.data ?? []) {
+        purchaseBillBalances[String(r.purchase_bill_id)] = {
+          purchaseBillId: String(r.purchase_bill_id),
+          grossPaid: String(r.gross_paid ?? '0'),
+          refundedAllocated: String(r.refunded_allocated ?? '0'),
+          netAmountPaid: String(r.net_amount_paid ?? '0'),
+          balanceDue: String(r.balance_due ?? '0'),
+          paymentStatus: r.payment_status as DerivedPaymentStatus,
+        };
+      }
+
+      const vendorPayments = (vpRes.data ?? []).map((r) => mapVendorPaymentRow(r as Record<string, unknown>));
+      const expenses = (expRes.data ?? []).map((r) => mapExpenseRow(r as Record<string, unknown>));
+      const expenseCategories: ExpenseCategory[] = (expCatRes.data ?? []).map((c) => ({
+        id: String(c.id),
+        businessId: String(c.business_id),
+        name: String(c.name),
+        description: c.description ? String(c.description) : null,
+        isActive: Boolean(c.is_active),
+      }));
+
+      const projects = (projRes.data ?? []).map((r) => mapProjectRow(r as Record<string, unknown>));
+      const projectCosts = (projCostRes.data ?? []).map((r) => mapProjectCostRow(r as Record<string, unknown>));
+      const projectInvoiceLinks: ProjectInvoiceLink[] = (projInvRes.data ?? []).map((r) => ({
+        id: String(r.id),
+        businessId: String(r.business_id),
+        projectId: String(r.project_id),
+        invoiceId: String(r.invoice_id),
+        notes: r.notes ? String(r.notes) : null,
+        createdAt: String(r.created_at),
+      }));
+      const projectExpenseLinks: ProjectExpenseLink[] = (projExpRes.data ?? []).map((r) => ({
+        id: String(r.id),
+        businessId: String(r.business_id),
+        projectId: String(r.project_id),
+        expenseId: String(r.expense_id),
+        notes: r.notes ? String(r.notes) : null,
+        createdAt: String(r.created_at),
+      }));
+
+      const report = deriveStage4BusinessReport({
+        baseCurrency: String(bizRes.data.default_currency),
+        roundingMode: setRes.data.rounding_mode as RoundingMode,
+        decimalPlacesOverride: setRes.data.decimal_places_override,
+        dateFrom: params.dateFrom,
+        dateTo: params.dateTo,
+        search: params.search,
+        partyId: params.partyId,
+        salespersonId: params.salespersonId,
+        productId: params.productId,
+        projectId: params.projectId,
+        outstandingOnly: params.outstandingOnly,
+        overdueOnly: params.overdueOnly,
+        transactionType: params.transactionType,
+        minAmount: params.minAmount,
+        maxAmount: params.maxAmount,
+        parties,
+        invoices,
+        invoiceBalances,
+        purchaseBills,
+        purchaseBillBalances,
+        expenses,
+        expenseCategories,
+        quotations,
+        customerPayments,
+        paymentRefunds,
+        creditNotes,
+        vendorPayments,
+        projectCosts,
+        projects,
+        projectInvoiceLinks,
+        projectExpenseLinks,
+        products,
+        salespeople,
+      });
+
+      const partyMap = new Map(parties.map((p) => [p.id, p]));
+      const profMap = new Map<string, ProjectProfitabilitySummary>();
+      for (const r of profRes.data ?? []) {
+        const m = mapProjectProfitabilityRow(r as Record<string, unknown>);
+        profMap.set(m.projectId, m);
+      }
+
+      const searchLower = params.search?.trim().toLowerCase() || '';
+      const projectSummaries = projects
+        .filter((project) => {
+          if (params.projectId && params.projectId !== 'all' && project.id !== params.projectId) return false;
+          if (params.partyId && params.partyId !== 'all' && project.partyId !== params.partyId) return false;
+          if (searchLower) {
+            const cust = project.partyId ? partyMap.get(project.partyId)?.displayName || '' : '';
+            const hay = `${project.projectCode} ${project.name} ${cust} ${project.status}`.toLowerCase();
+            if (!hay.includes(searchLower)) return false;
+          }
+          return true;
+        })
+        .map((project) => ({
+          project,
+          customerName: project.partyId ? partyMap.get(project.partyId)?.displayName ?? null : null,
+          summary: profMap.get(project.id)!,
+        }))
+        .filter((entry) => Boolean(entry.summary));
+
+      return {
+        report,
+        projectSummaries,
+        filterOptions: { parties, products, salespeople },
+      };
+    },
+  };
+}
+
+export type OpenBizRepository = ReturnType<typeof createRepository>;

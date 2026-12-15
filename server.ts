@@ -1,0 +1,369 @@
+import crypto from 'crypto';
+import express, { type Request, type Response, type NextFunction } from 'express';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { createClient } from '@supabase/supabase-js';
+import { renderSalesDocumentPdf, type PdfRenderPayload } from './server/pdfRenderer';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function getSupabaseEnv() {
+  return {
+    url: process.env.VITE_SUPABASE_URL?.trim() || '',
+    anonKey: process.env.VITE_SUPABASE_ANON_KEY?.trim() || '',
+  };
+}
+
+interface AuthenticatedRequest extends Request {
+  userToken?: string;
+  userId?: string;
+}
+
+/**
+ * Verifies user identity via Supabase Auth using the public anon key and caller's Bearer JWT.
+ * Never uses service-role credentials for ordinary user verification or CRUD.
+ */
+async function requireAuthenticatedUser(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const { url: supabaseUrl, anonKey: supabaseAnonKey } = getSupabaseEnv();
+  if (!supabaseUrl || !supabaseAnonKey) {
+    return res.status(503).json({
+      error: 'Supabase authentication is not configured on the server.',
+    });
+  }
+
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Missing or invalid Authorization Bearer token.' });
+  }
+
+  const token = authHeader.slice('Bearer '.length).trim();
+  const userClient = createClient(supabaseUrl, supabaseAnonKey, {
+    global: { headers: { Authorization: `Bearer ${token}` } },
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  const { data, error } = await userClient.auth.getUser(token);
+  if (error || !data.user) {
+    return res.status(401).json({ error: 'Invalid or expired authentication session.' });
+  }
+
+  req.userToken = token;
+  req.userId = data.user.id;
+  return next();
+}
+
+export async function createServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '4mb' }));
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    const { url, anonKey } = getSupabaseEnv();
+    res.json({
+      ok: true,
+      service: 'openbiz-manager',
+      stage: 5,
+      supabaseConfigured: Boolean(url && anonKey),
+    });
+  });
+
+  // Protected business access verification endpoint (uses caller JWT + RLS, not service-role)
+  app.post('/api/businesses/:businessId/verify-access', requireAuthenticatedUser, async (req: AuthenticatedRequest, res: Response) => {
+    const businessId = String(req.params.businessId || '');
+    if (!UUID_RE.test(businessId)) {
+      return res.status(400).json({ error: 'Invalid business UUID format.' });
+    }
+
+    const { url: supabaseUrl, anonKey: supabaseAnonKey } = getSupabaseEnv();
+    const userClient = createClient(supabaseUrl, supabaseAnonKey, {
+      global: { headers: { Authorization: `Bearer ${req.userToken}` } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    const { data, error } = await userClient
+      .from('business_memberships')
+      .select('business_id, role_key, status')
+      .eq('business_id', businessId)
+      .eq('user_id', req.userId!)
+      .eq('status', 'active')
+      .maybeSingle();
+
+    if (error) {
+      return res.status(403).json({ error: 'Business membership check failed.' });
+    }
+    if (!data) {
+      return res.status(403).json({ error: 'Access denied for the requested business.' });
+    }
+    return res.json({ authorized: true, membership: data });
+  });
+
+  // Explicit Demo Workspace PDF rendering endpoint (isolated from Supabase; validates payload & uses pdfkit)
+  app.post('/api/demo/documents/:type/:id/pdf', async (req: Request, res: Response) => {
+    const docType = String(req.params.type || '');
+    const docId = String(req.params.id || '');
+    if (docType !== 'quotation' && docType !== 'invoice') {
+      return res.status(400).json({ error: 'Unsupported document type for PDF generation.' });
+    }
+    if (!docId || docId.length > 120) {
+      return res.status(400).json({ error: 'Invalid document ID.' });
+    }
+
+    const body = req.body as Partial<PdfRenderPayload> | undefined;
+    if (!body || !body.business?.name || !body.party?.displayName || !Array.isArray(body.items) || body.items.length === 0) {
+      return res.status(400).json({ error: 'Incomplete demo document payload for PDF generation.' });
+    }
+
+    try {
+      const pdfBuffer = await renderSalesDocumentPdf({
+        ...body,
+        documentType: docType,
+      } as PdfRenderPayload);
+      const sha256 = crypto.createHash('sha256').update(pdfBuffer).digest('hex');
+      const safeFileName = `${(body.documentNumber || `${docType}-${docId}`).replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`;
+
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
+      res.setHeader('X-Document-Sha256', sha256);
+      return res.status(200).send(pdfBuffer);
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to render Demo PDF.',
+      });
+    }
+  });
+
+  // Live Supabase authenticated server-side PDF generation (user-scoped RLS + Storage persistence)
+  app.post('/api/documents/:type/:id/pdf', requireAuthenticatedUser, async (req: AuthenticatedRequest, res: Response) => {
+    const docType = String(req.params.type || '');
+    const docId = String(req.params.id || '');
+    if (docType !== 'quotation' && docType !== 'invoice') {
+      return res.status(400).json({ error: 'Unsupported document type.' });
+    }
+    if (!UUID_RE.test(docId)) {
+      return res.status(400).json({ error: 'Invalid document UUID format.' });
+    }
+
+    const { url: supabaseUrl, anonKey: supabaseAnonKey } = getSupabaseEnv();
+    const userClient = createClient(supabaseUrl, supabaseAnonKey, {
+      global: { headers: { Authorization: `Bearer ${req.userToken}` } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    const headerTable = docType === 'invoice' ? 'invoices' : 'quotations';
+    const itemsTable = docType === 'invoice' ? 'invoice_items' : 'quotation_items';
+    const fkCol = docType === 'invoice' ? 'invoice_id' : 'quotation_id';
+
+    const { data: docRow, error: docErr } = await userClient
+      .from(headerTable)
+      .select('*')
+      .eq('id', docId)
+      .maybeSingle();
+
+    if (docErr) {
+      return res.status(403).json({ error: docErr.message });
+    }
+    if (!docRow) {
+      return res.status(404).json({ error: 'Document not found or access denied.' });
+    }
+
+    const businessId = String(docRow.business_id);
+    const [itemsRes, taxRes, bizRes, setRes, partyRes, currRes, tmplRes, assetsRes] = await Promise.all([
+      userClient.from(itemsTable).select('*').eq('business_id', businessId).eq(fkCol, docId).order('line_order'),
+      userClient.from('document_tax_lines').select('*').eq('business_id', businessId).eq('document_type', docType).eq('document_id', docId),
+      userClient.from('businesses').select('*').eq('id', businessId).single(),
+      userClient.from('business_settings').select('*').eq('business_id', businessId).single(),
+      docRow.party_id
+        ? userClient.from('parties').select('*').eq('id', docRow.party_id).eq('business_id', businessId).maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
+      userClient.from('currencies').select('*').eq('code', docRow.transaction_currency).single(),
+      userClient.from('document_templates').select('*').eq('business_id', businessId).eq('document_type', docType).eq('is_default', true).maybeSingle(),
+      userClient.from('document_assets').select('*').eq('business_id', businessId).eq('is_active', true),
+    ]);
+
+    if (itemsRes.error || bizRes.error || setRes.error || partyRes.error) {
+      return res.status(400).json({ error: 'Failed to load document details for PDF generation.' });
+    }
+
+    const bizSnap = (docRow.business_snapshot as Record<string, string | null> | null) ?? null;
+    const partySnap = (docRow.party_snapshot as Record<string, string | null> | null) ?? null;
+    const recipientSnap = (docRow.recipient_snapshot as Record<string, string | null> | null) ?? null;
+    const tmpl = tmplRes.data;
+    const layoutKey = (tmpl?.layout_key as PdfRenderPayload['template']['layoutKey']) || 'classic_ledger';
+    const decimals = setRes.data.decimal_places_override ?? currRes.data?.decimal_places ?? 2;
+
+    // Load active brand assets via user-scoped Supabase Storage client (respects storage RLS)
+    const assetDataUrls: Record<string, string | null> = { logo: null, letterhead: null, e_stamp: null, signature: null };
+    for (const asset of assetsRes.data ?? []) {
+      const { data: blobData } = await userClient.storage.from('business-assets').download(asset.storage_path);
+      if (blobData) {
+        const arrBuf = await blobData.arrayBuffer();
+        const b64 = Buffer.from(arrBuf).toString('base64');
+        assetDataUrls[asset.asset_type] = `data:${asset.mime_type};base64,${b64}`;
+      }
+    }
+
+    const docNumber = String(docRow.document_number || `DRAFT-${docId.slice(0, 8).toUpperCase()}`);
+    const tmplHeader = (tmpl?.header_config as Record<string, unknown> | null) ?? {};
+    const tmplFooter = (tmpl?.footer_config as Record<string, unknown> | null) ?? {};
+    const payload: PdfRenderPayload = {
+      documentType: docType,
+      documentNumber: docNumber,
+      statusLabel: String(docRow.status),
+      issueDate: String(docRow.issue_date),
+      secondaryDateLabel: docType === 'invoice' ? 'Due Date' : 'Valid Until',
+      secondaryDate: docType === 'invoice' ? (docRow.due_date ? String(docRow.due_date) : null) : (docRow.expiry_date ? String(docRow.expiry_date) : null),
+      transactionCurrency: String(docRow.transaction_currency),
+      baseCurrency: String(docRow.base_currency),
+      exchangeRate: String(docRow.exchange_rate),
+      decimalPlaces: Number(decimals),
+      roundingMode: setRes.data.rounding_mode,
+      subtotal: String(docRow.subtotal),
+      discountTotal: String(docRow.discount_total),
+      taxTotal: String(docRow.tax_total),
+      grandTotal: String(docRow.grand_total),
+      baseGrandTotal: String(docRow.base_grand_total),
+      notes: docRow.notes,
+      terms: docRow.terms,
+      template: {
+        layoutKey,
+        showLogo: tmpl?.show_logo ?? true,
+        showLetterhead: tmpl?.show_letterhead ?? false,
+        showStamp: tmpl?.show_stamp ?? false,
+        showSignature: tmpl?.show_signature ?? false,
+        headerConfig: {
+          customHeading: typeof tmplHeader.customHeading === 'string' ? tmplHeader.customHeading : '',
+          subtitleText: typeof tmplHeader.subtitleText === 'string' ? tmplHeader.subtitleText : '',
+          showTaxId: tmplHeader.showTaxId !== false,
+          showContact: tmplHeader.showContact !== false,
+        },
+        footerConfig: {
+          footerText: typeof tmplFooter.footerText === 'string' ? tmplFooter.footerText : '',
+          showPageNumbers: tmplFooter.showPageNumbers !== false,
+        },
+        marginTopMm: Number(tmpl?.margin_top_mm ?? 15),
+        marginRightMm: Number(tmpl?.margin_right_mm ?? 15),
+        marginBottomMm: Number(tmpl?.margin_bottom_mm ?? 15),
+        marginLeftMm: Number(tmpl?.margin_left_mm ?? 15),
+        stampPlacement: (tmpl?.stamp_placement as PdfRenderPayload['template']['stampPlacement']) ?? 'totals_left',
+        signaturePlacement: (tmpl?.signature_placement as PdfRenderPayload['template']['signaturePlacement']) ?? 'totals_right',
+      },
+      business: {
+        name: bizSnap?.name || bizRes.data.name,
+        legalName: bizSnap?.legalName ?? bizRes.data.legal_name,
+        email: bizSnap?.email ?? bizRes.data.email,
+        phone: bizSnap?.phone ?? bizRes.data.phone,
+        website: bizSnap?.website ?? bizRes.data.website,
+        taxRegistrationNo: bizSnap?.taxRegistrationNo ?? bizRes.data.tax_registration_no,
+        addressLine1: bizSnap?.addressLine1 ?? setRes.data.address_line1,
+        city: bizSnap?.city ?? setRes.data.city,
+        postalCode: bizSnap?.postalCode ?? setRes.data.postal_code,
+        countryCode: bizSnap?.countryCode || bizRes.data.country_code,
+      },
+      party: {
+        displayName: partySnap?.displayName || partyRes.data?.display_name || recipientSnap?.displayName || 'Customer',
+        legalName: partySnap?.legalName ?? partyRes.data?.legal_name ?? recipientSnap?.legalName ?? null,
+        email: partySnap?.email ?? partyRes.data?.email ?? recipientSnap?.email ?? null,
+        phone: partySnap?.phone ?? partyRes.data?.phone ?? recipientSnap?.phone ?? null,
+        taxId: partySnap?.taxId ?? partyRes.data?.tax_id ?? recipientSnap?.taxId ?? null,
+        billingAddress: partySnap?.billingAddress ?? recipientSnap?.billingAddress ?? null,
+        isOneTimeRecipient: !docRow.party_id,
+      },
+      items: (itemsRes.data ?? []).map((it) => ({
+        description: String(it.description),
+        sku: it.sku ? String(it.sku) : null,
+        quantity: String(it.quantity),
+        unitSymbol: it.unit_symbol ? String(it.unit_symbol) : null,
+        unitPrice: String(it.unit_price),
+        discountAmount: String(it.discount_amount),
+        taxRatePercent: String(it.tax_rate_percent),
+        lineSubtotal: String(it.line_subtotal),
+        lineTaxAmount: String(it.line_tax_amount),
+        lineTotal: String(it.line_total),
+      })),
+      taxLines: (taxRes.data ?? []).map((tl) => ({
+        taxName: String(tl.tax_name),
+        taxType: String(tl.tax_type),
+        ratePercent: String(tl.rate_percent),
+        taxableAmount: String(tl.taxable_amount),
+        taxAmount: String(tl.tax_amount),
+      })),
+      assets: {
+        logoDataUrl: assetDataUrls.logo,
+        letterheadDataUrl: assetDataUrls.letterhead,
+        stampDataUrl: assetDataUrls.e_stamp,
+        signatureDataUrl: assetDataUrls.signature,
+      },
+    };
+
+    try {
+      const pdfBuffer = await renderSalesDocumentPdf(payload);
+      const sha256 = crypto.createHash('sha256').update(pdfBuffer).digest('hex');
+      const safeFileName = `${docNumber.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`;
+      const storagePath = `${businessId}/${docType}/${docId}/${Date.now()}-${safeFileName}`;
+
+      // Persist PDF to private Storage bucket & document_files via caller's RLS-enforced JWT
+      const { error: uploadErr } = await userClient.storage.from('document-pdfs').upload(storagePath, pdfBuffer, {
+        contentType: 'application/pdf',
+        upsert: true,
+      });
+      if (!uploadErr) {
+        await userClient.from('document_files').insert({
+          business_id: businessId,
+          document_type: docType,
+          document_id: docId,
+          document_number: docNumber,
+          template_key: layoutKey,
+          file_name: safeFileName,
+          mime_type: 'application/pdf',
+          file_size_bytes: pdfBuffer.length,
+          storage_path: storagePath,
+          sha256_hex: sha256,
+          created_by: req.userId,
+        });
+      }
+
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
+      res.setHeader('X-Document-Sha256', sha256);
+      return res.status(200).send(pdfBuffer);
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'PDF rendering failed.',
+      });
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.join(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  return app;
+}
+
+if (process.env.VITEST !== 'true') {
+  createServer()
+    .then((app) => {
+      app.listen(PORT, '0.0.0.0', () => {
+        console.log(`OpenBiz Manager server listening on http://0.0.0.0:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to start OpenBiz Manager server:', err);
+      process.exit(1);
+    });
+}

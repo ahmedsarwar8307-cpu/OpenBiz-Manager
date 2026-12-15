@@ -1,0 +1,5 @@
+{
+  "name": "OpenBiz Manager",
+  "description": "Modular, open-source business management application for customers, vendors, products, quotations, invoices, payments, projects, and reports.",
+  "requestFramePermissions": []
+}

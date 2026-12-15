@@ -1,0 +1,1340 @@
+export type WorkspaceMode = 'demo' | 'live';
+
+export type RoundingMode = 'half_up' | 'half_even' | 'half_down';
+
+export type ModuleKey =
+  | 'core_crm_catalog'
+  | 'sales_invoices'
+  | 'sales_quotations'
+  | 'payments'
+  | 'purchases'
+  | 'expenses'
+  | 'projects'
+  | 'salespeople'
+  | 'employee_rbac';
+
+export type RoleKey = 'owner' | 'admin' | 'manager' | 'salesperson' | 'accountant' | 'viewer';
+
+export type TaxType = 'exclusive' | 'inclusive' | 'withholding';
+
+export type DocumentType =
+  | 'quotation'
+  | 'invoice'
+  | 'payment'
+  | 'credit_note'
+  | 'purchase_bill'
+  | 'vendor_payment'
+  | 'expense'
+  | 'project';
+
+export type SalesDocumentType = 'quotation' | 'invoice';
+
+export type PartyRoleType = 'customer' | 'vendor';
+
+export type ProductItemType = 'product' | 'service';
+
+export interface CurrencyInfo {
+  code: string;
+  name: string;
+  symbol: string;
+  decimalPlaces: number;
+}
+
+export interface Business {
+  id: string;
+  name: string;
+  legalName: string | null;
+  businessType: string;
+  email: string | null;
+  phone: string | null;
+  website: string | null;
+  taxRegistrationNo: string | null;
+  countryCode: string;
+  timezone: string;
+  defaultCurrency: string;
+  status: 'active' | 'archived';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BusinessSettings {
+  businessId: string;
+  dateFormat: string;
+  numberFormat: string;
+  roundingMode: RoundingMode;
+  decimalPlacesOverride: number | null;
+  fiscalYearStartMonth: number;
+  defaultQuotationTerms: string;
+  defaultInvoiceTerms: string;
+  allowOverpayment: boolean;
+  addressLine1: string | null;
+  addressLine2: string | null;
+  city: string | null;
+  state: string | null;
+  postalCode: string | null;
+}
+
+export interface BusinessModule {
+  id: string;
+  businessId: string;
+  moduleKey: ModuleKey;
+  isEnabled: boolean;
+  enabledAt: string | null;
+  disabledAt: string | null;
+}
+
+export interface ModuleDefinition {
+  key: ModuleKey;
+  label: string;
+  description: string;
+  isCore: boolean;
+  defaultEnabled: boolean;
+  dependsOn: ModuleKey[];
+  stage: 1 | 2 | 3 | 4 | 6;
+}
+
+export const MODULE_DEFINITIONS: ModuleDefinition[] = [
+  {
+    key: 'core_crm_catalog',
+    label: 'Customers, Vendors & Catalog',
+    description: 'Core parties, addresses, products, services, units, and categories.',
+    isCore: true,
+    defaultEnabled: true,
+    dependsOn: [],
+    stage: 1,
+  },
+  {
+    key: 'sales_invoices',
+    label: 'Sales & Invoices',
+    description: 'Core sales invoicing, immutable document snapshots, and billing.',
+    isCore: true,
+    defaultEnabled: true,
+    dependsOn: ['core_crm_catalog'],
+    stage: 2,
+  },
+  {
+    key: 'sales_quotations',
+    label: 'Quotations',
+    description: 'Customer estimates and one-click conversion to invoices.',
+    isCore: false,
+    defaultEnabled: true,
+    dependsOn: ['core_crm_catalog'],
+    stage: 2,
+  },
+  {
+    key: 'payments',
+    label: 'Customer Payments',
+    description: 'Partial and multi-invoice payment allocations, refunds, and receivables.',
+    isCore: false,
+    defaultEnabled: true,
+    dependsOn: ['sales_invoices'],
+    stage: 3,
+  },
+  {
+    key: 'purchases',
+    label: 'Purchases & Vendor Bills',
+    description: 'Vendor bills, vendor payments, and payables tracking.',
+    isCore: false,
+    defaultEnabled: true,
+    dependsOn: ['core_crm_catalog'],
+    stage: 3,
+  },
+  {
+    key: 'expenses',
+    label: 'General Expenses',
+    description: 'Operating expense categories, receipts, and spend reporting.',
+    isCore: false,
+    defaultEnabled: true,
+    dependsOn: [],
+    stage: 3,
+  },
+  {
+    key: 'projects',
+    label: 'Projects & Profitability',
+    description: 'Track project invoices, material/labour/carriage costs, and ex-tax margins.',
+    isCore: false,
+    defaultEnabled: false,
+    dependsOn: ['sales_invoices'],
+    stage: 4,
+  },
+  {
+    key: 'salespeople',
+    label: 'Salespeople',
+    description: 'Assign salespeople to documents and analyze sales performance.',
+    isCore: false,
+    defaultEnabled: false,
+    dependsOn: ['sales_invoices'],
+    stage: 1,
+  },
+  {
+    key: 'employee_rbac',
+    label: 'Employee Accounts & Permissions',
+    description: 'Optional multi-user team invites and database-enforced role permissions.',
+    isCore: false,
+    defaultEnabled: false,
+    dependsOn: [],
+    stage: 6,
+  },
+];
+
+export interface TaxRate {
+  id: string;
+  businessId: string;
+  name: string;
+  code: string;
+  ratePercent: string;
+  taxType: TaxType;
+  isCompound: boolean;
+  isDefault: boolean;
+  isActive: boolean;
+}
+
+export interface DocumentSequence {
+  id: string;
+  businessId: string;
+  documentType: DocumentType;
+  prefix: string;
+  nextNumber: number;
+  padding: number;
+  resetPolicy: 'never' | 'yearly' | 'monthly';
+  lastResetPeriod?: string | null;
+}
+
+export interface DocumentAsset {
+  id: string;
+  businessId: string;
+  assetType: 'logo' | 'letterhead' | 'e_stamp' | 'signature';
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  previewDataUrl: string | null;
+  storagePath: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export type StampSignaturePlacement = 'totals_left' | 'totals_right' | 'footer_left' | 'footer_right';
+
+export interface DocumentHeaderConfig {
+  customHeading: string;
+  subtitleText: string;
+  showTaxId: boolean;
+  showContact: boolean;
+}
+
+export interface DocumentFooterConfig {
+  footerText: string;
+  showPageNumbers: boolean;
+}
+
+export interface DocumentTemplate {
+  id: string;
+  businessId: string;
+  documentType: 'quotation' | 'invoice' | 'credit_note' | 'receipt';
+  name: string;
+  layoutKey: 'classic_ledger' | 'modern_minimal' | 'compact_receipt';
+  showLogo: boolean;
+  showLetterhead: boolean;
+  showStamp: boolean;
+  showSignature: boolean;
+  headerConfig: DocumentHeaderConfig;
+  footerConfig: DocumentFooterConfig;
+  marginTopMm: number;
+  marginRightMm: number;
+  marginBottomMm: number;
+  marginLeftMm: number;
+  stampPlacement: StampSignaturePlacement;
+  signaturePlacement: StampSignaturePlacement;
+  isDefault: boolean;
+}
+
+export interface PartyRole {
+  id: string;
+  businessId: string;
+  partyId: string;
+  role: PartyRoleType;
+  creditLimit: string;
+  openingBalance: string;
+}
+
+export interface PartyAddress {
+  id: string;
+  businessId: string;
+  partyId: string;
+  addressType: 'billing' | 'shipping' | 'registered';
+  line1: string;
+  line2: string | null;
+  city: string | null;
+  state: string | null;
+  postalCode: string | null;
+  countryCode: string;
+  isDefault: boolean;
+}
+
+export interface Party {
+  id: string;
+  businessId: string;
+  displayName: string;
+  legalName: string | null;
+  email: string | null;
+  phone: string | null;
+  taxId: string | null;
+  defaultCurrency: string | null;
+  paymentTermsDays: number;
+  notes: string | null;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+  roles: PartyRole[];
+  addresses: PartyAddress[];
+}
+
+export interface ProductCategory {
+  id: string;
+  businessId: string;
+  name: string;
+  description: string | null;
+}
+
+export interface Unit {
+  id: string;
+  businessId: string;
+  name: string;
+  symbol: string;
+  precisionScale: number;
+}
+
+export interface Product {
+  id: string;
+  businessId: string;
+  itemType: ProductItemType;
+  sku: string | null;
+  name: string;
+  description: string | null;
+  categoryId: string | null;
+  unitId: string | null;
+  defaultPrice: string;
+  defaultCost: string;
+  defaultTaxRateId: string | null;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+export interface Salesperson {
+  id: string;
+  businessId: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  commissionRate: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+export interface SavedFilter {
+  id: string;
+  businessId: string;
+  moduleKey: string;
+  name: string;
+  filterJson: Record<string, string | number | boolean | null>;
+  createdAt: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  businessId: string;
+  actorLabel: string;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  summary: string;
+  createdAt: string;
+}
+
+export interface AppNotification {
+  id: string;
+  businessId: string;
+  severity: 'info' | 'warning' | 'critical';
+  title: string;
+  body: string;
+  readAt: string | null;
+  createdAt: string;
+}
+
+// Stage 2 — Sales Documents Types
+export type DiscountType = 'none' | 'percent' | 'fixed';
+
+export type QuotationStatus =
+  | 'draft'
+  | 'issued'
+  | 'sent'
+  | 'accepted'
+  | 'rejected'
+  | 'expired'
+  | 'cancelled';
+
+export type InvoiceLifecycleStatus = 'draft' | 'issued' | 'cancelled';
+
+export type DerivedPaymentStatus = 'draft' | 'unpaid' | 'partially_paid' | 'paid' | 'overdue' | 'cancelled';
+
+export interface BusinessSnapshot {
+  name: string;
+  legalName: string | null;
+  email: string | null;
+  phone: string | null;
+  website: string | null;
+  taxRegistrationNo: string | null;
+  countryCode: string;
+  addressLine1: string | null;
+  city: string | null;
+  postalCode: string | null;
+}
+
+export interface OneTimeRecipientSnapshot {
+  displayName: string;
+  legalName?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  taxId?: string | null;
+  billingAddress?: string | null;
+}
+
+export interface PartySnapshot {
+  id: string | null;
+  displayName: string;
+  legalName: string | null;
+  email: string | null;
+  phone: string | null;
+  taxId: string | null;
+  paymentTermsDays: number;
+  billingAddress: string | null;
+  isOneTimeRecipient?: boolean;
+}
+
+export interface SalesLineItem {
+  id: string;
+  businessId: string;
+  lineOrder: number;
+  productId: string | null;
+  itemType: ProductItemType;
+  sku: string | null;
+  description: string;
+  quantity: string;
+  unitId: string | null;
+  unitSymbol: string | null;
+  unitPrice: string;
+  discountType: DiscountType;
+  discountValue: string;
+  discountAmount: string;
+  taxRateId: string | null;
+  taxRateName: string | null;
+  taxType: TaxType;
+  taxRatePercent: string;
+  lineSubtotal: string;
+  lineTaxAmount: string;
+  lineTotal: string;
+}
+
+export interface SalesLineItemInput {
+  productId?: string | null;
+  itemType: ProductItemType;
+  sku?: string | null;
+  description: string;
+  quantity: string;
+  unitId?: string | null;
+  unitSymbol?: string | null;
+  unitPrice: string;
+  discountType: DiscountType;
+  discountValue: string;
+  taxRateId?: string | null;
+  taxRateName?: string | null;
+  taxType: TaxType;
+  taxRatePercent: string;
+}
+
+export interface DocumentTaxLine {
+  taxRateId: string | null;
+  taxName: string;
+  taxType: TaxType;
+  ratePercent: string;
+  taxableAmount: string;
+  taxAmount: string;
+}
+
+export interface Quotation {
+  id: string;
+  businessId: string;
+  documentNumber: string | null;
+  status: QuotationStatus;
+  partyId: string | null;
+  recipientSnapshot: OneTimeRecipientSnapshot | null;
+  salespersonId: string | null;
+  templateId: string | null;
+  issueDate: string;
+  expiryDate: string | null;
+  transactionCurrency: string;
+  baseCurrency: string;
+  exchangeRate: string;
+  subtotal: string;
+  discountTotal: string;
+  taxTotal: string;
+  grandTotal: string;
+  baseGrandTotal: string;
+  notes: string | null;
+  terms: string | null;
+  businessSnapshot: BusinessSnapshot | null;
+  partySnapshot: PartySnapshot | null;
+  convertedInvoiceId: string | null;
+  lockedAt: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+  items: SalesLineItem[];
+  taxLines: DocumentTaxLine[];
+}
+
+export interface Invoice {
+  id: string;
+  businessId: string;
+  documentNumber: string | null;
+  status: InvoiceLifecycleStatus;
+  partyId: string | null;
+  recipientSnapshot: OneTimeRecipientSnapshot | null;
+  salespersonId: string | null;
+  sourceQuotationId: string | null;
+  templateId: string | null;
+  issueDate: string;
+  dueDate: string | null;
+  transactionCurrency: string;
+  baseCurrency: string;
+  exchangeRate: string;
+  subtotal: string;
+  discountTotal: string;
+  taxTotal: string;
+  grandTotal: string;
+  baseGrandTotal: string;
+  notes: string | null;
+  terms: string | null;
+  businessSnapshot: BusinessSnapshot | null;
+  partySnapshot: PartySnapshot | null;
+  lockedAt: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+  items: SalesLineItem[];
+  taxLines: DocumentTaxLine[];
+}
+
+export interface DerivedInvoiceBalance {
+  invoiceId: string;
+  netAmountPaid: string;
+  balanceDue: string;
+  paymentStatus: DerivedPaymentStatus;
+}
+
+export interface DocumentFileRecord {
+  id: string;
+  businessId: string;
+  documentType: SalesDocumentType;
+  documentId: string;
+  documentNumber: string;
+  templateKey: DocumentTemplate['layoutKey'];
+  fileName: string;
+  mimeType: 'application/pdf';
+  fileSizeBytes: number;
+  storagePath: string;
+  sha256Hex: string | null;
+  demoPdfBase64: string | null;
+  createdAt: string;
+}
+
+export interface QuotationInput {
+  partyId: string | null;
+  recipientSnapshot?: OneTimeRecipientSnapshot | null;
+  salespersonId?: string | null;
+  templateId?: string | null;
+  issueDate: string;
+  expiryDate?: string | null;
+  transactionCurrency: string;
+  exchangeRate: string;
+  notes?: string | null;
+  terms?: string | null;
+  items: SalesLineItemInput[];
+}
+
+export interface InvoiceInput {
+  partyId: string | null;
+  recipientSnapshot?: OneTimeRecipientSnapshot | null;
+  salespersonId?: string | null;
+  sourceQuotationId?: string | null;
+  templateId?: string | null;
+  issueDate: string;
+  dueDate?: string | null;
+  transactionCurrency: string;
+  exchangeRate: string;
+  notes?: string | null;
+  terms?: string | null;
+  items: SalesLineItemInput[];
+}
+
+export interface QuotationQueryParams {
+  search?: string;
+  status?: QuotationStatus | 'all';
+  partyId?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  sortBy?: 'issueDate' | 'grandTotal' | 'documentNumber';
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+}
+
+export interface InvoiceQueryParams {
+  search?: string;
+  status?: InvoiceLifecycleStatus | 'all';
+  partyId?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  sortBy?: 'issueDate' | 'dueDate' | 'grandTotal' | 'documentNumber';
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+}
+
+export interface PartyQueryParams {
+  search?: string;
+  role?: PartyRoleType | 'all';
+  status?: 'active' | 'inactive' | 'all';
+  currency?: string;
+  sortBy?: 'displayName' | 'createdAt' | 'paymentTermsDays';
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+}
+
+export interface ProductQueryParams {
+  search?: string;
+  itemType?: ProductItemType | 'all';
+  categoryId?: string;
+  status?: 'active' | 'inactive' | 'all';
+  minPrice?: string;
+  maxPrice?: string;
+  sortBy?: 'name' | 'defaultPrice' | 'createdAt';
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+}
+
+export interface SalespersonQueryParams {
+  search?: string;
+  status?: 'active' | 'inactive' | 'all';
+  sortBy?: 'name' | 'commissionRate' | 'createdAt';
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+}
+
+export interface PaginatedResult<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+export interface PartyInput {
+  displayName: string;
+  legalName?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  taxId?: string | null;
+  defaultCurrency?: string | null;
+  paymentTermsDays: number;
+  notes?: string | null;
+  isActive: boolean;
+  roles: Array<{
+    role: PartyRoleType;
+    creditLimit: string;
+    openingBalance: string;
+  }>;
+  primaryAddress?: {
+    addressType: 'billing' | 'shipping' | 'registered';
+    line1: string;
+    line2?: string | null;
+    city?: string | null;
+    state?: string | null;
+    postalCode?: string | null;
+    countryCode: string;
+  } | null;
+}
+
+export interface ProductInput {
+  itemType: ProductItemType;
+  sku?: string | null;
+  name: string;
+  description?: string | null;
+  categoryId?: string | null;
+  unitId?: string | null;
+  defaultPrice: string;
+  defaultCost: string;
+  defaultTaxRateId?: string | null;
+  isActive: boolean;
+}
+
+export interface SalespersonInput {
+  name: string;
+  email?: string | null;
+  phone?: string | null;
+  commissionRate: string;
+  isActive: boolean;
+}
+
+export interface CreateBusinessInput {
+  name: string;
+  legalName?: string | null;
+  businessType: string;
+  countryCode: string;
+  timezone: string;
+  defaultCurrency: string;
+  roundingMode: RoundingMode;
+}
+
+// Stage 3 — Payments, Refunds, Credit Notes, Vendor Purchase Bills & Expenses Types
+export type PaymentMethod = 'bank_transfer' | 'cash' | 'card' | 'cheque' | 'online' | 'other';
+export type RefundType = 'refund' | 'reversal';
+export type PaymentLifecycleStatus = 'recorded' | 'reversed';
+export type RefundStatus = 'recorded' | 'voided';
+export type CreditNoteStatus = 'issued' | 'voided';
+export type ExpenseStatus = 'recorded' | 'voided';
+export type PurchaseBillLifecycleStatus = 'draft' | 'issued' | 'cancelled';
+
+export interface DerivedInvoiceBalanceDetails {
+  invoiceId: string;
+  grossPaid: string;
+  refundedAllocated: string;
+  netAmountPaid: string;
+  creditApplied: string;
+  balanceDue: string;
+  paymentStatus: DerivedPaymentStatus;
+}
+
+export interface PaymentAllocation {
+  id: string;
+  businessId: string;
+  paymentId: string;
+  invoiceId: string;
+  allocatedAmount: string;
+  createdAt: string;
+}
+
+export interface PaymentAllocationInput {
+  invoiceId: string;
+  allocatedAmount: string;
+}
+
+export interface CustomerPayment {
+  id: string;
+  businessId: string;
+  documentNumber: string;
+  partyId: string;
+  paymentDate: string;
+  transactionCurrency: string;
+  baseCurrency: string;
+  exchangeRate: string;
+  amount: string;
+  baseAmount: string;
+  paymentMethod: PaymentMethod;
+  referenceNo: string | null;
+  notes: string | null;
+  status: PaymentLifecycleStatus;
+  createdAt: string;
+  updatedAt: string;
+  allocations: PaymentAllocation[];
+}
+
+export interface CustomerPaymentInput {
+  partyId: string;
+  paymentDate: string;
+  transactionCurrency: string;
+  exchangeRate: string;
+  amount: string;
+  paymentMethod: PaymentMethod;
+  referenceNo?: string | null;
+  notes?: string | null;
+  allocations: PaymentAllocationInput[];
+}
+
+export interface CustomerPaymentQueryParams {
+  search?: string;
+  partyId?: string;
+  status?: PaymentLifecycleStatus | 'all';
+  dateFrom?: string;
+  dateTo?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface RefundAllocation {
+  id: string;
+  businessId: string;
+  paymentRefundId: string;
+  originalPaymentAllocationId: string;
+  invoiceId: string;
+  refundedAmount: string;
+  createdAt: string;
+}
+
+export interface RefundAllocationInput {
+  originalAllocationId: string;
+  refundedAmount: string;
+}
+
+export interface PaymentRefund {
+  id: string;
+  businessId: string;
+  refundNumber: string;
+  originalPaymentId: string;
+  refundType: RefundType;
+  refundDate: string;
+  amount: string;
+  baseAmount: string;
+  unallocatedRefundAmount: string;
+  paymentMethod: PaymentMethod;
+  referenceNo: string | null;
+  reason: string;
+  status: RefundStatus;
+  voidedAt: string | null;
+  voidReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+  allocations: RefundAllocation[];
+}
+
+export interface PaymentRefundInput {
+  paymentId: string;
+  refundType: RefundType;
+  refundDate: string;
+  amount: string;
+  paymentMethod: PaymentMethod;
+  referenceNo?: string | null;
+  reason: string;
+  refundAllocations: RefundAllocationInput[];
+}
+
+export interface CreditNote {
+  id: string;
+  businessId: string;
+  documentNumber: string;
+  status: CreditNoteStatus;
+  partyId: string;
+  invoiceId: string | null;
+  issueDate: string;
+  transactionCurrency: string;
+  baseCurrency: string;
+  exchangeRate: string;
+  totalAmount: string;
+  baseTotalAmount: string;
+  reason: string;
+  lockedAt: string;
+  voidedAt: string | null;
+  voidReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreditNoteInput {
+  partyId: string;
+  invoiceId?: string | null;
+  issueDate: string;
+  transactionCurrency: string;
+  exchangeRate: string;
+  totalAmount: string;
+  reason: string;
+}
+
+export interface CreditNoteQueryParams {
+  search?: string;
+  partyId?: string;
+  status?: CreditNoteStatus | 'all';
+  page?: number;
+  pageSize?: number;
+}
+
+export interface PurchaseBillLineItem {
+  id: string;
+  businessId: string;
+  lineOrder: number;
+  productId: string | null;
+  itemType: ProductItemType;
+  sku: string | null;
+  description: string;
+  quantity: string;
+  unitId: string | null;
+  unitSymbol: string | null;
+  unitCost: string;
+  discountType: DiscountType;
+  discountValue: string;
+  discountAmount: string;
+  taxRateId: string | null;
+  taxRateName: string | null;
+  taxType: TaxType;
+  taxRatePercent: string;
+  lineSubtotal: string;
+  lineTaxAmount: string;
+  lineTotal: string;
+}
+
+export interface PurchaseBillLineItemInput {
+  productId?: string | null;
+  itemType: ProductItemType;
+  sku?: string | null;
+  description: string;
+  quantity: string;
+  unitId?: string | null;
+  unitSymbol?: string | null;
+  unitCost: string;
+  discountType: DiscountType;
+  discountValue: string;
+  taxRateId?: string | null;
+  taxRateName?: string | null;
+  taxType: TaxType;
+  taxRatePercent: string;
+}
+
+export interface PurchaseBill {
+  id: string;
+  businessId: string;
+  documentNumber: string | null;
+  vendorBillNumber: string | null;
+  status: PurchaseBillLifecycleStatus;
+  partyId: string;
+  issueDate: string;
+  dueDate: string | null;
+  transactionCurrency: string;
+  baseCurrency: string;
+  exchangeRate: string;
+  subtotal: string;
+  discountTotal: string;
+  taxTotal: string;
+  grandTotal: string;
+  baseGrandTotal: string;
+  notes: string | null;
+  terms: string | null;
+  businessSnapshot: BusinessSnapshot | null;
+  partySnapshot: PartySnapshot | null;
+  lockedAt: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+  items: PurchaseBillLineItem[];
+  taxLines: DocumentTaxLine[];
+}
+
+export interface PurchaseBillInput {
+  partyId: string;
+  vendorBillNumber?: string | null;
+  issueDate: string;
+  dueDate?: string | null;
+  transactionCurrency: string;
+  exchangeRate: string;
+  notes?: string | null;
+  terms?: string | null;
+  items: PurchaseBillLineItemInput[];
+}
+
+export interface PurchaseBillQueryParams {
+  search?: string;
+  status?: PurchaseBillLifecycleStatus | 'all';
+  partyId?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  sortBy?: 'issueDate' | 'dueDate' | 'grandTotal' | 'documentNumber';
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+}
+
+export interface DerivedPurchaseBillBalance {
+  purchaseBillId: string;
+  grossPaid: string;
+  refundedAllocated: string;
+  netAmountPaid: string;
+  balanceDue: string;
+  paymentStatus: DerivedPaymentStatus;
+}
+
+export interface VendorPaymentAllocation {
+  id: string;
+  businessId: string;
+  vendorPaymentId: string;
+  purchaseBillId: string;
+  allocatedAmount: string;
+  createdAt: string;
+}
+
+export interface VendorPaymentAllocationInput {
+  purchaseBillId: string;
+  allocatedAmount: string;
+}
+
+export interface VendorPayment {
+  id: string;
+  businessId: string;
+  documentNumber: string;
+  partyId: string;
+  paymentDate: string;
+  transactionCurrency: string;
+  baseCurrency: string;
+  exchangeRate: string;
+  amount: string;
+  baseAmount: string;
+  paymentMethod: PaymentMethod;
+  referenceNo: string | null;
+  notes: string | null;
+  status: PaymentLifecycleStatus;
+  createdAt: string;
+  updatedAt: string;
+  allocations: VendorPaymentAllocation[];
+}
+
+export interface VendorPaymentInput {
+  partyId: string;
+  paymentDate: string;
+  transactionCurrency: string;
+  exchangeRate: string;
+  amount: string;
+  paymentMethod: PaymentMethod;
+  referenceNo?: string | null;
+  notes?: string | null;
+  allocations: VendorPaymentAllocationInput[];
+}
+
+export interface VendorPaymentQueryParams {
+  search?: string;
+  partyId?: string;
+  status?: PaymentLifecycleStatus | 'all';
+  dateFrom?: string;
+  dateTo?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface VendorRefundAllocation {
+  id: string;
+  businessId: string;
+  vendorPaymentRefundId: string;
+  originalVendorPaymentAllocationId: string;
+  purchaseBillId: string;
+  refundedAmount: string;
+  createdAt: string;
+}
+
+export interface VendorRefundAllocationInput {
+  originalAllocationId: string;
+  refundedAmount: string;
+}
+
+export interface VendorPaymentRefund {
+  id: string;
+  businessId: string;
+  refundNumber: string;
+  originalVendorPaymentId: string;
+  refundType: RefundType;
+  refundDate: string;
+  amount: string;
+  baseAmount: string;
+  unallocatedRefundAmount: string;
+  paymentMethod: PaymentMethod;
+  referenceNo: string | null;
+  reason: string;
+  status: RefundStatus;
+  voidedAt: string | null;
+  voidReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+  allocations: VendorRefundAllocation[];
+}
+
+export interface VendorPaymentRefundInput {
+  vendorPaymentId: string;
+  refundType: RefundType;
+  refundDate: string;
+  amount: string;
+  paymentMethod: PaymentMethod;
+  referenceNo?: string | null;
+  reason: string;
+  refundAllocations: VendorRefundAllocationInput[];
+}
+
+export interface ExpenseCategory {
+  id: string;
+  businessId: string;
+  name: string;
+  description: string | null;
+  isActive: boolean;
+}
+
+export interface Expense {
+  id: string;
+  businessId: string;
+  documentNumber: string;
+  categoryId: string;
+  partyId: string | null;
+  expenseDate: string;
+  paymentMethod: PaymentMethod;
+  referenceNo: string | null;
+  transactionCurrency: string;
+  baseCurrency: string;
+  exchangeRate: string;
+  subtotal: string;
+  taxRateId: string | null;
+  taxRateName: string | null;
+  taxAmount: string;
+  totalAmount: string;
+  baseTotalAmount: string;
+  description: string;
+  receiptFileName: string | null;
+  receiptStoragePath: string | null;
+  status: ExpenseStatus;
+  voidedAt: string | null;
+  voidReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExpenseInput {
+  categoryId: string;
+  partyId?: string | null;
+  expenseDate: string;
+  paymentMethod: PaymentMethod;
+  referenceNo?: string | null;
+  transactionCurrency: string;
+  exchangeRate: string;
+  subtotal: string;
+  taxRateId?: string | null;
+  taxAmount: string;
+  description: string;
+  receiptFileName?: string | null;
+  receiptStoragePath?: string | null;
+  receiptFile?: File | null;
+}
+
+export interface ExpenseQueryParams {
+  search?: string;
+  categoryId?: string;
+  partyId?: string;
+  status?: ExpenseStatus | 'all';
+  dateFrom?: string;
+  dateTo?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface PartyLedgerSummary {
+  partyId: string;
+  customerReceivableByCurrency: Record<string, string>;
+  vendorPayableByCurrency: Record<string, string>;
+}
+
+// Stage 4 — Projects & Reports Types
+export type ProjectStatus = 'planned' | 'active' | 'on_hold' | 'completed' | 'cancelled';
+export type ProjectCostCategory = 'materials' | 'installation' | 'carriage' | 'labour' | 'other';
+export type ProjectCostStatus = 'recorded' | 'voided';
+export type ProjectDocumentType = 'contract' | 'boq' | 'drawing' | 'delivery_note' | 'site_photo' | 'general';
+
+export interface Project {
+  id: string;
+  businessId: string;
+  projectCode: string;
+  name: string;
+  description: string | null;
+  partyId: string | null;
+  status: ProjectStatus;
+  startDate: string | null;
+  targetEndDate: string | null;
+  actualEndDate: string | null;
+  currency: string;
+  exchangeRate: string;
+  estimatedRevenue: string;
+  estimatedCost: string;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+export interface ProjectInput {
+  projectCode?: string | null;
+  name: string;
+  description?: string | null;
+  partyId?: string | null;
+  status: ProjectStatus;
+  startDate?: string | null;
+  targetEndDate?: string | null;
+  actualEndDate?: string | null;
+  currency: string;
+  exchangeRate: string;
+  estimatedRevenue: string;
+  estimatedCost: string;
+  notes?: string | null;
+}
+
+export interface ProjectQueryParams {
+  search?: string;
+  status?: ProjectStatus | 'all';
+  partyId?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface ProjectInvoiceLink {
+  id: string;
+  businessId: string;
+  projectId: string;
+  invoiceId: string;
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface ProjectCost {
+  id: string;
+  businessId: string;
+  projectId: string;
+  costCategory: ProjectCostCategory;
+  costDate: string;
+  description: string;
+  partyId: string | null;
+  purchaseBillId: string | null;
+  referenceNo: string | null;
+  transactionCurrency: string;
+  baseCurrency: string;
+  exchangeRate: string;
+  amount: string;
+  baseAmount: string;
+  status: ProjectCostStatus;
+  voidedAt: string | null;
+  voidReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectCostInput {
+  projectId: string;
+  costCategory: ProjectCostCategory;
+  costDate: string;
+  description: string;
+  partyId?: string | null;
+  purchaseBillId?: string | null;
+  referenceNo?: string | null;
+  transactionCurrency: string;
+  exchangeRate: string;
+  amount: string;
+}
+
+export interface ProjectExpenseLink {
+  id: string;
+  businessId: string;
+  projectId: string;
+  expenseId: string;
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface ProjectDocumentRecord {
+  id: string;
+  businessId: string;
+  projectId: string;
+  title: string;
+  documentType: ProjectDocumentType;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  storagePath: string | null;
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface ProjectDocumentInput {
+  projectId: string;
+  title: string;
+  documentType: ProjectDocumentType;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  notes?: string | null;
+}
+
+export interface ProjectProfitabilitySummary {
+  projectId: string;
+  baseCurrency: string;
+  estimatedRevenueBase: string;
+  estimatedCostBase: string;
+  linkedInvoiceCount: number;
+  revenueExTax: string;
+  invoicedTaxTotal: string;
+  invoicedGrossTotal: string;
+  cashCollected: string;
+  receivableDue: string;
+  materialsCost: string;
+  installationCost: string;
+  carriageCost: string;
+  labourCost: string;
+  otherCost: string;
+  directCostsTotal: string;
+  linkedExpensesTotal: string;
+  actualCost: string;
+  costVariance: string;
+  profit: string;
+  profitMarginPercent: string;
+}
+
+// Stage 5 — Cross-Module Search & Reporting Types
+export type ReportTransactionType =
+  | 'all'
+  | 'quotation'
+  | 'invoice'
+  | 'customer_payment'
+  | 'payment_refund'
+  | 'credit_note'
+  | 'purchase_bill'
+  | 'vendor_payment'
+  | 'expense'
+  | 'project_cost';
+
+export interface Stage5ReportFilters {
+  dateFrom?: string;
+  dateTo?: string;
+  search?: string;
+  partyId?: string;
+  salespersonId?: string;
+  productId?: string;
+  projectId?: string;
+  outstandingOnly?: boolean;
+  overdueOnly?: boolean;
+  transactionType?: ReportTransactionType;
+  minAmount?: string;
+  maxAmount?: string;
+}
+
+export interface BusinessWorkspaceSnapshot {
+  business: Business;
+  settings: BusinessSettings;
+  modules: BusinessModule[];
+  taxRates: TaxRate[];
+  sequences: DocumentSequence[];
+  assets: DocumentAsset[];
+  templates: DocumentTemplate[];
+  categories: ProductCategory[];
+  expenseCategories: ExpenseCategory[];
+  units: Unit[];
+  notifications: AppNotification[];
+  auditLogs: AuditLogEntry[];
+}
