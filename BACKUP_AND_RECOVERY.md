@@ -17,7 +17,7 @@ OpenBiz Manager protects your accounting and operational records through two com
 Authorized `owner` and `admin` users can export a single business snapshot as a verified JSON bundle (`openbiz-backup-v1`) directly from **Settings → Audit Log & Backup → Backup & Integrity Verification**:
 
 - **Live Mode**: Calls `GET /api/businesses/:businessId/backup-export` with the signed-in user's Bearer JWT (enforcing PostgreSQL RLS — never `SUPABASE_SERVICE_ROLE_KEY`).
-- **Demo Mode**: Exports the selected Demo business cleanly from `localStorage` without mixing other businesses.
+- **Demo Mode**: Exports the selected Demo business cleanly from IndexedDB (`openbiz_demo_db`) without mixing other businesses.
 - **Checksum Verification**: Every bundle computes a canonical **SHA-256** digest (`checksumSha256`) over its metadata, record counts, storage manifest, and business data payload. Use **Verify Backup File Checksum** in the UI to detect truncation or tampering before archiving or restoring data.
 
 *Note*: The JSON bundle records a `storageManifest` listing paths in private buckets (`business-assets`, `document-pdfs`, `expense-receipts`), while binary files themselves must be backed up separately via Storage download/sync.
@@ -77,7 +77,7 @@ export RESTORE_DB_URL="postgresql://postgres:<password>@localhost:5432/openbiz_r
    sha256sum -c openbiz_YYYYMMDD_HHMMSS.dump.sha256
    ```
 2. **Prepare Clean Target Database**:
-   - Provision a fresh PostgreSQL / Supabase project and apply migrations `001` through `012` (or restore into an empty `public` schema after enabling required extensions from `001_stage1_extensions_and_helpers.sql`).
+   - Provision a fresh PostgreSQL / Supabase project and apply migrations `001` through `013` (or restore into an empty `public` schema after enabling required extensions from `001_stage1_extensions_and_helpers.sql`).
 3. **Restore Data**:
    ```bash
    pg_restore --clean --if-exists --no-owner --no-privileges --dbname="$TARGET_DB_URL" openbiz_YYYYMMDD_HHMMSS.dump

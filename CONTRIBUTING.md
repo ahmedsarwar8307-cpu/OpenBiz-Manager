@@ -2,13 +2,15 @@
 
 Thank you for contributing to OpenBiz Manager. Every pull request must preserve financial correctness, strict multi-tenant isolation, and lightweight compatibility for low-spec hardware.
 
-## Development Setup
+## Development Setup (Node.js 22+ & npm)
 
 ```bash
 npm install
 cp .env.example .env
 npm run dev
 ```
+
+Node.js 22+ and `npm` are the primary supported toolchain (`npm run lint`, `npm test`, `npm run build`).
 
 ## Non-Negotiable Engineering Rules
 

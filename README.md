@@ -7,14 +7,15 @@ It is engineered for small-to-medium businesses running on modest hardware (incl
 ## Implemented Capabilities (Stages 1–6)
 
 1. **Foundation & Multi-Business Configuration (Stage 1)**
-   - Installable PWA with Workbox offline app-shell caching and modular 14-item navigation shell (`Ctrl/Cmd + K` global search).
-   - Strict separation between **Live Mode** (Supabase Auth + PostgreSQL RLS + private Storage) and **Demo Workspace** (`localStorage` key `openbiz_demo_v1` with isolated sample businesses). No silent fallback between modes.
-   - Multi-business switching, configurable currency decimal precision (`PKR`, `USD`, `JPY`, `KWD`, etc.), deterministic rounding (`half_up`, `half_even`, `half_down`), tax rates, numbering counters, and non-destructive module toggles.
-   - Master directory for Customers & Vendors (`parties`), Products & Services (non-blocking similarity checks, categories, units), Salespeople, saved filters, and CSV export.
+   - Installable PWA with Workbox offline app-shell caching and modular navigation shell (`Ctrl/Cmd + K` global search).
+   - Strict separation between **Live Mode** (Supabase Auth + PostgreSQL RLS + private Storage) and **Demo Workspace** (IndexedDB `openbiz_demo_db` with atomic one-time migration from legacy `localStorage['openbiz_demo_v1']`, explicit corruption detection/recovery, and isolated sample businesses). No silent fallback between modes.
+   - Multi-business switching, configurable currency decimal precision (`PKR`, `USD`, `JPY`, `KWD`, etc.), deterministic rounding (`half_up`, `half_even`, `half_down`), ordered multi-tax rates (`standard`, `compound`, `withholding`, `zero_rated`, `exempt`), numbering counters, and non-destructive module toggles.
+   - Master directory for Customers & Vendors (`parties`), Products & Services (non-blocking similarity checks, multiple default tax rates per item, categories, units), Salespeople, saved filters, and CSV export.
 
-2. **Sales Documents, One-Time Recipients & Branding PDFs (Stage 2)**
+2. **Sales Documents, Multi-Tax Breakdown, One-Time Recipients & Branding PDFs (Stage 2 + Final Upgrade)**
    - Quotations (`Draft` → `Issued` / `Accepted` / `Rejected` / `Expired` / `Converted`) and Invoices (`Draft` → `Issued` → `Partially Paid` / `Paid` / `Overdue` / `Void`).
-   - Support for both saved customers and one-time unregistered recipients with immutable snapshots upon issuance and optional "Save as Customer".
+   - Support for `0, 1, 2, 3+` ordered taxes per line item with distinct `Subtotal`, `Taxable Amount`, `Additional Taxes`, `Gross Amount`, `Withholding Deductions`, and `Final Amount Payable`.
+   - Support for both saved customers and one-time unregistered recipients with immutable snapshots upon issuance, direct payments/refunds/credit notes on one-time invoices, and optional "Save as Customer".
    - Business branding settings: logo, letterhead, transparent PNG digital/e-stamp, authorized signature, margins, header/footer copy, and independent quotation/invoice placement controls rendered in print previews and server-side `PDFKit` PDF exports.
 
 3. **Payments, Purchase Bills & Expenses (Stage 3)**
@@ -38,7 +39,8 @@ It is engineered for small-to-medium businesses running on modest hardware (incl
 
 - **Frontend**: React 19 SPA with Vite 8 and Tailwind CSS v4 (no heavy runtime bundles or browser Chromium processes).
 - **Backend API**: Express 5 server (`server.ts`) providing `/api/health`, server-side PDF generation (`PDFKit`), and authenticated caller-JWT backup export.
-- **Database**: 12 portable PostgreSQL migrations (`supabase/migrations/001` through `012`) using `NUMERIC` / `BIGINT` arithmetic, composite `(business_id, id)` tenant foreign keys, `ENABLE` + `FORCE ROW LEVEL SECURITY`, and `SECURITY DEFINER` helpers locked down with `SET search_path = ''`.
+- **Database**: 13 portable forward-only PostgreSQL migrations (`supabase/migrations/001` through `013`) using `NUMERIC` / `BIGINT` arithmetic, composite `(business_id, id)` tenant foreign keys, `ENABLE` + `FORCE ROW LEVEL SECURITY`, and `SECURITY DEFINER` helpers locked down with `SET search_path = ''`.
+- **Toolchain Note**: **Node.js 22+ and `npm`** are the primary supported runtime and package manager (`npm install`, `npm run lint`, `npm test`, `npm run build`, `NODE_ENV=production npm start`). `bun.lock` is kept only as a supplemental lockfile from initial bootstrapping; CI and production run on Node.js + `npm`.
 
 ## Quick Start
 
@@ -50,25 +52,25 @@ cp .env.example .env
 npm run dev
 ```
 
-Open `http://localhost:3000` and click **Enter Demo Workspace** to evaluate all features locally with isolated `PKR` and `USD` sample businesses.
+Open `http://localhost:3000` and click **Enter Demo Workspace** to evaluate all features locally with isolated `PKR` and `USD` sample businesses persisted in IndexedDB.
 
 ### Live Supabase Mode
 
-1. Copy `.env.example` to `.env` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (leave `SUPABASE_SERVICE_ROLE_KEY` empty unless running separate admin tooling—standard app routes never require it).
-2. Apply migrations `001_stage1_extensions_and_helpers.sql` through `012_stage6_rbac_audit_and_backup.sql` in exact order (see `docs/DATABASE_MIGRATIONS.md`).
-3. Start the server (`npm run dev` for development, or `npm run build && npm start` for production).
+1. Copy `.env.example` to `.env` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (standard app routes authenticate solely with the user's caller JWT—never expose service-role keys).
+2. Apply migrations `001_stage1_extensions_and_helpers.sql` through `013_final_upgrade_multitax_and_onetime_payments.sql` in exact order (see `docs/DATABASE_MIGRATIONS.md`).
+3. Start the server (`npm run dev` for development, or `npm run build && NODE_ENV=production npm start` for production).
 
 ## Verification Commands
 
 ```bash
-npm run lint    # TypeScript type-checking (tsc --noEmit)
-npm test        # Automated Vitest Stage 1–6 suite
+npm run lint    # TypeScript type-checking (tsc --noEmit) + ESLint (eslint .)
+npm test        # Automated Vitest Stage 1–6 & Final Upgrade suites
 npm run build   # Production Vite bundle & PWA service worker build
 ```
 
 ## Documentation
 
-- `docs/DATABASE_MIGRATIONS.md` — Migration order and schema overview (`001`–`012`)
+- `docs/DATABASE_MIGRATIONS.md` — Migration order and schema overview (`001`–`013`)
 - `BACKUP_AND_RECOVERY.md` — Free-tier caveats, manual JSON export verification, `pg_dump`/`pg_restore`, and storage mirroring
 - `SECURITY.md` — Tenant isolation, RBAC enforcement, immutable ledger rules, and vulnerability reporting
 - `CONTRIBUTING.md` — Engineering standards and PR verification checklist

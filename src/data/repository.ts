@@ -88,14 +88,18 @@ import type {
   RoundingMode,
   SalesDocumentType,
   SalesLineItem,
+  SalesLineItemTax,
   Salesperson,
   SalespersonInput,
   SalespersonQueryParams,
   SavedFilter,
   Stage5ReportFilters,
   StampSignaturePlacement,
+  TaxCategory,
   TaxRate,
+  TaxRateInput,
   TaxType,
+  TaxableBase,
   Unit,
   VendorPayment,
   VendorPaymentAllocation,
@@ -139,7 +143,71 @@ export function base64ToPdfBlob(base64: string): Blob {
   return new Blob([bytes], { type: 'application/pdf' });
 }
 
-function mapLineItemRow(row: Record<string, unknown>): SalesLineItem {
+function mapItemTaxRow(t: Record<string, unknown>): SalesLineItemTax {
+  const taxType = (t.tax_type as TaxType) || 'exclusive';
+  const ratePercent = String(t.rate_percent ?? '0');
+  const isWithholding = Boolean(t.is_withholding ?? taxType === 'withholding');
+  return {
+    id: String(t.id),
+    taxRateId: t.tax_rate_id ? String(t.tax_rate_id) : null,
+    taxName: String(t.tax_name ?? 'Tax'),
+    taxCode: t.tax_code ? String(t.tax_code) : null,
+    taxCategory: (t.tax_category as TaxCategory) ?? (isWithholding ? 'withholding' : Number(ratePercent) === 0 ? 'zero_rated' : 'standard'),
+    taxType,
+    taxableBase: (t.taxable_base as TaxableBase) ?? (t.is_compound ? 'gross_with_preceding' : 'line_net'),
+    ratePercent,
+    calculationOrder: Number(t.calculation_order ?? 10),
+    precedingTaxIds: Array.isArray(t.preceding_tax_ids) ? t.preceding_tax_ids.map(String) : [],
+    isCompound: Boolean(t.is_compound),
+    isWithholding,
+    taxableAmount: String(t.taxable_amount ?? '0'),
+    taxAmount: String(t.tax_amount ?? '0'),
+    sortOrder: Number(t.sort_order ?? 0),
+  };
+}
+
+function deriveDraftTaxLinesFromItems(items: Array<{ taxes?: SalesLineItemTax[]; lineSubtotal: string }>, exchangeRate: string): DocumentTaxLine[] {
+  const map = new Map<string, DocumentTaxLine>();
+  const fx = new Decimal(exchangeRate || 1);
+  for (const it of items) {
+    for (const t of it.taxes ?? []) {
+      const key = `${t.taxRateId || t.taxName}|${t.ratePercent}|${t.taxType}|${t.isWithholding}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.taxableAmount = new Decimal(existing.taxableAmount).plus(t.taxableAmount).toFixed(4);
+        existing.taxAmount = new Decimal(existing.taxAmount).plus(t.taxAmount).toFixed(4);
+        existing.baseTaxableAmount = new Decimal(existing.taxableAmount).times(fx).toFixed(4);
+        existing.baseTaxAmount = new Decimal(existing.taxAmount).times(fx).toFixed(4);
+      } else {
+        const taxableAmt = new Decimal(t.taxableAmount || 0).toFixed(4);
+        const taxAmt = new Decimal(t.taxAmount || 0).toFixed(4);
+        map.set(key, {
+          taxRateId: t.taxRateId ?? null,
+          taxName: t.taxName,
+          taxCode: t.taxCode ?? null,
+          taxCategory: t.taxCategory,
+          taxType: t.taxType,
+          taxableBase: t.taxableBase,
+          ratePercent: t.ratePercent,
+          calculationOrder: t.calculationOrder,
+          isCompound: t.isCompound,
+          isWithholding: t.isWithholding,
+          taxableAmount: taxableAmt,
+          taxAmount: taxAmt,
+          baseTaxableAmount: new Decimal(taxableAmt).times(fx).toFixed(4),
+          baseTaxAmount: new Decimal(taxAmt).times(fx).toFixed(4),
+        });
+      }
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => (a.calculationOrder ?? 10) - (b.calculationOrder ?? 10));
+}
+
+function mapLineItemRow(row: Record<string, unknown>, itemTaxesKey?: string): SalesLineItem {
+  const rawTaxes =
+    itemTaxesKey && Array.isArray(row[itemTaxesKey])
+      ? (row[itemTaxesKey] as Record<string, unknown>[]).map(mapItemTaxRow).sort((a, b) => a.sortOrder - b.sortOrder)
+      : undefined;
   return {
     id: String(row.id),
     businessId: String(row.business_id),
@@ -159,6 +227,7 @@ function mapLineItemRow(row: Record<string, unknown>): SalesLineItem {
     taxRateName: row.tax_rate_name ? String(row.tax_rate_name) : null,
     taxType: row.tax_type as TaxType,
     taxRatePercent: String(row.tax_rate_percent ?? '0'),
+    taxes: rawTaxes && rawTaxes.length > 0 ? rawTaxes : undefined,
     lineSubtotal: String(row.line_subtotal ?? '0'),
     lineTaxAmount: String(row.line_tax_amount ?? '0'),
     lineTotal: String(row.line_total ?? '0'),
@@ -166,13 +235,24 @@ function mapLineItemRow(row: Record<string, unknown>): SalesLineItem {
 }
 
 function mapTaxLineRow(row: Record<string, unknown>): DocumentTaxLine {
+  const taxType = row.tax_type as TaxType;
+  const ratePercent = String(row.rate_percent ?? '0');
+  const isWithholding = Boolean(row.is_withholding ?? taxType === 'withholding');
   return {
     taxRateId: row.tax_rate_id ? String(row.tax_rate_id) : null,
     taxName: String(row.tax_name),
-    taxType: row.tax_type as TaxType,
-    ratePercent: String(row.rate_percent),
+    taxCode: row.tax_code ? String(row.tax_code) : null,
+    taxCategory: (row.tax_category as TaxCategory) ?? (isWithholding ? 'withholding' : Number(ratePercent) === 0 ? 'zero_rated' : 'standard'),
+    taxType,
+    taxableBase: (row.taxable_base as TaxableBase) ?? (row.is_compound ? 'gross_with_preceding' : 'line_net'),
+    ratePercent,
+    calculationOrder: row.calculation_order != null ? Number(row.calculation_order) : 10,
+    isCompound: Boolean(row.is_compound),
+    isWithholding,
     taxableAmount: String(row.taxable_amount),
     taxAmount: String(row.tax_amount),
+    baseTaxableAmount: row.base_taxable_amount != null ? String(row.base_taxable_amount) : undefined,
+    baseTaxAmount: row.base_tax_amount != null ? String(row.base_tax_amount) : undefined,
   };
 }
 
@@ -233,6 +313,8 @@ function normalizeRecipientInput(rec?: OneTimeRecipientSnapshot | null): OneTime
 function mapQuotationRow(q: Record<string, unknown>, taxLines: DocumentTaxLine[] = []): Quotation {
   const rawItems = Array.isArray(q.quotation_items) ? (q.quotation_items as Record<string, unknown>[]) : [];
   rawItems.sort((a, b) => Number(a.line_order ?? 0) - Number(b.line_order ?? 0));
+  const items = rawItems.map((r) => mapLineItemRow(r, 'quotation_item_taxes'));
+  const resolvedTaxLines = taxLines.length > 0 ? taxLines : deriveDraftTaxLinesFromItems(items, String(q.exchange_rate ?? '1'));
   return {
     id: String(q.id),
     businessId: String(q.business_id),
@@ -249,6 +331,10 @@ function mapQuotationRow(q: Record<string, unknown>, taxLines: DocumentTaxLine[]
     exchangeRate: String(q.exchange_rate),
     subtotal: String(q.subtotal),
     discountTotal: String(q.discount_total),
+    taxableAmount: q.taxable_amount != null ? String(q.taxable_amount) : String(q.subtotal),
+    additionalTaxTotal: q.additional_tax_total != null ? String(q.additional_tax_total) : undefined,
+    grossTotal: q.gross_total != null ? String(q.gross_total) : undefined,
+    withholdingTotal: q.withholding_total != null ? String(q.withholding_total) : undefined,
     taxTotal: String(q.tax_total),
     grandTotal: String(q.grand_total),
     baseGrandTotal: String(q.base_grand_total),
@@ -262,14 +348,16 @@ function mapQuotationRow(q: Record<string, unknown>, taxLines: DocumentTaxLine[]
     cancelReason: q.cancel_reason ? String(q.cancel_reason) : null,
     createdAt: String(q.created_at),
     updatedAt: String(q.updated_at),
-    items: rawItems.map(mapLineItemRow),
-    taxLines,
+    items,
+    taxLines: resolvedTaxLines,
   };
 }
 
 function mapInvoiceRow(inv: Record<string, unknown>, taxLines: DocumentTaxLine[] = []): Invoice {
   const rawItems = Array.isArray(inv.invoice_items) ? (inv.invoice_items as Record<string, unknown>[]) : [];
   rawItems.sort((a, b) => Number(a.line_order ?? 0) - Number(b.line_order ?? 0));
+  const items = rawItems.map((r) => mapLineItemRow(r, 'invoice_item_taxes'));
+  const resolvedTaxLines = taxLines.length > 0 ? taxLines : deriveDraftTaxLinesFromItems(items, String(inv.exchange_rate ?? '1'));
   return {
     id: String(inv.id),
     businessId: String(inv.business_id),
@@ -287,6 +375,10 @@ function mapInvoiceRow(inv: Record<string, unknown>, taxLines: DocumentTaxLine[]
     exchangeRate: String(inv.exchange_rate),
     subtotal: String(inv.subtotal),
     discountTotal: String(inv.discount_total),
+    taxableAmount: inv.taxable_amount != null ? String(inv.taxable_amount) : String(inv.subtotal),
+    additionalTaxTotal: inv.additional_tax_total != null ? String(inv.additional_tax_total) : undefined,
+    grossTotal: inv.gross_total != null ? String(inv.gross_total) : undefined,
+    withholdingTotal: inv.withholding_total != null ? String(inv.withholding_total) : undefined,
     taxTotal: String(inv.tax_total),
     grandTotal: String(inv.grand_total),
     baseGrandTotal: String(inv.base_grand_total),
@@ -299,12 +391,15 @@ function mapInvoiceRow(inv: Record<string, unknown>, taxLines: DocumentTaxLine[]
     cancelReason: inv.cancel_reason ? String(inv.cancel_reason) : null,
     createdAt: String(inv.created_at),
     updatedAt: String(inv.updated_at),
-    items: rawItems.map(mapLineItemRow),
-    taxLines,
+    items,
+    taxLines: resolvedTaxLines,
   };
 }
 
 function mapPurchaseBillItemRow(row: Record<string, unknown>): PurchaseBillLineItem {
+  const rawTaxes = Array.isArray(row.purchase_bill_item_taxes)
+    ? (row.purchase_bill_item_taxes as Record<string, unknown>[]).map(mapItemTaxRow).sort((a, b) => a.sortOrder - b.sortOrder)
+    : undefined;
   return {
     id: String(row.id),
     businessId: String(row.business_id),
@@ -324,6 +419,7 @@ function mapPurchaseBillItemRow(row: Record<string, unknown>): PurchaseBillLineI
     taxRateName: row.tax_rate_name ? String(row.tax_rate_name) : null,
     taxType: row.tax_type as TaxType,
     taxRatePercent: String(row.tax_rate_percent ?? '0'),
+    taxes: rawTaxes && rawTaxes.length > 0 ? rawTaxes : undefined,
     lineSubtotal: String(row.line_subtotal ?? '0'),
     lineTaxAmount: String(row.line_tax_amount ?? '0'),
     lineTotal: String(row.line_total ?? '0'),
@@ -333,6 +429,8 @@ function mapPurchaseBillItemRow(row: Record<string, unknown>): PurchaseBillLineI
 function mapPurchaseBillRow(pb: Record<string, unknown>, taxLines: DocumentTaxLine[] = []): PurchaseBill {
   const rawItems = Array.isArray(pb.purchase_bill_items) ? (pb.purchase_bill_items as Record<string, unknown>[]) : [];
   rawItems.sort((a, b) => Number(a.line_order ?? 0) - Number(b.line_order ?? 0));
+  const items = rawItems.map(mapPurchaseBillItemRow);
+  const resolvedTaxLines = taxLines.length > 0 ? taxLines : deriveDraftTaxLinesFromItems(items, String(pb.exchange_rate ?? '1'));
   return {
     id: String(pb.id),
     businessId: String(pb.business_id),
@@ -347,6 +445,10 @@ function mapPurchaseBillRow(pb: Record<string, unknown>, taxLines: DocumentTaxLi
     exchangeRate: String(pb.exchange_rate),
     subtotal: String(pb.subtotal),
     discountTotal: String(pb.discount_total),
+    taxableAmount: pb.taxable_amount != null ? String(pb.taxable_amount) : String(pb.subtotal),
+    additionalTaxTotal: pb.additional_tax_total != null ? String(pb.additional_tax_total) : undefined,
+    grossTotal: pb.gross_total != null ? String(pb.gross_total) : undefined,
+    withholdingTotal: pb.withholding_total != null ? String(pb.withholding_total) : undefined,
     taxTotal: String(pb.tax_total),
     grandTotal: String(pb.grand_total),
     baseGrandTotal: String(pb.base_grand_total),
@@ -359,8 +461,8 @@ function mapPurchaseBillRow(pb: Record<string, unknown>, taxLines: DocumentTaxLi
     cancelReason: pb.cancel_reason ? String(pb.cancel_reason) : null,
     createdAt: String(pb.created_at),
     updatedAt: String(pb.updated_at),
-    items: rawItems.map(mapPurchaseBillItemRow),
-    taxLines,
+    items,
+    taxLines: resolvedTaxLines,
   };
 }
 
@@ -370,7 +472,8 @@ function mapCustomerPaymentRow(p: Record<string, unknown>): CustomerPayment {
     id: String(p.id),
     businessId: String(p.business_id),
     documentNumber: String(p.document_number),
-    partyId: String(p.party_id),
+    partyId: p.party_id ? String(p.party_id) : null,
+    recipientLabel: p.recipient_label ? String(p.recipient_label) : null,
     paymentDate: String(p.payment_date),
     transactionCurrency: String(p.transaction_currency),
     baseCurrency: String(p.base_currency),
@@ -432,7 +535,8 @@ function mapCreditNoteRow(c: Record<string, unknown>): CreditNote {
     businessId: String(c.business_id),
     documentNumber: String(c.document_number),
     status: c.status as CreditNote['status'],
-    partyId: String(c.party_id),
+    partyId: c.party_id ? String(c.party_id) : null,
+    recipientLabel: c.recipient_label ? String(c.recipient_label) : null,
     invoiceId: c.invoice_id ? String(c.invoice_id) : null,
     issueDate: String(c.issue_date),
     transactionCurrency: String(c.transaction_currency),
@@ -637,10 +741,7 @@ export function createRepository(mode: WorkspaceMode) {
       ) => demoStore.updateBusinessProfile(businessId, patch, settingsPatch),
       setModuleEnabled: async (businessId: string, moduleKey: ModuleKey, enabled: boolean) =>
         demoStore.setModuleEnabled(businessId, moduleKey, enabled),
-      upsertTaxRate: async (
-        businessId: string,
-        input: { id?: string; name: string; code: string; ratePercent: string; taxType: TaxType; isDefault: boolean; isActive: boolean },
-      ) => demoStore.upsertTaxRate(businessId, input),
+      upsertTaxRate: async (businessId: string, input: TaxRateInput) => demoStore.upsertTaxRate(businessId, input),
       updateSequence: async (
         businessId: string,
         sequenceId: string,
@@ -978,17 +1079,29 @@ export function createRepository(mode: WorkspaceMode) {
           enabledAt: m.enabled_at,
           disabledAt: m.disabled_at,
         })),
-        taxRates: (taxRes.data ?? []).map((t) => ({
-          id: t.id,
-          businessId: t.business_id,
-          name: t.name,
-          code: t.code,
-          ratePercent: String(t.rate_percent),
-          taxType: t.tax_type,
-          isCompound: t.is_compound,
-          isDefault: t.is_default,
-          isActive: t.is_active,
-        })),
+        taxRates: (taxRes.data ?? [])
+          .map((t) => {
+            const taxType = t.tax_type as TaxType;
+            const isWithholding = Boolean(t.is_withholding ?? taxType === 'withholding');
+            const isCompound = Boolean(t.is_compound);
+            return {
+              id: String(t.id),
+              businessId: String(t.business_id),
+              name: String(t.name),
+              code: String(t.code),
+              ratePercent: String(t.rate_percent),
+              taxCategory: (t.tax_category as TaxCategory) ?? (isWithholding ? 'withholding' : 'standard'),
+              taxType,
+              taxableBase: (t.taxable_base as TaxableBase) ?? (isCompound ? 'gross_with_preceding' : 'line_net'),
+              calculationOrder: Number(t.calculation_order ?? 10),
+              precedingTaxIds: Array.isArray(t.preceding_tax_ids) ? t.preceding_tax_ids.map(String) : [],
+              isCompound,
+              isWithholding,
+              isDefault: Boolean(t.is_default),
+              isActive: Boolean(t.is_active),
+            };
+          })
+          .sort((a, b) => a.calculationOrder - b.calculationOrder || a.name.localeCompare(b.name)),
         sequences: (seqRes.data ?? []).map((seq) => ({
           id: seq.id,
           businessId: seq.business_id,
@@ -1157,11 +1270,14 @@ export function createRepository(mode: WorkspaceMode) {
       if (error) throw new Error(error.message);
     },
 
-    async upsertTaxRate(
-      businessId: string,
-      input: { id?: string; name: string; code: string; ratePercent: string; taxType: TaxType; isDefault: boolean; isActive: boolean },
-    ): Promise<TaxRate> {
+    async upsertTaxRate(businessId: string, input: TaxRateInput): Promise<TaxRate> {
       const sb = requireSupabase();
+      const isWithholding = Boolean(input.isWithholding ?? (input.taxType === 'withholding' || input.taxCategory === 'withholding'));
+      const taxType: TaxType = isWithholding ? 'withholding' : input.taxType;
+      const taxCategory: TaxCategory = input.taxCategory ?? (isWithholding ? 'withholding' : Number(input.ratePercent || 0) === 0 ? 'zero_rated' : 'standard');
+      const taxableBase: TaxableBase = input.taxableBase ?? (input.isCompound ? 'gross_with_preceding' : 'line_net');
+      const isCompound = Boolean(input.isCompound ?? taxableBase === 'gross_with_preceding');
+
       if (input.isDefault) {
         await sb.from('tax_rates').update({ is_default: false }).eq('business_id', businessId);
       }
@@ -1169,8 +1285,14 @@ export function createRepository(mode: WorkspaceMode) {
         business_id: businessId,
         name: input.name.trim(),
         code: input.code.trim().toUpperCase(),
-        rate_percent: input.ratePercent,
-        tax_type: input.taxType,
+        rate_percent: taxCategory === 'zero_rated' || taxCategory === 'exempt' ? '0' : input.ratePercent,
+        tax_category: taxCategory,
+        tax_type: taxType,
+        taxable_base: taxableBase,
+        calculation_order: Math.max(0, Math.round(Number(input.calculationOrder ?? 10))),
+        preceding_tax_ids: input.precedingTaxIds ?? [],
+        is_compound: isCompound,
+        is_withholding: isWithholding,
         is_default: input.isDefault,
         is_active: input.isActive,
       };
@@ -1180,15 +1302,20 @@ export function createRepository(mode: WorkspaceMode) {
       const { data, error } = await query;
       if (error) throw new Error(error.message);
       return {
-        id: data.id,
-        businessId: data.business_id,
-        name: data.name,
-        code: data.code,
+        id: String(data.id),
+        businessId: String(data.business_id),
+        name: String(data.name),
+        code: String(data.code),
         ratePercent: String(data.rate_percent),
-        taxType: data.tax_type,
-        isCompound: data.is_compound,
-        isDefault: data.is_default,
-        isActive: data.is_active,
+        taxCategory: (data.tax_category as TaxCategory) ?? taxCategory,
+        taxType: data.tax_type as TaxType,
+        taxableBase: (data.taxable_base as TaxableBase) ?? taxableBase,
+        calculationOrder: Number(data.calculation_order ?? 10),
+        precedingTaxIds: Array.isArray(data.preceding_tax_ids) ? data.preceding_tax_ids.map(String) : [],
+        isCompound: Boolean(data.is_compound),
+        isWithholding: Boolean(data.is_withholding),
+        isDefault: Boolean(data.is_default),
+        isActive: Boolean(data.is_active),
       };
     },
 
@@ -1429,7 +1556,7 @@ export function createRepository(mode: WorkspaceMode) {
 
       let query = sb
         .from('products')
-        .select('*', { count: 'exact' })
+        .select('*, product_default_taxes(tax_rate_id, sort_order)', { count: 'exact' })
         .eq('business_id', businessId)
         .is('deleted_at', null);
 
@@ -1452,23 +1579,36 @@ export function createRepository(mode: WorkspaceMode) {
       const { data, error, count } = await query;
       if (error) throw new Error(error.message);
 
-      const items: Product[] = (data ?? []).map((p) => ({
-        id: p.id,
-        businessId: p.business_id,
-        itemType: p.item_type,
-        sku: p.sku,
-        name: p.name,
-        description: p.description,
-        categoryId: p.category_id,
-        unitId: p.unit_id,
-        defaultPrice: String(p.default_price),
-        defaultCost: String(p.default_cost),
-        defaultTaxRateId: p.default_tax_rate_id,
-        isActive: p.is_active,
-        createdAt: p.created_at,
-        updatedAt: p.updated_at,
-        deletedAt: p.deleted_at,
-      }));
+      const items: Product[] = (data ?? []).map((p) => {
+        const rawJoin = Array.isArray((p as Record<string, unknown>).product_default_taxes)
+          ? ((p as Record<string, unknown>).product_default_taxes as Array<{ tax_rate_id: string; sort_order: number }>)
+          : [];
+        rawJoin.sort((a, b) => Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0));
+        const defaultTaxRateIds =
+          rawJoin.length > 0
+            ? rawJoin.map((j) => String(j.tax_rate_id))
+            : p.default_tax_rate_id
+              ? [String(p.default_tax_rate_id)]
+              : [];
+        return {
+          id: p.id,
+          businessId: p.business_id,
+          itemType: p.item_type,
+          sku: p.sku,
+          name: p.name,
+          description: p.description,
+          categoryId: p.category_id,
+          unitId: p.unit_id,
+          defaultPrice: String(p.default_price),
+          defaultCost: String(p.default_cost),
+          defaultTaxRateId: p.default_tax_rate_id ?? defaultTaxRateIds[0] ?? null,
+          defaultTaxRateIds,
+          isActive: p.is_active,
+          createdAt: p.created_at,
+          updatedAt: p.updated_at,
+          deletedAt: p.deleted_at,
+        };
+      });
       const total = count ?? items.length;
       return {
         items,
@@ -1489,6 +1629,16 @@ export function createRepository(mode: WorkspaceMode) {
 
     async saveProduct(businessId: string, input: ProductInput, productId?: string): Promise<Product> {
       const sb = requireSupabase();
+      const normalizedTaxIds = Array.from(
+        new Set(
+          (input.defaultTaxRateIds && input.defaultTaxRateIds.length > 0
+            ? input.defaultTaxRateIds
+            : input.defaultTaxRateId
+              ? [input.defaultTaxRateId]
+              : []
+          ).filter((id): id is string => Boolean(id)),
+        ),
+      );
       const payload = {
         business_id: businessId,
         item_type: input.itemType,
@@ -1499,7 +1649,7 @@ export function createRepository(mode: WorkspaceMode) {
         unit_id: input.unitId || null,
         default_price: input.defaultPrice || '0',
         default_cost: input.defaultCost || '0',
-        default_tax_rate_id: input.defaultTaxRateId || null,
+        default_tax_rate_id: normalizedTaxIds[0] || null,
         is_active: input.isActive,
       };
       const query = productId
@@ -1507,6 +1657,22 @@ export function createRepository(mode: WorkspaceMode) {
         : sb.from('products').insert(payload).select('*').single();
       const { data, error } = await query;
       if (error) throw new Error(error.message);
+
+      if (productId) {
+        await sb.from('product_default_taxes').delete().eq('business_id', businessId).eq('product_id', data.id);
+      }
+      if (normalizedTaxIds.length > 0) {
+        const { error: pdtErr } = await sb.from('product_default_taxes').insert(
+          normalizedTaxIds.map((taxId, idx) => ({
+            business_id: businessId,
+            product_id: data.id,
+            tax_rate_id: taxId,
+            sort_order: idx,
+          })),
+        );
+        if (pdtErr) throw new Error(pdtErr.message);
+      }
+
       return {
         id: data.id,
         businessId: data.business_id,
@@ -1519,6 +1685,7 @@ export function createRepository(mode: WorkspaceMode) {
         defaultPrice: String(data.default_price),
         defaultCost: String(data.default_cost),
         defaultTaxRateId: data.default_tax_rate_id,
+        defaultTaxRateIds: normalizedTaxIds,
         isActive: data.is_active,
         createdAt: data.created_at,
         updatedAt: data.updated_at,
@@ -1774,7 +1941,7 @@ export function createRepository(mode: WorkspaceMode) {
 
       let query = sb
         .from('quotations')
-        .select('*, quotation_items(*)', { count: 'exact' })
+        .select('*, quotation_items(*, quotation_item_taxes(*))', { count: 'exact' })
         .eq('business_id', businessId);
 
       if (params.status && params.status !== 'all') query = query.eq('status', params.status);
@@ -1798,14 +1965,15 @@ export function createRepository(mode: WorkspaceMode) {
       if (error) throw new Error(error.message);
 
       const docIds = (data ?? []).map((r) => String(r.id));
-      let taxMap = new Map<string, DocumentTaxLine[]>();
+      const taxMap = new Map<string, DocumentTaxLine[]>();
       if (docIds.length > 0) {
         const { data: taxRows } = await sb
           .from('document_tax_lines')
           .select('*')
           .eq('business_id', businessId)
           .eq('document_type', 'quotation')
-          .in('document_id', docIds);
+          .in('document_id', docIds)
+          .order('calculation_order', { ascending: true });
         for (const tr of taxRows ?? []) {
           const did = String(tr.document_id);
           const arr = taxMap.get(did) ?? [];
@@ -1830,13 +1998,19 @@ export function createRepository(mode: WorkspaceMode) {
     async getQuotation(businessId: string, quotationId: string): Promise<Quotation> {
       const sb = requireSupabase();
       const [{ data, error }, { data: taxRows }] = await Promise.all([
-        sb.from('quotations').select('*, quotation_items(*)').eq('business_id', businessId).eq('id', quotationId).single(),
+        sb
+          .from('quotations')
+          .select('*, quotation_items(*, quotation_item_taxes(*))')
+          .eq('business_id', businessId)
+          .eq('id', quotationId)
+          .single(),
         sb
           .from('document_tax_lines')
           .select('*')
           .eq('business_id', businessId)
           .eq('document_type', 'quotation')
-          .eq('document_id', quotationId),
+          .eq('document_id', quotationId)
+          .order('calculation_order', { ascending: true }),
       ]);
       if (error) throw new Error(error.message);
       return mapQuotationRow(
@@ -1879,6 +2053,10 @@ export function createRepository(mode: WorkspaceMode) {
         exchange_rate: input.exchangeRate || '1',
         subtotal: calculated.subtotal,
         discount_total: calculated.discountTotal,
+        taxable_amount: calculated.taxableAmount,
+        additional_tax_total: calculated.additionalTaxTotal,
+        gross_total: calculated.grossTotal,
+        withholding_total: calculated.withholdingTotal,
         tax_total: calculated.taxTotal,
         grand_total: calculated.grandTotal,
         base_grand_total: calculated.baseGrandTotal,
@@ -1908,32 +2086,64 @@ export function createRepository(mode: WorkspaceMode) {
         if (delErr) throw new Error(delErr.message);
       }
 
-      const { error: itemsErr } = await sb.from('quotation_items').insert(
-        calculated.lines.map((l, idx) => ({
+      const { data: insertedItems, error: itemsErr } = await sb
+        .from('quotation_items')
+        .insert(
+          calculated.lines.map((l, idx) => ({
+            business_id: businessId,
+            quotation_id: savedHeader.id,
+            line_order: idx,
+            product_id: l.productId || null,
+            item_type: l.itemType,
+            sku: l.sku?.trim() || null,
+            description: l.description.trim(),
+            quantity: l.quantity,
+            unit_id: l.unitId || null,
+            unit_symbol: l.unitSymbol || null,
+            unit_price: l.unitPrice,
+            discount_type: l.discountType,
+            discount_value: l.discountValue || '0',
+            discount_amount: l.discountAmount,
+            tax_rate_id: l.taxRateId || null,
+            tax_rate_name: l.taxRateName || null,
+            tax_type: l.taxType,
+            tax_rate_percent: l.taxRatePercent || '0',
+            line_subtotal: l.lineSubtotal,
+            line_tax_amount: l.lineTaxAmount,
+            line_total: l.lineTotal,
+          })),
+        )
+        .select('id, line_order');
+      if (itemsErr) throw new Error(itemsErr.message);
+
+      const itemByOrder = new Map((insertedItems ?? []).map((row) => [Number(row.line_order), String(row.id)]));
+      const itemTaxRows = calculated.lines.flatMap((l, idx) => {
+        const itemId = itemByOrder.get(idx);
+        if (!itemId) return [];
+        return (l.taxes ?? []).map((t) => ({
           business_id: businessId,
           quotation_id: savedHeader.id,
-          line_order: idx,
-          product_id: l.productId || null,
-          item_type: l.itemType,
-          sku: l.sku?.trim() || null,
-          description: l.description.trim(),
-          quantity: l.quantity,
-          unit_id: l.unitId || null,
-          unit_symbol: l.unitSymbol || null,
-          unit_price: l.unitPrice,
-          discount_type: l.discountType,
-          discount_value: l.discountValue || '0',
-          discount_amount: l.discountAmount,
-          tax_rate_id: l.taxRateId || null,
-          tax_rate_name: l.taxRateName || null,
-          tax_type: l.taxType,
-          tax_rate_percent: l.taxRatePercent || '0',
-          line_subtotal: l.lineSubtotal,
-          line_tax_amount: l.lineTaxAmount,
-          line_total: l.lineTotal,
-        })),
-      );
-      if (itemsErr) throw new Error(itemsErr.message);
+          quotation_item_id: itemId,
+          tax_rate_id: t.taxRateId || null,
+          tax_name: t.taxName,
+          tax_code: t.taxCode || null,
+          tax_category: t.taxCategory,
+          tax_type: t.taxType,
+          taxable_base: t.taxableBase,
+          rate_percent: t.ratePercent,
+          calculation_order: t.calculationOrder,
+          preceding_tax_ids: t.precedingTaxIds,
+          is_compound: t.isCompound,
+          is_withholding: t.isWithholding,
+          taxable_amount: t.taxableAmount,
+          tax_amount: t.taxAmount,
+          sort_order: t.sortOrder,
+        }));
+      });
+      if (itemTaxRows.length > 0) {
+        const { error: qitErr } = await sb.from('quotation_item_taxes').insert(itemTaxRows);
+        if (qitErr) throw new Error(qitErr.message);
+      }
 
       return this.getQuotation(businessId, savedHeader.id);
     },
@@ -1997,7 +2207,7 @@ export function createRepository(mode: WorkspaceMode) {
 
       let query = sb
         .from('invoices')
-        .select('*, invoice_items(*)', { count: 'exact' })
+        .select('*, invoice_items(*, invoice_item_taxes(*))', { count: 'exact' })
         .eq('business_id', businessId);
 
       if (params.status && params.status !== 'all') query = query.eq('status', params.status);
@@ -2027,14 +2237,15 @@ export function createRepository(mode: WorkspaceMode) {
       if (error) throw new Error(error.message);
 
       const docIds = (data ?? []).map((r) => String(r.id));
-      let taxMap = new Map<string, DocumentTaxLine[]>();
+      const taxMap = new Map<string, DocumentTaxLine[]>();
       if (docIds.length > 0) {
         const { data: taxRows } = await sb
           .from('document_tax_lines')
           .select('*')
           .eq('business_id', businessId)
           .eq('document_type', 'invoice')
-          .in('document_id', docIds);
+          .in('document_id', docIds)
+          .order('calculation_order', { ascending: true });
         for (const tr of taxRows ?? []) {
           const did = String(tr.document_id);
           const arr = taxMap.get(did) ?? [];
@@ -2059,13 +2270,19 @@ export function createRepository(mode: WorkspaceMode) {
     async getInvoice(businessId: string, invoiceId: string): Promise<Invoice> {
       const sb = requireSupabase();
       const [{ data, error }, { data: taxRows }] = await Promise.all([
-        sb.from('invoices').select('*, invoice_items(*)').eq('business_id', businessId).eq('id', invoiceId).single(),
+        sb
+          .from('invoices')
+          .select('*, invoice_items(*, invoice_item_taxes(*))')
+          .eq('business_id', businessId)
+          .eq('id', invoiceId)
+          .single(),
         sb
           .from('document_tax_lines')
           .select('*')
           .eq('business_id', businessId)
           .eq('document_type', 'invoice')
-          .eq('document_id', invoiceId),
+          .eq('document_id', invoiceId)
+          .order('calculation_order', { ascending: true }),
       ]);
       if (error) throw new Error(error.message);
       return mapInvoiceRow(
@@ -2109,6 +2326,10 @@ export function createRepository(mode: WorkspaceMode) {
         exchange_rate: input.exchangeRate || '1',
         subtotal: calculated.subtotal,
         discount_total: calculated.discountTotal,
+        taxable_amount: calculated.taxableAmount,
+        additional_tax_total: calculated.additionalTaxTotal,
+        gross_total: calculated.grossTotal,
+        withholding_total: calculated.withholdingTotal,
         tax_total: calculated.taxTotal,
         grand_total: calculated.grandTotal,
         base_grand_total: calculated.baseGrandTotal,
@@ -2138,32 +2359,64 @@ export function createRepository(mode: WorkspaceMode) {
         if (delErr) throw new Error(delErr.message);
       }
 
-      const { error: itemsErr } = await sb.from('invoice_items').insert(
-        calculated.lines.map((l, idx) => ({
+      const { data: insertedItems, error: itemsErr } = await sb
+        .from('invoice_items')
+        .insert(
+          calculated.lines.map((l, idx) => ({
+            business_id: businessId,
+            invoice_id: savedHeader.id,
+            line_order: idx,
+            product_id: l.productId || null,
+            item_type: l.itemType,
+            sku: l.sku?.trim() || null,
+            description: l.description.trim(),
+            quantity: l.quantity,
+            unit_id: l.unitId || null,
+            unit_symbol: l.unitSymbol || null,
+            unit_price: l.unitPrice,
+            discount_type: l.discountType,
+            discount_value: l.discountValue || '0',
+            discount_amount: l.discountAmount,
+            tax_rate_id: l.taxRateId || null,
+            tax_rate_name: l.taxRateName || null,
+            tax_type: l.taxType,
+            tax_rate_percent: l.taxRatePercent || '0',
+            line_subtotal: l.lineSubtotal,
+            line_tax_amount: l.lineTaxAmount,
+            line_total: l.lineTotal,
+          })),
+        )
+        .select('id, line_order');
+      if (itemsErr) throw new Error(itemsErr.message);
+
+      const itemByOrder = new Map((insertedItems ?? []).map((row) => [Number(row.line_order), String(row.id)]));
+      const itemTaxRows = calculated.lines.flatMap((l, idx) => {
+        const itemId = itemByOrder.get(idx);
+        if (!itemId) return [];
+        return (l.taxes ?? []).map((t) => ({
           business_id: businessId,
           invoice_id: savedHeader.id,
-          line_order: idx,
-          product_id: l.productId || null,
-          item_type: l.itemType,
-          sku: l.sku?.trim() || null,
-          description: l.description.trim(),
-          quantity: l.quantity,
-          unit_id: l.unitId || null,
-          unit_symbol: l.unitSymbol || null,
-          unit_price: l.unitPrice,
-          discount_type: l.discountType,
-          discount_value: l.discountValue || '0',
-          discount_amount: l.discountAmount,
-          tax_rate_id: l.taxRateId || null,
-          tax_rate_name: l.taxRateName || null,
-          tax_type: l.taxType,
-          tax_rate_percent: l.taxRatePercent || '0',
-          line_subtotal: l.lineSubtotal,
-          line_tax_amount: l.lineTaxAmount,
-          line_total: l.lineTotal,
-        })),
-      );
-      if (itemsErr) throw new Error(itemsErr.message);
+          invoice_item_id: itemId,
+          tax_rate_id: t.taxRateId || null,
+          tax_name: t.taxName,
+          tax_code: t.taxCode || null,
+          tax_category: t.taxCategory,
+          tax_type: t.taxType,
+          taxable_base: t.taxableBase,
+          rate_percent: t.ratePercent,
+          calculation_order: t.calculationOrder,
+          preceding_tax_ids: t.precedingTaxIds,
+          is_compound: t.isCompound,
+          is_withholding: t.isWithholding,
+          taxable_amount: t.taxableAmount,
+          tax_amount: t.taxAmount,
+          sort_order: t.sortOrder,
+        }));
+      });
+      if (itemTaxRows.length > 0) {
+        const { error: iitErr } = await sb.from('invoice_item_taxes').insert(itemTaxRows);
+        if (iitErr) throw new Error(iitErr.message);
+      }
 
       return this.getInvoice(businessId, savedHeader.id);
     },
@@ -2368,7 +2621,12 @@ export function createRepository(mode: WorkspaceMode) {
         .eq('business_id', businessId);
 
       if (params.status && params.status !== 'all') query = query.eq('status', params.status);
-      if (params.partyId && params.partyId !== 'all') query = query.eq('party_id', params.partyId);
+      if (params.partyId && params.partyId !== 'all') {
+        query =
+          params.partyId === '__one_time__'
+            ? query.is('party_id', null)
+            : query.eq('party_id', params.partyId);
+      }
       if (params.dateFrom) query = query.gte('payment_date', params.dateFrom);
       if (params.dateTo) query = query.lte('payment_date', params.dateTo);
       if (params.search?.trim()) {
@@ -2500,7 +2758,12 @@ export function createRepository(mode: WorkspaceMode) {
 
       let query = sb.from('credit_notes').select('*', { count: 'exact' }).eq('business_id', businessId);
       if (params.status && params.status !== 'all') query = query.eq('status', params.status);
-      if (params.partyId && params.partyId !== 'all') query = query.eq('party_id', params.partyId);
+      if (params.partyId && params.partyId !== 'all') {
+        query =
+          params.partyId === '__one_time__'
+            ? query.is('party_id', null)
+            : query.eq('party_id', params.partyId);
+      }
       if (params.search?.trim()) {
         const q = sanitizePostgrestSearch(params.search);
         if (q) query = query.or(`document_number.ilike.%${q}%,reason.ilike.%${q}%`);
@@ -2551,7 +2814,7 @@ export function createRepository(mode: WorkspaceMode) {
 
       let query = sb
         .from('purchase_bills')
-        .select('*, purchase_bill_items(*)', { count: 'exact' })
+        .select('*, purchase_bill_items(*, purchase_bill_item_taxes(*))', { count: 'exact' })
         .eq('business_id', businessId);
 
       if (params.status && params.status !== 'all') query = query.eq('status', params.status);
@@ -2584,7 +2847,8 @@ export function createRepository(mode: WorkspaceMode) {
           .select('*')
           .eq('business_id', businessId)
           .eq('document_type', 'purchase_bill')
-          .in('document_id', docIds);
+          .in('document_id', docIds)
+          .order('calculation_order', { ascending: true });
         for (const tr of taxRows ?? []) {
           const did = String(tr.document_id);
           const arr = taxMap.get(did) ?? [];
@@ -2605,7 +2869,7 @@ export function createRepository(mode: WorkspaceMode) {
       const [{ data, error }, { data: taxRows }] = await Promise.all([
         sb
           .from('purchase_bills')
-          .select('*, purchase_bill_items(*)')
+          .select('*, purchase_bill_items(*, purchase_bill_item_taxes(*))')
           .eq('business_id', businessId)
           .eq('id', billId)
           .single(),
@@ -2614,7 +2878,8 @@ export function createRepository(mode: WorkspaceMode) {
           .select('*')
           .eq('business_id', businessId)
           .eq('document_type', 'purchase_bill')
-          .eq('document_id', billId),
+          .eq('document_id', billId)
+          .order('calculation_order', { ascending: true }),
       ]);
       if (error) throw new Error(error.message);
       return mapPurchaseBillRow(
@@ -2683,6 +2948,10 @@ export function createRepository(mode: WorkspaceMode) {
         exchange_rate: input.exchangeRate || '1',
         subtotal: calculated.subtotal,
         discount_total: calculated.discountTotal,
+        taxable_amount: calculated.taxableAmount,
+        additional_tax_total: calculated.additionalTaxTotal,
+        gross_total: calculated.grossTotal,
+        withholding_total: calculated.withholdingTotal,
         tax_total: calculated.taxTotal,
         grand_total: calculated.grandTotal,
         base_grand_total: calculated.baseGrandTotal,
@@ -2712,32 +2981,64 @@ export function createRepository(mode: WorkspaceMode) {
         if (delErr) throw new Error(delErr.message);
       }
 
-      const { error: itemsErr } = await sb.from('purchase_bill_items').insert(
-        calculated.lines.map((l, idx) => ({
+      const { data: insertedItems, error: itemsErr } = await sb
+        .from('purchase_bill_items')
+        .insert(
+          calculated.lines.map((l, idx) => ({
+            business_id: businessId,
+            purchase_bill_id: savedHeader.id,
+            line_order: idx,
+            product_id: l.productId || null,
+            item_type: l.itemType,
+            sku: l.sku?.trim() || null,
+            description: l.description.trim(),
+            quantity: l.quantity,
+            unit_id: l.unitId || null,
+            unit_symbol: l.unitSymbol || null,
+            unit_cost: l.unitPrice,
+            discount_type: l.discountType,
+            discount_value: l.discountValue || '0',
+            discount_amount: l.discountAmount,
+            tax_rate_id: l.taxRateId || null,
+            tax_rate_name: l.taxRateName || null,
+            tax_type: l.taxType,
+            tax_rate_percent: l.taxRatePercent || '0',
+            line_subtotal: l.lineSubtotal,
+            line_tax_amount: l.lineTaxAmount,
+            line_total: l.lineTotal,
+          })),
+        )
+        .select('id, line_order');
+      if (itemsErr) throw new Error(itemsErr.message);
+
+      const itemByOrder = new Map((insertedItems ?? []).map((row) => [Number(row.line_order), String(row.id)]));
+      const itemTaxRows = calculated.lines.flatMap((l, idx) => {
+        const itemId = itemByOrder.get(idx);
+        if (!itemId) return [];
+        return (l.taxes ?? []).map((t) => ({
           business_id: businessId,
           purchase_bill_id: savedHeader.id,
-          line_order: idx,
-          product_id: l.productId || null,
-          item_type: l.itemType,
-          sku: l.sku?.trim() || null,
-          description: l.description.trim(),
-          quantity: l.quantity,
-          unit_id: l.unitId || null,
-          unit_symbol: l.unitSymbol || null,
-          unit_cost: l.unitPrice,
-          discount_type: l.discountType,
-          discount_value: l.discountValue || '0',
-          discount_amount: l.discountAmount,
-          tax_rate_id: l.taxRateId || null,
-          tax_rate_name: l.taxRateName || null,
-          tax_type: l.taxType,
-          tax_rate_percent: l.taxRatePercent || '0',
-          line_subtotal: l.lineSubtotal,
-          line_tax_amount: l.lineTaxAmount,
-          line_total: l.lineTotal,
-        })),
-      );
-      if (itemsErr) throw new Error(itemsErr.message);
+          purchase_bill_item_id: itemId,
+          tax_rate_id: t.taxRateId || null,
+          tax_name: t.taxName,
+          tax_code: t.taxCode || null,
+          tax_category: t.taxCategory,
+          tax_type: t.taxType,
+          taxable_base: t.taxableBase,
+          rate_percent: t.ratePercent,
+          calculation_order: t.calculationOrder,
+          preceding_tax_ids: t.precedingTaxIds,
+          is_compound: t.isCompound,
+          is_withholding: t.isWithholding,
+          taxable_amount: t.taxableAmount,
+          tax_amount: t.taxAmount,
+          sort_order: t.sortOrder,
+        }));
+      });
+      if (itemTaxRows.length > 0) {
+        const { error: pbitErr } = await sb.from('purchase_bill_item_taxes').insert(itemTaxRows);
+        if (pbitErr) throw new Error(pbitErr.message);
+      }
 
       return this.getPurchaseBill(businessId, savedHeader.id);
     },
@@ -3428,15 +3729,15 @@ export function createRepository(mode: WorkspaceMode) {
         sb.from('businesses').select('default_currency').eq('id', businessId).single(),
         sb.from('business_settings').select('rounding_mode, decimal_places_override').eq('business_id', businessId).single(),
         sb.from('parties').select('*, party_roles(*), party_addresses(*)').eq('business_id', businessId).is('deleted_at', null).limit(1000),
-        sb.from('products').select('*').eq('business_id', businessId).is('deleted_at', null).limit(1000),
+        sb.from('products').select('*, product_default_taxes(tax_rate_id, sort_order)').eq('business_id', businessId).is('deleted_at', null).limit(1000),
         sb.from('salespeople').select('*').eq('business_id', businessId).is('deleted_at', null).limit(500),
-        sb.from('quotations').select('*, quotation_items(*)').eq('business_id', businessId).limit(1000),
-        sb.from('invoices').select('*, invoice_items(*)').eq('business_id', businessId).limit(1000),
+        sb.from('quotations').select('*, quotation_items(*, quotation_item_taxes(*))').eq('business_id', businessId).limit(1000),
+        sb.from('invoices').select('*, invoice_items(*, invoice_item_taxes(*))').eq('business_id', businessId).limit(1000),
         sb.from('v_invoice_balances').select('*').eq('business_id', businessId).limit(1000),
         sb.from('payments').select('*, payment_allocations(*)').eq('business_id', businessId).limit(1000),
         sb.from('payment_refunds').select('*, refund_allocations(*)').eq('business_id', businessId).limit(1000),
         sb.from('credit_notes').select('*').eq('business_id', businessId).limit(1000),
-        sb.from('purchase_bills').select('*, purchase_bill_items(*)').eq('business_id', businessId).limit(1000),
+        sb.from('purchase_bills').select('*, purchase_bill_items(*, purchase_bill_item_taxes(*))').eq('business_id', businessId).limit(1000),
         sb.from('v_purchase_bill_balances').select('*').eq('business_id', businessId).limit(1000),
         sb.from('vendor_payments').select('*, vendor_payment_allocations(*)').eq('business_id', businessId).limit(1000),
         sb.from('expenses').select('*').eq('business_id', businessId).limit(1000),
@@ -3496,23 +3797,36 @@ export function createRepository(mode: WorkspaceMode) {
         addresses: [],
       }));
 
-      const products: Product[] = (productsRes.data ?? []).map((p) => ({
-        id: String(p.id),
-        businessId: String(p.business_id),
-        itemType: p.item_type as Product['itemType'],
-        sku: p.sku ? String(p.sku) : null,
-        name: String(p.name),
-        description: p.description ? String(p.description) : null,
-        categoryId: p.category_id ? String(p.category_id) : null,
-        unitId: p.unit_id ? String(p.unit_id) : null,
-        defaultPrice: String(p.default_price ?? '0'),
-        defaultCost: String(p.default_cost ?? '0'),
-        defaultTaxRateId: p.default_tax_rate_id ? String(p.default_tax_rate_id) : null,
-        isActive: Boolean(p.is_active),
-        createdAt: String(p.created_at),
-        updatedAt: String(p.updated_at),
-        deletedAt: p.deleted_at ? String(p.deleted_at) : null,
-      }));
+      const products: Product[] = (productsRes.data ?? []).map((p) => {
+        const rawJoin = Array.isArray((p as Record<string, unknown>).product_default_taxes)
+          ? ((p as Record<string, unknown>).product_default_taxes as Array<{ tax_rate_id: string; sort_order: number }>)
+          : [];
+        rawJoin.sort((a, b) => Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0));
+        const defaultTaxRateIds =
+          rawJoin.length > 0
+            ? rawJoin.map((j) => String(j.tax_rate_id))
+            : p.default_tax_rate_id
+              ? [String(p.default_tax_rate_id)]
+              : [];
+        return {
+          id: String(p.id),
+          businessId: String(p.business_id),
+          itemType: p.item_type as Product['itemType'],
+          sku: p.sku ? String(p.sku) : null,
+          name: String(p.name),
+          description: p.description ? String(p.description) : null,
+          categoryId: p.category_id ? String(p.category_id) : null,
+          unitId: p.unit_id ? String(p.unit_id) : null,
+          defaultPrice: String(p.default_price ?? '0'),
+          defaultCost: String(p.default_cost ?? '0'),
+          defaultTaxRateId: p.default_tax_rate_id ? String(p.default_tax_rate_id) : defaultTaxRateIds[0] ?? null,
+          defaultTaxRateIds,
+          isActive: Boolean(p.is_active),
+          createdAt: String(p.created_at),
+          updatedAt: String(p.updated_at),
+          deletedAt: p.deleted_at ? String(p.deleted_at) : null,
+        };
+      });
 
       const salespeople: Salesperson[] = (salespeopleRes.data ?? []).map((s) => ({
         id: String(s.id),

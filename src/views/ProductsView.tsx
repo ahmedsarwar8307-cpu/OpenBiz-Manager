@@ -410,6 +410,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">
                             {item.sku ? <span className="tabular-nums-mono">{item.sku} · </span> : null}
                             {item.description || 'No description'}
+                            {(item.defaultTaxRateIds?.length ?? (item.defaultTaxRateId ? 1 : 0)) > 0 ? (
+                              <span className="ml-1.5 text-blue-600 dark:text-blue-400">
+                                · {(item.defaultTaxRateIds?.length ?? 1)} default tax
+                                {(item.defaultTaxRateIds?.length ?? 1) === 1 ? '' : 'es'}
+                              </span>
+                            ) : null}
                           </div>
                         </td>
                         <td className="py-3 px-4 capitalize text-slate-600 dark:text-slate-300">{item.itemType}</td>
@@ -546,7 +552,12 @@ const ProductFormModal: React.FC<{
   const [unitId, setUnitId] = useState(product?.unitId ?? snapshot.units[0]?.id ?? '');
   const [defaultPrice, setDefaultPrice] = useState(product?.defaultPrice ?? '0');
   const [defaultCost, setDefaultCost] = useState(product?.defaultCost ?? '0');
-  const [defaultTaxRateId, setDefaultTaxRateId] = useState(product?.defaultTaxRateId ?? '');
+  const [defaultTaxRateIds, setDefaultTaxRateIds] = useState<string[]>(() => {
+    if (product?.defaultTaxRateIds && product.defaultTaxRateIds.length > 0) {
+      return product.defaultTaxRateIds;
+    }
+    return product?.defaultTaxRateId ? [product.defaultTaxRateId] : [];
+  });
   const [isActive, setIsActive] = useState(product?.isActive ?? true);
   const [similarItems, setSimilarItems] = useState<Product[]>([]);
   const [newCategoryName, setNewCategoryName] = useState('');
@@ -597,7 +608,8 @@ const ProductFormModal: React.FC<{
         unitId: unitId || null,
         defaultPrice: defaultPrice || '0',
         defaultCost: defaultCost || '0',
-        defaultTaxRateId: defaultTaxRateId || null,
+        defaultTaxRateId: defaultTaxRateIds[0] ?? null,
+        defaultTaxRateIds,
         isActive,
       });
     } catch (err) {
@@ -761,18 +773,61 @@ const ProductFormModal: React.FC<{
               />
             </div>
 
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Default Tax Rate</label>
-              <select
-                value={defaultTaxRateId}
-                onChange={(e) => setDefaultTaxRateId(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
-              >
-                <option value="">Business Default / None</option>
-                {snapshot.taxRates.map((t) => (
-                  <option key={t.id} value={t.id}>{t.code} — {t.name} ({t.ratePercent}%)</option>
-                ))}
-              </select>
+            <div className="sm:col-span-2 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Default Tax Rates (0, 1, 2, 3+ supported)
+                </label>
+                {defaultTaxRateIds.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setDefaultTaxRateIds([])}
+                    className="text-[11px] text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+                  >
+                    Clear ({defaultTaxRateIds.length})
+                  </button>
+                ) : null}
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 p-2.5 flex flex-wrap gap-2">
+                {snapshot.taxRates.filter((t) => t.isActive || defaultTaxRateIds.includes(t.id)).length === 0 ? (
+                  <span className="text-[11px] text-slate-400">No active tax rates configured in Settings.</span>
+                ) : (
+                  snapshot.taxRates
+                    .filter((t) => t.isActive || defaultTaxRateIds.includes(t.id))
+                    .sort((a, b) => a.calculationOrder - b.calculationOrder)
+                    .map((t) => {
+                      const selected = defaultTaxRateIds.includes(t.id);
+                      return (
+                        <label
+                          key={t.id}
+                          className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs cursor-pointer transition-colors ${
+                            selected
+                              ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 font-medium'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selected}
+                            onChange={(e) => {
+                              setDefaultTaxRateIds((prev) =>
+                                e.target.checked
+                                  ? [...prev, t.id]
+                                  : prev.filter((id) => id !== t.id),
+                              );
+                            }}
+                          />
+                          <span>
+                            {t.code} ({Number(t.ratePercent)}% {t.taxType})
+                          </span>
+                        </label>
+                      );
+                    })
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Leave all unchecked to fall back to the business default tax or zero tax when added to a document.
+              </p>
             </div>
           </div>
 

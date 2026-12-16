@@ -3,6 +3,7 @@ import { Bookmark, Download, Edit2, Plus, Search, Trash2, X } from 'lucide-react
 import type { OpenBizRepository } from '../data/repository';
 import { exportRowsToCsv } from '../lib/csvExport';
 import { CURRENCIES, formatCurrency } from '../lib/currency';
+import { validatePartyInput } from '../lib/validation';
 import type {
   BusinessWorkspaceSnapshot,
   PaginatedResult,
@@ -562,40 +563,46 @@ const PartyFormModal: React.FC<{
   const [isActive, setIsActive] = useState(party?.isActive ?? true);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    if (!isCustomer && !isVendor) {
-      setFormError('Select at least one role (Customer or Vendor).');
-      return;
-    }
     const roles: PartyInput['roles'] = [];
     if (isCustomer) roles.push({ role: 'customer', creditLimit: creditLimit || '0', openingBalance: '0' });
     if (isVendor) roles.push({ role: 'vendor', creditLimit: '0', openingBalance: '0' });
 
+    const payload: PartyInput = {
+      displayName: displayName.trim(),
+      legalName: legalName.trim() || null,
+      email: email.trim() || null,
+      phone: phone.trim() || null,
+      taxId: taxId.trim() || null,
+      defaultCurrency: defaultCurrency || null,
+      paymentTermsDays: Number(paymentTermsDays) || 0,
+      notes: notes.trim() || null,
+      isActive,
+      roles,
+      primaryAddress: addressLine1.trim()
+        ? {
+            addressType: 'billing',
+            line1: addressLine1.trim(),
+            city: city.trim() || null,
+            countryCode,
+          }
+        : null,
+    };
+
+    const validation = validatePartyInput(payload);
+    setFieldErrors(validation.fieldErrors);
+    if (!validation.isValid) {
+      setFormError(validation.summaryErrors.join(' '));
+      return;
+    }
+
     setSaving(true);
     try {
-      await onSave({
-        displayName,
-        legalName: legalName || null,
-        email: email || null,
-        phone: phone || null,
-        taxId: taxId || null,
-        defaultCurrency: defaultCurrency || null,
-        paymentTermsDays: Number(paymentTermsDays) || 0,
-        notes: notes || null,
-        isActive,
-        roles,
-        primaryAddress: addressLine1.trim()
-          ? {
-              addressType: 'billing',
-              line1: addressLine1,
-              city: city || null,
-              countryCode,
-            }
-          : null,
-      });
+      await onSave(payload);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to save party.');
     } finally {
@@ -615,7 +622,7 @@ const PartyFormModal: React.FC<{
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
           <div className="flex flex-wrap items-center gap-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 px-4 py-2.5 text-xs">
             <span className="font-medium text-slate-700 dark:text-slate-300">Roles:</span>
             <label className="flex items-center gap-1.5">
@@ -637,11 +644,15 @@ const PartyFormModal: React.FC<{
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Display Name *</label>
               <input
                 type="text"
-                required
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+                className={`w-full rounded-lg border px-3 py-2 text-xs bg-white dark:bg-slate-950 ${
+                  fieldErrors.displayName ? 'border-red-500' : 'border-slate-200 dark:border-slate-700'
+                }`}
               />
+              {fieldErrors.displayName ? (
+                <p className="mt-1 text-[11px] text-red-600">{fieldErrors.displayName}</p>
+              ) : null}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Legal Name</label>
@@ -653,13 +664,19 @@ const PartyFormModal: React.FC<{
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Email</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Email (optional)</label>
               <input
-                type="email"
+                type="text"
+                inputMode="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+                className={`w-full rounded-lg border px-3 py-2 text-xs bg-white dark:bg-slate-950 ${
+                  fieldErrors.email ? 'border-red-500' : 'border-slate-200 dark:border-slate-700'
+                }`}
               />
+              {fieldErrors.email ? (
+                <p className="mt-1 text-[11px] text-red-600">{fieldErrors.email}</p>
+              ) : null}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Phone</label>

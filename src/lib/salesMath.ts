@@ -29,7 +29,11 @@ import type {
   RoundingMode,
   SalesLineItem,
   SalesLineItemInput,
+  SalesLineItemTax,
+  SalesLineItemTaxInput,
   Salesperson,
+  TaxCategory,
+  TaxableBase,
   VendorPayment,
   VendorPaymentAllocation,
   VendorPaymentRefund,
@@ -38,23 +42,75 @@ import type {
 export interface CalculatedLineResult {
   discountAmount: string;
   lineSubtotal: string;
+  additionalTaxAmount: string;
+  withholdingAmount: string;
   lineTaxAmount: string;
   lineTotal: string;
+  taxes: SalesLineItemTax[];
 }
 
 export interface CalculatedDocumentTotals {
-  lines: Array<SalesLineItemInput & CalculatedLineResult>;
+  lines: Array<Omit<SalesLineItemInput, 'taxes'> & CalculatedLineResult>;
   taxLines: DocumentTaxLine[];
   subtotal: string;
   discountTotal: string;
+  taxableAmount: string;
+  additionalTaxTotal: string;
+  grossTotal: string;
+  withholdingTotal: string;
   taxTotal: string;
   grandTotal: string;
   baseGrandTotal: string;
 }
 
+function resolveEffectiveLineTaxes(item: SalesLineItemInput): SalesLineItemTaxInput[] {
+  if (item.taxes && item.taxes.length > 0) {
+    return item.taxes
+      .map((t, idx) => ({ t, idx }))
+      .sort((a, b) => (a.t.calculationOrder ?? (a.idx + 1) * 10) - (b.t.calculationOrder ?? (b.idx + 1) * 10) || a.idx - b.idx)
+      .map(({ t, idx }) => ({
+        ...t,
+        calculationOrder: t.calculationOrder ?? (idx + 1) * 10,
+        precedingTaxIds: t.precedingTaxIds ?? [],
+        taxCategory: t.taxCategory ?? (t.isWithholding || t.taxType === 'withholding' ? 'withholding' : 'standard'),
+        taxableBase: t.taxableBase ?? (t.isCompound ? 'gross_with_preceding' : 'line_net'),
+        isCompound: Boolean(t.isCompound || t.taxableBase === 'gross_with_preceding'),
+        isWithholding: Boolean(t.isWithholding || t.taxType === 'withholding' || t.taxCategory === 'withholding'),
+      }));
+  }
+
+  const pct = new Decimal(item.taxRatePercent || 0);
+  const hasExplicitLegacyTax =
+    Boolean(item.taxRateId) ||
+    pct.gt(0) ||
+    item.taxType === 'withholding' ||
+    Boolean(item.taxRateName && item.taxRateName.trim().length > 0);
+
+  if (!hasExplicitLegacyTax) {
+    return [];
+  }
+
+  const isWht = item.taxType === 'withholding';
+  return [
+    {
+      taxRateId: item.taxRateId ?? null,
+      taxName: item.taxRateName?.trim() || (isWht ? 'Withholding Tax' : 'Tax'),
+      taxCode: null,
+      taxCategory: isWht ? 'withholding' : 'standard',
+      taxType: item.taxType,
+      taxableBase: 'line_net',
+      ratePercent: pct.toString(),
+      calculationOrder: 10,
+      precedingTaxIds: [],
+      isCompound: false,
+      isWithholding: isWht,
+    },
+  ];
+}
+
 /**
- * Deterministic sales line calculation matching PostgreSQL rpc_issue_quotation / rpc_issue_invoice.
- * Uses 28-digit Decimal arithmetic and applies currency-specific rounding before final storage.
+ * Deterministic multi-tax line calculation matching PostgreSQL rpc_issue_quotation / rpc_issue_invoice / rpc_issue_purchase_bill.
+ * Supports 0, 1, 2, 3+ ordered taxes per line item, compound bases, zero-rated/exempt 0% preservation, and withholding deductions.
  */
 export function calculateSalesLine(
   item: SalesLineItemInput,
@@ -64,13 +120,20 @@ export function calculateSalesLine(
   const qty = new Decimal(item.quantity || 0);
   const price = new Decimal(item.unitPrice || 0);
   const discVal = new Decimal(item.discountValue || 0);
-  const taxPct = new Decimal(item.taxRatePercent || 0);
 
   if (qty.lte(0)) {
     throw new Error(`Quantity must be greater than zero for "${item.description}".`);
   }
-  if (price.lt(0) || discVal.lt(0) || taxPct.lt(0) || taxPct.gt(100)) {
-    throw new Error(`Invalid price, discount, or tax rate on "${item.description}".`);
+  if (price.lt(0) || discVal.lt(0)) {
+    throw new Error(`Invalid price or discount on "${item.description}".`);
+  }
+
+  const effectiveTaxes = resolveEffectiveLineTaxes(item);
+  for (const t of effectiveTaxes) {
+    const pct = new Decimal(t.ratePercent || 0);
+    if (pct.lt(0) || pct.gt(100)) {
+      throw new Error(`Invalid tax rate (${t.ratePercent}%) on "${item.description}".`);
+    }
   }
 
   const gross = qty.times(price);
@@ -82,29 +145,114 @@ export function calculateSalesLine(
   }
 
   const net = gross.minus(discDec);
-  let subDec: Decimal;
-  let taxDec: Decimal;
-  let totalDec: Decimal;
 
-  if (item.taxType === 'inclusive') {
-    totalDec = roundCurrency(net, txDecimals, roundingMode);
-    subDec = roundCurrency(totalDec.div(new Decimal(1).plus(taxPct.div(100))), txDecimals, roundingMode);
-    taxDec = totalDec.minus(subDec);
-  } else if (item.taxType === 'withholding') {
-    subDec = roundCurrency(net, txDecimals, roundingMode);
-    taxDec = roundCurrency(subDec.times(taxPct.div(100)), txDecimals, roundingMode).negated();
-    totalDec = subDec.plus(taxDec);
-  } else {
-    subDec = roundCurrency(net, txDecimals, roundingMode);
-    taxDec = roundCurrency(subDec.times(taxPct.div(100)), txDecimals, roundingMode);
-    totalDec = subDec.plus(taxDec);
-  }
+  // Sum inclusive non-withholding taxes on line_net so subtotal can be backed out cleanly.
+  const inclNetIndices: number[] = [];
+  let inclSumPct = new Decimal(0);
+  effectiveTaxes.forEach((t, idx) => {
+    const isZeroCat = t.taxCategory === 'zero_rated' || t.taxCategory === 'exempt';
+    const isWht = Boolean(t.isWithholding || t.taxType === 'withholding' || t.taxCategory === 'withholding');
+    const baseType = t.taxableBase ?? 'line_net';
+    if (!isWht && t.taxType === 'inclusive' && baseType === 'line_net' && !isZeroCat) {
+      const pct = new Decimal(t.ratePercent || 0);
+      if (pct.gt(0)) {
+        inclSumPct = inclSumPct.plus(pct);
+        inclNetIndices.push(idx);
+      }
+    }
+  });
+
+  const inclTotalDec = roundCurrency(net, txDecimals, roundingMode);
+  const subDec = inclSumPct.gt(0)
+    ? roundCurrency(inclTotalDec.div(new Decimal(1).plus(inclSumPct.div(100))), txDecimals, roundingMode)
+    : inclTotalDec;
+
+  let runningExcl = subDec;
+  let addTaxLine = new Decimal(0);
+  let whtLine = new Decimal(0);
+  const computedByTaxRateId = new Map<string, Decimal>();
+  const computedTaxes: SalesLineItemTax[] = [];
+
+  // Track inclusive tax residual when there are inclusive non-withholding taxes on line_net
+  const inclTargetTotal = inclSumPct.gt(0) ? inclTotalDec.minus(subDec) : new Decimal(0);
+  let inclAccumulated = new Decimal(0);
+  const lastInclIdx = inclNetIndices.length > 0 ? inclNetIndices[inclNetIndices.length - 1] : -1;
+
+  effectiveTaxes.forEach((t, idx) => {
+    const isWht = Boolean(t.isWithholding || t.taxType === 'withholding' || t.taxCategory === 'withholding');
+    const taxCategory: TaxCategory = t.taxCategory ?? (isWht ? 'withholding' : 'standard');
+    const isZeroCat = taxCategory === 'zero_rated' || taxCategory === 'exempt';
+    const effectiveRate = isZeroCat ? new Decimal(0) : new Decimal(t.ratePercent || 0);
+    const taxableBase: TaxableBase = t.taxableBase ?? (t.isCompound ? 'gross_with_preceding' : 'line_net');
+
+    let baseDec = subDec;
+    if (taxableBase === 'gross_with_preceding' || (t.isCompound && taxableBase === 'line_net')) {
+      baseDec = runningExcl;
+    } else if (taxableBase === 'preceding_specific') {
+      const precSum = (t.precedingTaxIds ?? []).reduce(
+        (acc, pid) => acc.plus(computedByTaxRateId.get(pid) ?? 0),
+        new Decimal(0),
+      );
+      baseDec = subDec.plus(precSum);
+    }
+
+    let taxAmtAbs: Decimal;
+    if (!isWht && t.taxType === 'inclusive' && taxableBase === 'line_net' && !isZeroCat && effectiveRate.gt(0)) {
+      if (idx === lastInclIdx) {
+        taxAmtAbs = Decimal.max(0, inclTargetTotal.minus(inclAccumulated));
+      } else {
+        taxAmtAbs = roundCurrency(baseDec.times(effectiveRate.div(100)), txDecimals, roundingMode);
+        inclAccumulated = inclAccumulated.plus(taxAmtAbs);
+      }
+    } else {
+      taxAmtAbs = roundCurrency(baseDec.times(effectiveRate.div(100)), txDecimals, roundingMode);
+    }
+
+    const taxAmtSigned = isWht ? taxAmtAbs.negated() : taxAmtAbs;
+    if (isWht) {
+      whtLine = whtLine.plus(taxAmtAbs);
+    } else {
+      addTaxLine = addTaxLine.plus(taxAmtAbs);
+      runningExcl = runningExcl.plus(taxAmtAbs);
+    }
+
+    if (t.taxRateId) {
+      computedByTaxRateId.set(
+        t.taxRateId,
+        (computedByTaxRateId.get(t.taxRateId) ?? new Decimal(0)).plus(taxAmtSigned),
+      );
+    }
+
+    computedTaxes.push({
+      id: `line-tax-${idx}`,
+      taxRateId: t.taxRateId ?? null,
+      taxName: t.taxName,
+      taxCode: t.taxCode ?? null,
+      taxCategory,
+      taxType: t.taxType,
+      taxableBase,
+      ratePercent: effectiveRate.toFixed(4),
+      calculationOrder: t.calculationOrder ?? (idx + 1) * 10,
+      precedingTaxIds: t.precedingTaxIds ?? [],
+      isCompound: Boolean(t.isCompound || taxableBase === 'gross_with_preceding'),
+      isWithholding: isWht,
+      taxableAmount: baseDec.toFixed(txDecimals),
+      taxAmount: taxAmtSigned.toFixed(txDecimals),
+      sortOrder: idx,
+    });
+  });
+
+  const netTaxDec = addTaxLine.minus(whtLine);
+  const totalDec = subDec.plus(netTaxDec);
 
   return {
     discountAmount: discDec.toFixed(txDecimals),
     lineSubtotal: subDec.toFixed(txDecimals),
-    lineTaxAmount: taxDec.toFixed(txDecimals),
+    additionalTaxAmount: addTaxLine.toFixed(txDecimals),
+    withholdingAmount: whtLine.toFixed(txDecimals),
+    lineTaxAmount: netTaxDec.toFixed(txDecimals),
     lineTotal: totalDec.toFixed(txDecimals),
+    taxes: computedTaxes,
   };
 }
 
@@ -125,6 +273,8 @@ export function calculateDocumentTotals(params: {
 
   let sumSub = new Decimal(0);
   let sumDisc = new Decimal(0);
+  let sumAddTax = new Decimal(0);
+  let sumWht = new Decimal(0);
   let sumTax = new Decimal(0);
   let sumTot = new Decimal(0);
 
@@ -133,8 +283,14 @@ export function calculateDocumentTotals(params: {
     {
       taxRateId: string | null;
       taxName: string;
+      taxCode: string | null;
+      taxCategory: TaxCategory;
       taxType: SalesLineItemInput['taxType'];
+      taxableBase: TaxableBase;
       ratePercent: string;
+      calculationOrder: number;
+      isCompound: boolean;
+      isWithholding: boolean;
       taxable: Decimal;
       tax: Decimal;
     }
@@ -144,30 +300,43 @@ export function calculateDocumentTotals(params: {
     const calc = calculateSalesLine(item, txDecimals, params.roundingMode);
     const subDec = new Decimal(calc.lineSubtotal);
     const discDec = new Decimal(calc.discountAmount);
+    const addDec = new Decimal(calc.additionalTaxAmount);
+    const whtDec = new Decimal(calc.withholdingAmount);
     const taxDec = new Decimal(calc.lineTaxAmount);
     const totDec = new Decimal(calc.lineTotal);
 
     sumSub = sumSub.plus(subDec);
     sumDisc = sumDisc.plus(discDec);
+    sumAddTax = sumAddTax.plus(addDec);
+    sumWht = sumWht.plus(whtDec);
     sumTax = sumTax.plus(taxDec);
     sumTot = sumTot.plus(totDec);
 
-    const pctDec = new Decimal(item.taxRatePercent || 0);
-    if (pctDec.gt(0)) {
-      const key = `${item.taxRateId || 'custom'}|${item.taxRateName || 'Tax'}|${item.taxType}|${pctDec.toFixed(4)}`;
-      const existing = taxMap.get(key);
-      if (existing) {
-        existing.taxable = existing.taxable.plus(subDec);
-        existing.tax = existing.tax.plus(taxDec);
-      } else {
-        taxMap.set(key, {
-          taxRateId: item.taxRateId || null,
-          taxName: item.taxRateName || 'Tax',
-          taxType: item.taxType,
-          ratePercent: pctDec.toFixed(4),
-          taxable: subDec,
-          tax: taxDec,
-        });
+    for (const t of calc.taxes) {
+      const pctDec = new Decimal(t.ratePercent || 0);
+      const isZeroPreserved = t.taxCategory === 'zero_rated' || t.taxCategory === 'exempt';
+      if (pctDec.gt(0) || isZeroPreserved || (item.taxes && item.taxes.length > 0)) {
+        const key = `${t.taxRateId || 'custom'}|${t.taxName}|${t.taxCategory}|${t.taxType}|${t.taxableBase}|${pctDec.toFixed(4)}|${t.isWithholding ? 'wht' : 'add'}`;
+        const existing = taxMap.get(key);
+        if (existing) {
+          existing.taxable = existing.taxable.plus(t.taxableAmount);
+          existing.tax = existing.tax.plus(t.taxAmount);
+        } else {
+          taxMap.set(key, {
+            taxRateId: t.taxRateId ?? null,
+            taxName: t.taxName,
+            taxCode: t.taxCode ?? null,
+            taxCategory: t.taxCategory,
+            taxType: t.taxType,
+            taxableBase: t.taxableBase,
+            ratePercent: pctDec.toFixed(4),
+            calculationOrder: t.calculationOrder,
+            isCompound: t.isCompound,
+            isWithholding: t.isWithholding,
+            taxable: new Decimal(t.taxableAmount),
+            tax: new Decimal(t.taxAmount),
+          });
+        }
       }
     }
 
@@ -179,24 +348,41 @@ export function calculateDocumentTotals(params: {
 
   const subtotal = roundToStorageString(sumSub, txDecimals, params.roundingMode);
   const discountTotal = roundToStorageString(sumDisc, txDecimals, params.roundingMode);
+  const additionalTaxTotal = roundToStorageString(sumAddTax, txDecimals, params.roundingMode);
+  const withholdingTotal = roundToStorageString(sumWht, txDecimals, params.roundingMode);
+  const grossTotal = roundToStorageString(sumSub.plus(sumAddTax), txDecimals, params.roundingMode);
   const taxTotal = roundToStorageString(sumTax, txDecimals, params.roundingMode);
   const grandTotal = roundToStorageString(sumTot, txDecimals, params.roundingMode);
   const baseGrandTotal = roundToStorageString(sumTot.times(exRate), baseDecimals, params.roundingMode);
 
-  const taxLines: DocumentTaxLine[] = Array.from(taxMap.values()).map((entry) => ({
-    taxRateId: entry.taxRateId,
-    taxName: entry.taxName,
-    taxType: entry.taxType,
-    ratePercent: entry.ratePercent,
-    taxableAmount: roundToStorageString(entry.taxable, txDecimals, params.roundingMode),
-    taxAmount: roundToStorageString(entry.tax, txDecimals, params.roundingMode),
-  }));
+  const taxLines: DocumentTaxLine[] = Array.from(taxMap.values())
+    .sort((a, b) => a.calculationOrder - b.calculationOrder || a.taxName.localeCompare(b.taxName))
+    .map((entry) => ({
+      taxRateId: entry.taxRateId,
+      taxName: entry.taxName,
+      taxCode: entry.taxCode,
+      taxCategory: entry.taxCategory,
+      taxType: entry.taxType,
+      taxableBase: entry.taxableBase,
+      ratePercent: entry.ratePercent,
+      calculationOrder: entry.calculationOrder,
+      isCompound: entry.isCompound,
+      isWithholding: entry.isWithholding,
+      taxableAmount: roundToStorageString(entry.taxable, txDecimals, params.roundingMode),
+      taxAmount: roundToStorageString(entry.tax, txDecimals, params.roundingMode),
+      baseTaxableAmount: roundToStorageString(entry.taxable.times(exRate), baseDecimals, params.roundingMode),
+      baseTaxAmount: roundToStorageString(entry.tax.times(exRate), baseDecimals, params.roundingMode),
+    }));
 
   return {
     lines: calculatedLines,
     taxLines,
     subtotal,
     discountTotal,
+    taxableAmount: subtotal,
+    additionalTaxTotal,
+    grossTotal,
+    withholdingTotal,
     taxTotal,
     grandTotal,
     baseGrandTotal,
@@ -227,6 +413,7 @@ export function calculatePurchaseBillTotals(params: {
       taxRateName: item.taxRateName,
       taxType: item.taxType,
       taxRatePercent: item.taxRatePercent,
+      taxes: item.taxes,
     })),
     transactionCurrency: params.transactionCurrency,
     baseCurrency: params.baseCurrency,
@@ -524,29 +711,36 @@ export function buildSalesLineItemsFromInputs(
   calculated: CalculatedDocumentTotals,
   makeId: () => string,
 ): SalesLineItem[] {
-  return calculated.lines.map((l, idx) => ({
-    id: makeId(),
-    businessId,
-    lineOrder: idx,
-    productId: l.productId ?? null,
-    itemType: l.itemType,
-    sku: l.sku?.trim() || null,
-    description: l.description.trim(),
-    quantity: l.quantity,
-    unitId: l.unitId ?? null,
-    unitSymbol: l.unitSymbol ?? null,
-    unitPrice: l.unitPrice,
-    discountType: l.discountType,
-    discountValue: l.discountValue || '0',
-    discountAmount: l.discountAmount,
-    taxRateId: l.taxRateId ?? null,
-    taxRateName: l.taxRateName ?? null,
-    taxType: l.taxType,
-    taxRatePercent: l.taxRatePercent || '0',
-    lineSubtotal: l.lineSubtotal,
-    lineTaxAmount: l.lineTaxAmount,
-    lineTotal: l.lineTotal,
-  }));
+  return calculated.lines.map((l, idx) => {
+    const firstTax = l.taxes[0] ?? null;
+    const taxNamesSummary = l.taxes.length > 1
+      ? l.taxes.map((t) => `${t.taxName} (${Number(t.ratePercent)}%)`).join(' + ')
+      : (l.taxRateName ?? firstTax?.taxName ?? null);
+    return {
+      id: makeId(),
+      businessId,
+      lineOrder: idx,
+      productId: l.productId ?? null,
+      itemType: l.itemType,
+      sku: l.sku?.trim() || null,
+      description: l.description.trim(),
+      quantity: l.quantity,
+      unitId: l.unitId ?? null,
+      unitSymbol: l.unitSymbol ?? null,
+      unitPrice: l.unitPrice,
+      discountType: l.discountType,
+      discountValue: l.discountValue || '0',
+      discountAmount: l.discountAmount,
+      taxRateId: l.taxRateId ?? firstTax?.taxRateId ?? null,
+      taxRateName: taxNamesSummary,
+      taxType: l.taxType ?? firstTax?.taxType ?? 'exclusive',
+      taxRatePercent: l.taxRatePercent || firstTax?.ratePercent || '0',
+      taxes: l.taxes.map((t, tIdx) => ({ ...t, id: makeId(), sortOrder: tIdx })),
+      lineSubtotal: l.lineSubtotal,
+      lineTaxAmount: l.lineTaxAmount,
+      lineTotal: l.lineTotal,
+    };
+  });
 }
 
 export function buildPurchaseBillLineItemsFromInputs(
@@ -554,29 +748,36 @@ export function buildPurchaseBillLineItemsFromInputs(
   calculated: CalculatedDocumentTotals,
   makeId: () => string,
 ): PurchaseBillLineItem[] {
-  return calculated.lines.map((l, idx) => ({
-    id: makeId(),
-    businessId,
-    lineOrder: idx,
-    productId: l.productId ?? null,
-    itemType: l.itemType,
-    sku: l.sku?.trim() || null,
-    description: l.description.trim(),
-    quantity: l.quantity,
-    unitId: l.unitId ?? null,
-    unitSymbol: l.unitSymbol ?? null,
-    unitCost: l.unitPrice,
-    discountType: l.discountType,
-    discountValue: l.discountValue || '0',
-    discountAmount: l.discountAmount,
-    taxRateId: l.taxRateId ?? null,
-    taxRateName: l.taxRateName ?? null,
-    taxType: l.taxType,
-    taxRatePercent: l.taxRatePercent || '0',
-    lineSubtotal: l.lineSubtotal,
-    lineTaxAmount: l.lineTaxAmount,
-    lineTotal: l.lineTotal,
-  }));
+  return calculated.lines.map((l, idx) => {
+    const firstTax = l.taxes[0] ?? null;
+    const taxNamesSummary = l.taxes.length > 1
+      ? l.taxes.map((t) => `${t.taxName} (${Number(t.ratePercent)}%)`).join(' + ')
+      : (l.taxRateName ?? firstTax?.taxName ?? null);
+    return {
+      id: makeId(),
+      businessId,
+      lineOrder: idx,
+      productId: l.productId ?? null,
+      itemType: l.itemType,
+      sku: l.sku?.trim() || null,
+      description: l.description.trim(),
+      quantity: l.quantity,
+      unitId: l.unitId ?? null,
+      unitSymbol: l.unitSymbol ?? null,
+      unitCost: l.unitPrice,
+      discountType: l.discountType,
+      discountValue: l.discountValue || '0',
+      discountAmount: l.discountAmount,
+      taxRateId: l.taxRateId ?? firstTax?.taxRateId ?? null,
+      taxRateName: taxNamesSummary,
+      taxType: l.taxType ?? firstTax?.taxType ?? 'exclusive',
+      taxRatePercent: l.taxRatePercent || firstTax?.ratePercent || '0',
+      taxes: l.taxes.map((t, tIdx) => ({ ...t, id: makeId(), sortOrder: tIdx })),
+      lineSubtotal: l.lineSubtotal,
+      lineTaxAmount: l.lineTaxAmount,
+      lineTotal: l.lineTotal,
+    };
+  });
 }
 
 /**
@@ -1459,7 +1660,10 @@ export function deriveStage4BusinessReport(params: {
   }
 
   for (const pay of params.customerPayments ?? []) {
-    const partyName = partyMap.get(pay.partyId)?.displayName || 'Customer';
+    const partyName =
+      (pay.partyId ? partyMap.get(pay.partyId)?.displayName : null) ||
+      pay.recipientLabel ||
+      'One-Time Recipient';
     allTx.push({
       id: `pay:${pay.id}`,
       transactionType: 'customer_payment',
@@ -1486,7 +1690,10 @@ export function deriveStage4BusinessReport(params: {
   for (const ref of params.paymentRefunds ?? []) {
     const orig = paymentById.get(ref.originalPaymentId);
     const partyId = orig?.partyId ?? null;
-    const partyName = partyId ? partyMap.get(partyId)?.displayName || 'Customer' : 'Customer';
+    const partyName =
+      (partyId ? partyMap.get(partyId)?.displayName : null) ||
+      orig?.recipientLabel ||
+      'One-Time Recipient';
     allTx.push({
       id: `ref:${ref.id}`,
       transactionType: 'payment_refund',
@@ -1511,7 +1718,10 @@ export function deriveStage4BusinessReport(params: {
   }
 
   for (const cn of params.creditNotes ?? []) {
-    const partyName = partyMap.get(cn.partyId)?.displayName || 'Customer';
+    const partyName =
+      (cn.partyId ? partyMap.get(cn.partyId)?.displayName : null) ||
+      cn.recipientLabel ||
+      'One-Time Recipient';
     allTx.push({
       id: `cn:${cn.id}`,
       transactionType: 'credit_note',

@@ -1,8 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import Decimal from 'decimal.js';
 import { Lock, Plus, Trash2, X } from 'lucide-react';
 import type { OpenBizRepository } from '../data/repository';
 import { CURRENCIES, formatCurrency } from '../lib/currency';
 import { calculatePurchaseBillTotals } from '../lib/salesMath';
+import { validatePurchaseBillForm } from '../lib/validation';
+import {
+  LineTaxesEditor,
+  resolveInitialLineTaxes,
+  syncLineLegacyTaxFields,
+  taxRateToLineTaxInput,
+} from './LineTaxesEditor';
 import type {
   BusinessWorkspaceSnapshot,
   DiscountType,
@@ -12,6 +20,7 @@ import type {
   PurchaseBill,
   PurchaseBillInput,
   PurchaseBillLineItemInput,
+  SalesLineItemTaxInput,
   TaxRate,
 } from '../types/openbiz';
 
@@ -30,7 +39,8 @@ function addDays(dateIso: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-function makeBlankBillLine(defaultTax?: TaxRate): PurchaseBillLineItemInput {
+function makeBlankBillLine(defaultTaxes: TaxRate[]): PurchaseBillLineItemInput {
+  const synced = syncLineLegacyTaxFields(defaultTaxes.map(taxRateToLineTaxInput));
   return {
     productId: null,
     itemType: 'product',
@@ -42,10 +52,7 @@ function makeBlankBillLine(defaultTax?: TaxRate): PurchaseBillLineItemInput {
     unitCost: '0',
     discountType: 'none',
     discountValue: '0',
-    taxRateId: defaultTax?.id ?? null,
-    taxRateName: defaultTax?.name ?? null,
-    taxType: defaultTax?.taxType ?? 'exclusive',
-    taxRatePercent: defaultTax?.ratePercent ?? '0',
+    ...synced,
   };
 }
 
@@ -57,9 +64,15 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
   onSaved,
 }) => {
   const today = new Date().toISOString().slice(0, 10);
-  const activeTaxRates = useMemo(() => snapshot.taxRates.filter((t) => t.isActive), [snapshot.taxRates]);
-  const defaultTax = useMemo(
-    () => activeTaxRates.find((t) => t.isDefault) ?? activeTaxRates[0],
+  const activeTaxRates = useMemo(
+    () =>
+      snapshot.taxRates
+        .filter((t) => t.isActive)
+        .sort((a, b) => a.calculationOrder - b.calculationOrder || a.name.localeCompare(b.name)),
+    [snapshot.taxRates],
+  );
+  const defaultTaxes = useMemo(
+    () => activeTaxRates.filter((t) => t.isDefault),
     [activeTaxRates],
   );
 
@@ -79,27 +92,29 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
   const [terms, setTerms] = useState(existingBill?.terms ?? '');
   const [items, setItems] = useState<PurchaseBillLineItemInput[]>(() =>
     existingBill && existingBill.items.length > 0
-      ? existingBill.items.map((it) => ({
-          productId: it.productId,
-          itemType: it.itemType,
-          sku: it.sku,
-          description: it.description,
-          quantity: it.quantity,
-          unitId: it.unitId,
-          unitSymbol: it.unitSymbol,
-          unitCost: it.unitCost,
-          discountType: it.discountType,
-          discountValue: it.discountValue,
-          taxRateId: it.taxRateId,
-          taxRateName: it.taxRateName,
-          taxType: it.taxType,
-          taxRatePercent: it.taxRatePercent,
-        }))
-      : [makeBlankBillLine(defaultTax)],
+      ? existingBill.items.map((it) => {
+          const taxes = resolveInitialLineTaxes(it, snapshot.taxRates);
+          return {
+            productId: it.productId,
+            itemType: it.itemType,
+            sku: it.sku,
+            description: it.description,
+            quantity: it.quantity,
+            unitId: it.unitId,
+            unitSymbol: it.unitSymbol,
+            unitCost: it.unitCost,
+            discountType: it.discountType,
+            discountValue: it.discountValue,
+            ...syncLineLegacyTaxFields(taxes),
+          };
+        })
+      : [makeBlankBillLine(defaultTaxes)],
   );
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [summaryErrors, setSummaryErrors] = useState<string[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -134,8 +149,18 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
     };
   }, [repo, snapshot.business.id, existingBill, partyId, today]);
 
+  const clearFieldError = (key: string) => {
+    setFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
   const handleVendorChange = (nextPartyId: string) => {
     setPartyId(nextPartyId);
+    clearFieldError('partyId');
     const selected = vendors.find((v) => v.id === nextPartyId);
     if (!selected) return;
     if (!existingBill) {
@@ -161,7 +186,18 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
     const prod = catalog.find((p) => p.id === prodId);
     if (!prod) return;
     const unit = snapshot.units.find((u) => u.id === prod.unitId);
-    const tax = snapshot.taxRates.find((t) => t.id === prod.defaultTaxRateId) ?? defaultTax;
+    const configuredIds =
+      prod.defaultTaxRateIds && prod.defaultTaxRateIds.length > 0
+        ? prod.defaultTaxRateIds
+        : prod.defaultTaxRateId
+          ? [prod.defaultTaxRateId]
+          : [];
+    const prodTaxes = configuredIds
+      .map((tid) => activeTaxRates.find((t) => t.id === tid))
+      .filter((t): t is TaxRate => Boolean(t));
+    const resolvedTaxes = prodTaxes.length > 0 ? prodTaxes : defaultTaxes;
+    const synced = syncLineLegacyTaxFields(resolvedTaxes.map(taxRateToLineTaxInput));
+
     updateLine(idx, {
       productId: prod.id,
       itemType: prod.itemType,
@@ -170,34 +206,17 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
       unitId: prod.unitId,
       unitSymbol: unit?.symbol ?? 'pcs',
       unitCost: prod.defaultCost,
-      taxRateId: tax?.id ?? null,
-      taxRateName: tax?.name ?? null,
-      taxType: tax?.taxType ?? 'exclusive',
-      taxRatePercent: tax?.ratePercent ?? '0',
+      ...synced,
     });
+    clearFieldError(`item_${idx}_description`);
+    clearFieldError(`item_${idx}_unitCost`);
   };
 
-  const handleSelectLineTax = (idx: number, taxId: string) => {
-    if (!taxId) {
-      updateLine(idx, {
-        taxRateId: null,
-        taxRateName: 'No Tax',
-        taxType: 'exclusive',
-        taxRatePercent: '0',
-      });
-      return;
-    }
-    const tax = activeTaxRates.find((t) => t.id === taxId);
-    if (!tax) return;
-    updateLine(idx, {
-      taxRateId: tax.id,
-      taxRateName: tax.name,
-      taxType: tax.taxType,
-      taxRatePercent: tax.ratePercent,
-    });
+  const handleChangeLineTaxes = (idx: number, nextTaxes: SalesLineItemTaxInput[]) => {
+    updateLine(idx, syncLineLegacyTaxFields(nextTaxes));
   };
 
-  const addLine = () => setItems((prev) => [...prev, makeBlankBillLine(defaultTax)]);
+  const addLine = () => setItems((prev) => [...prev, makeBlankBillLine(defaultTaxes)]);
   const removeLine = (idx: number) =>
     setItems((prev) => (prev.length <= 1 ? prev : prev.filter((_, i) => i !== idx)));
 
@@ -229,20 +248,29 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
 
   const handleSubmit = async (issueImmediately: boolean) => {
     setError(null);
-    if (!partyId) {
-      setError('Select a vendor before saving.');
-      return;
-    }
-    if (items.some((it) => !it.description.trim())) {
-      setError('Every line item requires a description.');
+    const effectiveRate = transactionCurrency === snapshot.business.defaultCurrency ? '1' : exchangeRate;
+    const validation = validatePurchaseBillForm({
+      partyId,
+      issueDate,
+      dueDate: dueDate || null,
+      transactionCurrency,
+      baseCurrency: snapshot.business.defaultCurrency,
+      exchangeRate: effectiveRate,
+      items,
+    });
+    if (!validation.isValid) {
+      setFieldErrors(validation.fieldErrors);
+      setSummaryErrors(validation.summaryErrors);
       return;
     }
     if (previewCalc.calcError) {
-      setError(previewCalc.calcError);
+      setFieldErrors({});
+      setSummaryErrors([previewCalc.calcError]);
       return;
     }
 
-    const effectiveRate = transactionCurrency === snapshot.business.defaultCurrency ? '1' : exchangeRate;
+    setFieldErrors({});
+    setSummaryErrors([]);
     setSubmitting(true);
     try {
       const payload: PurchaseBillInput = {
@@ -268,6 +296,8 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
     }
   };
 
+  const withholdingDec = previewCalc.totals ? new Decimal(previewCalc.totals.withholdingTotal || 0) : new Decimal(0);
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
       <div className="w-full max-w-5xl max-h-[92vh] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col">
@@ -277,7 +307,7 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
               {existingBill ? 'Edit Draft Purchase Bill' : 'New Vendor Purchase Bill'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {snapshot.business.name} · Issuing locks bill lines, vendor snapshot, and creates a vendor payable.
+              {snapshot.business.name} · Issuing locks bill lines, multi-tax snapshots, vendor snapshot, and creates a vendor payable.
             </p>
           </div>
           <button
@@ -297,6 +327,17 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
             </div>
           ) : null}
 
+          {summaryErrors.length > 0 ? (
+            <div role="alert" className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/60 px-4 py-3 text-xs text-red-700 dark:text-red-300 space-y-1">
+              <div className="font-semibold">Please fix the following before saving:</div>
+              <ul className="list-disc pl-4 space-y-0.5">
+                {summaryErrors.map((msg, i) => (
+                  <li key={i}>{msg}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
           {loadingMaster ? (
             <div className="py-8 text-center text-xs text-slate-500">Loading vendors and catalog...</div>
           ) : vendors.length === 0 ? (
@@ -311,7 +352,11 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
                   <select
                     value={partyId}
                     onChange={(e) => handleVendorChange(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                    className={`w-full rounded-lg border bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 ${
+                      fieldErrors.partyId
+                        ? 'border-red-500 dark:border-red-500'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
                   >
                     <option value="">Select vendor...</option>
                     {vendors.map((v) => (
@@ -320,6 +365,9 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
                       </option>
                     ))}
                   </select>
+                  {fieldErrors.partyId ? (
+                    <p className="text-[11px] text-red-600 dark:text-red-400">{fieldErrors.partyId}</p>
+                  ) : null}
                 </label>
 
                 <label className="block space-y-1">
@@ -341,6 +389,7 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
                       setTransactionCurrency(e.target.value);
                       if (e.target.value === snapshot.business.defaultCurrency) {
                         setExchangeRate('1');
+                        clearFieldError('exchangeRate');
                       }
                     }}
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
@@ -358,9 +407,20 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
                   <input
                     type="date"
                     value={issueDate}
-                    onChange={(e) => setIssueDate(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                    onChange={(e) => {
+                      setIssueDate(e.target.value);
+                      clearFieldError('issueDate');
+                      clearFieldError('dueDate');
+                    }}
+                    className={`w-full rounded-lg border bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 ${
+                      fieldErrors.issueDate
+                        ? 'border-red-500 dark:border-red-500'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
                   />
+                  {fieldErrors.issueDate ? (
+                    <p className="text-[11px] text-red-600 dark:text-red-400">{fieldErrors.issueDate}</p>
+                  ) : null}
                 </label>
 
                 <label className="block space-y-1">
@@ -368,24 +428,44 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
                   <input
                     type="date"
                     value={dueDate}
-                    onChange={(e) => setDueDate(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                    onChange={(e) => {
+                      setDueDate(e.target.value);
+                      clearFieldError('dueDate');
+                    }}
+                    className={`w-full rounded-lg border bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 ${
+                      fieldErrors.dueDate
+                        ? 'border-red-500 dark:border-red-500'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
                   />
+                  {fieldErrors.dueDate ? (
+                    <p className="text-[11px] text-red-600 dark:text-red-400">{fieldErrors.dueDate}</p>
+                  ) : null}
                 </label>
 
                 {transactionCurrency !== snapshot.business.defaultCurrency ? (
                   <label className="block space-y-1 sm:col-span-2">
                     <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Exchange Rate (1 {transactionCurrency} = ? {snapshot.business.defaultCurrency})
+                      Exchange Rate (1 {transactionCurrency} = ? {snapshot.business.defaultCurrency}) *
                     </span>
                     <input
                       type="number"
                       step="0.000001"
                       min="0.000001"
                       value={exchangeRate}
-                      onChange={(e) => setExchangeRate(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 tabular-nums-mono"
+                      onChange={(e) => {
+                        setExchangeRate(e.target.value);
+                        clearFieldError('exchangeRate');
+                      }}
+                      className={`w-full rounded-lg border bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 tabular-nums-mono ${
+                        fieldErrors.exchangeRate
+                          ? 'border-red-500 dark:border-red-500'
+                          : 'border-slate-200 dark:border-slate-700'
+                      }`}
                     />
+                    {fieldErrors.exchangeRate ? (
+                      <p className="text-[11px] text-red-600 dark:text-red-400">{fieldErrors.exchangeRate}</p>
+                    ) : null}
                   </label>
                 ) : null}
               </div>
@@ -393,7 +473,7 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
               {/* Line Items Editor */}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">Bill Line Items</h3>
+                  <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">Bill Line Items &amp; Taxes</h3>
                   <button
                     type="button"
                     onClick={addLine}
@@ -403,6 +483,10 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
                     Add Line Item
                   </button>
                 </div>
+
+                {fieldErrors.items ? (
+                  <p className="text-[11px] text-red-600 dark:text-red-400">{fieldErrors.items}</p>
+                ) : null}
 
                 <div className="space-y-3">
                   {items.map((line, idx) => {
@@ -451,10 +535,22 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
                             <input
                               type="text"
                               value={line.description}
-                              onChange={(e) => updateLine(idx, { description: e.target.value })}
+                              onChange={(e) => {
+                                updateLine(idx, { description: e.target.value });
+                                clearFieldError(`item_${idx}_description`);
+                              }}
                               placeholder="Material, supply, or vendor service"
-                              className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                              className={`w-full rounded-md border bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 ${
+                                fieldErrors[`item_${idx}_description`]
+                                  ? 'border-red-500 dark:border-red-500'
+                                  : 'border-slate-200 dark:border-slate-700'
+                              }`}
                             />
+                            {fieldErrors[`item_${idx}_description`] ? (
+                              <p className="text-[11px] text-red-600 dark:text-red-400">
+                                {fieldErrors[`item_${idx}_description`]}
+                              </p>
+                            ) : null}
                           </label>
 
                           <div className="md:col-span-1 flex items-end justify-end">
@@ -470,17 +566,29 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 items-end">
+                        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 items-start">
                           <label className="block space-y-1">
-                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Qty</span>
+                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Qty *</span>
                             <input
                               type="number"
                               step="0.001"
                               min="0.0001"
                               value={line.quantity}
-                              onChange={(e) => updateLine(idx, { quantity: e.target.value })}
-                              className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 tabular-nums-mono"
+                              onChange={(e) => {
+                                updateLine(idx, { quantity: e.target.value });
+                                clearFieldError(`item_${idx}_quantity`);
+                              }}
+                              className={`w-full rounded-md border bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 tabular-nums-mono ${
+                                fieldErrors[`item_${idx}_quantity`]
+                                  ? 'border-red-500 dark:border-red-500'
+                                  : 'border-slate-200 dark:border-slate-700'
+                              }`}
                             />
+                            {fieldErrors[`item_${idx}_quantity`] ? (
+                              <p className="text-[11px] text-red-600 dark:text-red-400">
+                                {fieldErrors[`item_${idx}_quantity`]}
+                              </p>
+                            ) : null}
                           </label>
 
                           <label className="block space-y-1">
@@ -496,16 +604,28 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
 
                           <label className="block space-y-1">
                             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                              Unit Cost ({transactionCurrency})
+                              Unit Cost ({transactionCurrency}) *
                             </span>
                             <input
                               type="number"
                               step="0.0001"
                               min="0"
                               value={line.unitCost}
-                              onChange={(e) => updateLine(idx, { unitCost: e.target.value })}
-                              className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 tabular-nums-mono"
+                              onChange={(e) => {
+                                updateLine(idx, { unitCost: e.target.value });
+                                clearFieldError(`item_${idx}_unitCost`);
+                              }}
+                              className={`w-full rounded-md border bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 tabular-nums-mono ${
+                                fieldErrors[`item_${idx}_unitCost`]
+                                  ? 'border-red-500 dark:border-red-500'
+                                  : 'border-slate-200 dark:border-slate-700'
+                              }`}
                             />
+                            {fieldErrors[`item_${idx}_unitCost`] ? (
+                              <p className="text-[11px] text-red-600 dark:text-red-400">
+                                {fieldErrors[`item_${idx}_unitCost`]}
+                              </p>
+                            ) : null}
                           </label>
 
                           <label className="block space-y-1">
@@ -513,7 +633,10 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
                             <div className="flex gap-1">
                               <select
                                 value={line.discountType}
-                                onChange={(e) => updateLine(idx, { discountType: e.target.value as DiscountType })}
+                                onChange={(e) => {
+                                  updateLine(idx, { discountType: e.target.value as DiscountType });
+                                  clearFieldError(`item_${idx}_discountValue`);
+                                }}
                                 className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-1.5 text-[11px] text-slate-900 dark:text-slate-100"
                               >
                                 <option value="none">None</option>
@@ -526,31 +649,39 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
                                 min="0"
                                 disabled={line.discountType === 'none'}
                                 value={line.discountType === 'none' ? '0' : line.discountValue}
-                                onChange={(e) => updateLine(idx, { discountValue: e.target.value })}
-                                className="w-full min-w-0 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100 tabular-nums-mono disabled:opacity-50"
+                                onChange={(e) => {
+                                  updateLine(idx, { discountValue: e.target.value });
+                                  clearFieldError(`item_${idx}_discountValue`);
+                                }}
+                                className={`w-full min-w-0 rounded-md border bg-white dark:bg-slate-900 px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100 tabular-nums-mono disabled:opacity-50 ${
+                                  fieldErrors[`item_${idx}_discountValue`]
+                                    ? 'border-red-500 dark:border-red-500'
+                                    : 'border-slate-200 dark:border-slate-700'
+                                }`}
                               />
                             </div>
-                          </label>
-
-                          <label className="block space-y-1">
-                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Tax Rate</span>
-                            <select
-                              value={line.taxRateId ?? ''}
-                              onChange={(e) => handleSelectLineTax(idx, e.target.value)}
-                              className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                            >
-                              <option value="">0% (No Tax)</option>
-                              {activeTaxRates.map((t) => (
-                                <option key={t.id} value={t.id}>
-                                  {t.code} ({Number(t.ratePercent)}% {t.taxType})
-                                </option>
-                              ))}
-                            </select>
+                            {fieldErrors[`item_${idx}_discountValue`] ? (
+                              <p className="text-[11px] text-red-600 dark:text-red-400">
+                                {fieldErrors[`item_${idx}_discountValue`]}
+                              </p>
+                            ) : null}
                           </label>
 
                           <div className="text-right">
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">Line Total</div>
-                            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono py-1">
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">Taxable Net</div>
+                            <div className="text-xs font-medium text-slate-700 dark:text-slate-300 tabular-nums-mono py-1.5">
+                              {calcLine
+                                ? formatCurrency(calcLine.lineSubtotal, transactionCurrency, {
+                                    decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                                    roundingMode: snapshot.settings.roundingMode,
+                                  })
+                                : '—'}
+                            </div>
+                          </div>
+
+                          <div className="text-right">
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">Line Payable</div>
+                            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono py-1.5">
                               {calcLine
                                 ? formatCurrency(calcLine.lineTotal, transactionCurrency, {
                                     decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
@@ -560,6 +691,17 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
                             </div>
                           </div>
                         </div>
+
+                        <LineTaxesEditor
+                          lineIndex={idx}
+                          taxes={line.taxes ?? []}
+                          activeTaxRates={activeTaxRates}
+                          calculatedTaxes={calcLine?.taxes}
+                          transactionCurrency={transactionCurrency}
+                          decimalPlacesOverride={snapshot.settings.decimalPlacesOverride}
+                          roundingMode={snapshot.settings.roundingMode}
+                          onChangeTaxes={(nextTaxes) => handleChangeLineTaxes(idx, nextTaxes)}
+                        />
                       </div>
                     );
                   })}
@@ -612,12 +754,31 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
                         : '—'}
                     </span>
                   </div>
+                  <div className="flex justify-between text-slate-700 dark:text-slate-300 font-medium">
+                    <span>Taxable Amount</span>
+                    <span className="tabular-nums-mono">
+                      {previewCalc.totals
+                        ? formatCurrency(previewCalc.totals.taxableAmount, transactionCurrency, {
+                            decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                            roundingMode: snapshot.settings.roundingMode,
+                          })
+                        : '—'}
+                    </span>
+                  </div>
                   {previewCalc.totals?.taxLines.map((tl, i) => (
                     <div key={i} className="flex justify-between text-slate-600 dark:text-slate-400">
                       <span>
-                        {tl.taxName} ({Number(tl.ratePercent)}% {tl.taxType})
+                        {tl.taxName} ({Number(tl.ratePercent)}%{' '}
+                        {tl.isWithholding
+                          ? 'WHT'
+                          : tl.taxCategory === 'zero_rated'
+                            ? 'Zero-Rated'
+                            : tl.taxCategory === 'exempt'
+                              ? 'Exempt'
+                              : tl.taxType}
+                        {tl.isCompound ? ', Compound' : ''})
                       </span>
-                      <span className="tabular-nums-mono">
+                      <span className={`tabular-nums-mono ${tl.isWithholding ? 'text-amber-700 dark:text-amber-400' : ''}`}>
                         {formatCurrency(tl.taxAmount, transactionCurrency, {
                           decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
                           roundingMode: snapshot.settings.roundingMode,
@@ -625,8 +786,42 @@ export const PurchaseBillModal: React.FC<PurchaseBillModalProps> = ({
                       </span>
                     </div>
                   ))}
+                  <div className="flex justify-between text-slate-700 dark:text-slate-300 border-t border-slate-200/70 dark:border-slate-800/70 pt-1.5">
+                    <span>Total Additional Taxes</span>
+                    <span className="tabular-nums-mono">
+                      {previewCalc.totals
+                        ? formatCurrency(previewCalc.totals.additionalTaxTotal, transactionCurrency, {
+                            decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                            roundingMode: snapshot.settings.roundingMode,
+                          })
+                        : '—'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-slate-800 dark:text-slate-200 font-medium">
+                    <span>Gross Amount</span>
+                    <span className="tabular-nums-mono">
+                      {previewCalc.totals
+                        ? formatCurrency(previewCalc.totals.grossTotal, transactionCurrency, {
+                            decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                            roundingMode: snapshot.settings.roundingMode,
+                          })
+                        : '—'}
+                    </span>
+                  </div>
+                  {withholdingDec.gt(0) && previewCalc.totals ? (
+                    <div className="flex justify-between text-amber-700 dark:text-amber-400 font-medium">
+                      <span>Withholding Deductions</span>
+                      <span className="tabular-nums-mono">
+                        -
+                        {formatCurrency(previewCalc.totals.withholdingTotal, transactionCurrency, {
+                          decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                          roundingMode: snapshot.settings.roundingMode,
+                        })}
+                      </span>
+                    </div>
+                  ) : null}
                   <div className="flex justify-between border-t border-slate-200 dark:border-slate-800 pt-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    <span>Grand Total</span>
+                    <span>Final Amount Payable</span>
                     <span className="tabular-nums-mono">
                       {previewCalc.totals
                         ? formatCurrency(previewCalc.totals.grandTotal, transactionCurrency, {

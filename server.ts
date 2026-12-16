@@ -3,7 +3,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createClient } from '@supabase/supabase-js';
-import { renderSalesDocumentPdf, type PdfRenderPayload } from './server/pdfRenderer';
+import { renderSalesDocumentPdf, type PdfRenderPayload } from './server/pdfRenderer.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -59,7 +59,16 @@ async function requireAuthenticatedUser(req: AuthenticatedRequest, res: Response
 export async function createServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '10mb' }));
+  app.use((err: Error & { type?: string; status?: number }, _req: Request, res: Response, next: NextFunction) => {
+    if (err?.type === 'entity.too.large' || err?.status === 413) {
+      return res.status(413).json({ error: 'Request payload exceeds the 10 MB limit.' });
+    }
+    if (err instanceof SyntaxError && err?.status === 400) {
+      return res.status(400).json({ error: 'Malformed JSON request payload.' });
+    }
+    return next(err);
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     const { url, anonKey } = getSupabaseEnv();
@@ -139,6 +148,7 @@ export async function createServer() {
       unitRes,
       partyRes,
       prodRes,
+      prodTaxRes,
       spRes,
       quotRes,
       invRes,
@@ -172,14 +182,15 @@ export async function createServer() {
       userClient.from('units').select('*').eq('business_id', businessId),
       userClient.from('parties').select('*, party_roles(*), party_addresses(*)').eq('business_id', businessId).limit(5000),
       userClient.from('products').select('*').eq('business_id', businessId).limit(5000),
+      userClient.from('product_default_taxes').select('*').eq('business_id', businessId).limit(10000),
       userClient.from('salespeople').select('*').eq('business_id', businessId).limit(1000),
-      userClient.from('quotations').select('*, quotation_items(*)').eq('business_id', businessId).limit(5000),
-      userClient.from('invoices').select('*, invoice_items(*)').eq('business_id', businessId).limit(5000),
+      userClient.from('quotations').select('*, quotation_items(*, quotation_item_taxes(*))').eq('business_id', businessId).limit(5000),
+      userClient.from('invoices').select('*, invoice_items(*, invoice_item_taxes(*))').eq('business_id', businessId).limit(5000),
       userClient.from('document_files').select('*').eq('business_id', businessId).limit(5000),
       userClient.from('payments').select('*, payment_allocations(*)').eq('business_id', businessId).limit(5000),
       userClient.from('payment_refunds').select('*, refund_allocations(*)').eq('business_id', businessId).limit(5000),
       userClient.from('credit_notes').select('*').eq('business_id', businessId).limit(5000),
-      userClient.from('purchase_bills').select('*, purchase_bill_items(*)').eq('business_id', businessId).limit(5000),
+      userClient.from('purchase_bills').select('*, purchase_bill_items(*, purchase_bill_item_taxes(*))').eq('business_id', businessId).limit(5000),
       userClient.from('vendor_payments').select('*, vendor_payment_allocations(*)').eq('business_id', businessId).limit(5000),
       userClient.from('vendor_payment_refunds').select('*, vendor_refund_allocations(*)').eq('business_id', businessId).limit(5000),
       userClient.from('expenses').select('*').eq('business_id', businessId).limit(5000),
@@ -210,6 +221,7 @@ export async function createServer() {
       units: unitRes.data ?? [],
       parties: partyRes.data ?? [],
       products: prodRes.data ?? [],
+      productDefaultTaxes: prodTaxRes.data ?? [],
       salespeople: spRes.data ?? [],
       quotations: quotRes.data ?? [],
       invoices: invRes.data ?? [],
@@ -369,6 +381,7 @@ export async function createServer() {
 
     const headerTable = docType === 'invoice' ? 'invoices' : 'quotations';
     const itemsTable = docType === 'invoice' ? 'invoice_items' : 'quotation_items';
+    const itemTaxesTable = docType === 'invoice' ? 'invoice_item_taxes' : 'quotation_item_taxes';
     const fkCol = docType === 'invoice' ? 'invoice_id' : 'quotation_id';
 
     const { data: docRow, error: docErr } = await userClient
@@ -386,8 +399,19 @@ export async function createServer() {
 
     const businessId = String(docRow.business_id);
     const [itemsRes, taxRes, bizRes, setRes, partyRes, currRes, tmplRes, assetsRes] = await Promise.all([
-      userClient.from(itemsTable).select('*').eq('business_id', businessId).eq(fkCol, docId).order('line_order'),
-      userClient.from('document_tax_lines').select('*').eq('business_id', businessId).eq('document_type', docType).eq('document_id', docId),
+      userClient
+        .from(itemsTable)
+        .select(`*, ${itemTaxesTable}(*)`)
+        .eq('business_id', businessId)
+        .eq(fkCol, docId)
+        .order('line_order'),
+      userClient
+        .from('document_tax_lines')
+        .select('*')
+        .eq('business_id', businessId)
+        .eq('document_type', docType)
+        .eq('document_id', docId)
+        .order('calculation_order', { ascending: true }),
       userClient.from('businesses').select('*').eq('id', businessId).single(),
       userClient.from('business_settings').select('*').eq('business_id', businessId).single(),
       docRow.party_id
@@ -437,6 +461,10 @@ export async function createServer() {
       roundingMode: setRes.data.rounding_mode,
       subtotal: String(docRow.subtotal),
       discountTotal: String(docRow.discount_total),
+      taxableAmount: docRow.taxable_amount != null ? String(docRow.taxable_amount) : String(docRow.subtotal),
+      additionalTaxTotal: docRow.additional_tax_total != null ? String(docRow.additional_tax_total) : undefined,
+      grossTotal: docRow.gross_total != null ? String(docRow.gross_total) : undefined,
+      withholdingTotal: docRow.withholding_total != null ? String(docRow.withholding_total) : undefined,
       taxTotal: String(docRow.tax_total),
       grandTotal: String(docRow.grand_total),
       baseGrandTotal: String(docRow.base_grand_total),
@@ -486,22 +514,40 @@ export async function createServer() {
         billingAddress: partySnap?.billingAddress ?? recipientSnap?.billingAddress ?? null,
         isOneTimeRecipient: !docRow.party_id,
       },
-      items: (itemsRes.data ?? []).map((it) => ({
-        description: String(it.description),
-        sku: it.sku ? String(it.sku) : null,
-        quantity: String(it.quantity),
-        unitSymbol: it.unit_symbol ? String(it.unit_symbol) : null,
-        unitPrice: String(it.unit_price),
-        discountAmount: String(it.discount_amount),
-        taxRatePercent: String(it.tax_rate_percent),
-        lineSubtotal: String(it.line_subtotal),
-        lineTaxAmount: String(it.line_tax_amount),
-        lineTotal: String(it.line_total),
-      })),
+      items: (itemsRes.data ?? []).map((it) => {
+        const rawItemTaxes = Array.isArray((it as Record<string, unknown>)[itemTaxesTable])
+          ? ((it as Record<string, unknown>)[itemTaxesTable] as Array<Record<string, unknown>>)
+          : [];
+        rawItemTaxes.sort((a, b) => Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0));
+        return {
+          description: String(it.description),
+          sku: it.sku ? String(it.sku) : null,
+          quantity: String(it.quantity),
+          unitSymbol: it.unit_symbol ? String(it.unit_symbol) : null,
+          unitPrice: String(it.unit_price),
+          discountAmount: String(it.discount_amount),
+          taxRateName: it.tax_rate_name ? String(it.tax_rate_name) : null,
+          taxRatePercent: String(it.tax_rate_percent),
+          taxes: rawItemTaxes.map((t) => ({
+            taxName: String(t.tax_name),
+            taxCategory: t.tax_category ? String(t.tax_category) : undefined,
+            taxType: String(t.tax_type),
+            ratePercent: String(t.rate_percent),
+            isWithholding: Boolean(t.is_withholding),
+            taxAmount: String(t.tax_amount),
+          })),
+          lineSubtotal: String(it.line_subtotal),
+          lineTaxAmount: String(it.line_tax_amount),
+          lineTotal: String(it.line_total),
+        };
+      }),
       taxLines: (taxRes.data ?? []).map((tl) => ({
         taxName: String(tl.tax_name),
+        taxCategory: tl.tax_category ? String(tl.tax_category) : undefined,
         taxType: String(tl.tax_type),
         ratePercent: String(tl.rate_percent),
+        isCompound: Boolean(tl.is_compound),
+        isWithholding: Boolean(tl.is_withholding),
         taxableAmount: String(tl.taxable_amount),
         taxAmount: String(tl.tax_amount),
       })),
@@ -561,7 +607,10 @@ export async function createServer() {
   } else {
     const distDir = path.join(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.get('*', (_req: Request, res: Response) => {
+    app.use('/api', (_req: Request, res: Response) => {
+      res.status(404).json({ error: 'API route not found.' });
+    });
+    app.get('/{*splat}', (_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

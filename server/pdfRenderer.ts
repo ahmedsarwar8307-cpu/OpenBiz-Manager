@@ -17,6 +17,10 @@ export interface PdfRenderPayload {
   roundingMode: 'half_up' | 'half_even' | 'half_down';
   subtotal: string;
   discountTotal: string;
+  taxableAmount?: string;
+  additionalTaxTotal?: string;
+  grossTotal?: string;
+  withholdingTotal?: string;
   taxTotal: string;
   grandTotal: string;
   baseGrandTotal: string;
@@ -73,15 +77,27 @@ export interface PdfRenderPayload {
     unitSymbol: string | null;
     unitPrice: string;
     discountAmount: string;
+    taxRateName?: string | null;
     taxRatePercent: string;
+    taxes?: Array<{
+      taxName: string;
+      taxCategory?: string;
+      taxType: string;
+      ratePercent: string;
+      isWithholding?: boolean;
+      taxAmount: string;
+    }>;
     lineSubtotal: string;
     lineTaxAmount: string;
     lineTotal: string;
   }>;
   taxLines: Array<{
     taxName: string;
+    taxCategory?: string;
     taxType: string;
     ratePercent: string;
+    isCompound?: boolean;
+    isWithholding?: boolean;
     taxableAmount: string;
     taxAmount: string;
   }>;
@@ -122,10 +138,10 @@ function formatMoney(amount: string, currency: string, decimals: number): string
 
 export async function renderSalesDocumentPdf(payload: PdfRenderPayload): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const marginTop = mmToPt(payload.template.marginTopMm, 15);
-    const marginRight = mmToPt(payload.template.marginRightMm, 15);
-    const marginBottom = mmToPt(payload.template.marginBottomMm, 15);
-    const marginLeft = mmToPt(payload.template.marginLeftMm, 15);
+    const marginTop = mmToPt(payload.template?.marginTopMm, 15);
+    const marginRight = mmToPt(payload.template?.marginRightMm, 15);
+    const marginBottom = mmToPt(payload.template?.marginBottomMm, 15);
+    const marginLeft = mmToPt(payload.template?.marginLeftMm, 15);
 
     const doc = new PDFDocument({
       size: 'A4',
@@ -276,29 +292,44 @@ export async function renderSalesDocumentPdf(payload: PdfRenderPayload): Promise
     y = Math.max(doc.y, y + 44) + (isCompact ? 12 : 18);
 
     // Line items table header
-    const colDescW = pageWidth - 255;
+    const colDescW = pageWidth - 280;
     const colQtyX = leftX + colDescW;
-    const colPriceX = colQtyX + 52;
-    const colTaxX = colPriceX + 70;
-    const colTotalX = colTaxX + 53;
+    const colPriceX = colQtyX + 48;
+    const colTaxX = colPriceX + 68;
+    const colTotalX = colTaxX + 80;
 
     const drawTableHeader = (topY: number) => {
       doc.rect(leftX, topY, pageWidth, 22).fill(accent);
       doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(8);
       doc.text('Description', leftX + 6, topY + 7, { width: colDescW - 10 });
-      doc.text('Qty', colQtyX, topY + 7, { width: 48, align: 'right' });
-      doc.text('Unit Price', colPriceX, topY + 7, { width: 66, align: 'right' });
-      doc.text('Tax', colTaxX, topY + 7, { width: 48, align: 'right' });
+      doc.text('Qty', colQtyX, topY + 7, { width: 44, align: 'right' });
+      doc.text('Unit Price', colPriceX, topY + 7, { width: 64, align: 'right' });
+      doc.text('Tax', colTaxX, topY + 7, { width: 76, align: 'right' });
       doc.text('Total', colTotalX, topY + 7, { width: 80, align: 'right' });
       return topY + 26;
     };
 
     y = drawTableHeader(y);
 
+    const fmtPct = (raw: string) => new Decimal(raw || 0).toFixed(2).replace(/\.?0+$/, '') || '0';
+
     for (const item of payload.items) {
       const descText = item.sku ? `${item.description}\nSKU: ${item.sku}` : item.description;
+      const taxCellText =
+        item.taxes && item.taxes.length > 0
+          ? item.taxes
+              .map((t) => {
+                const sign = t.isWithholding || t.taxType === 'withholding' ? '-' : '';
+                return `${sign}${fmtPct(t.ratePercent)}% ${t.taxName}`;
+              })
+              .join('\n')
+          : `${fmtPct(item.taxRatePercent)}%${item.taxRateName ? ` ${item.taxRateName}` : ''}`;
+
       doc.font('Helvetica').fontSize(isCompact ? 8 : 8.5);
-      const rowHeight = Math.max(isCompact ? 18 : 22, doc.heightOfString(descText, { width: colDescW - 10 }) + 10);
+      const descHeight = doc.heightOfString(descText, { width: colDescW - 10 });
+      doc.font('Helvetica').fontSize(7.5);
+      const taxHeight = doc.heightOfString(taxCellText, { width: 76 });
+      const rowHeight = Math.max(isCompact ? 18 : 22, descHeight + 10, taxHeight + 10);
 
       if (y + rowHeight > doc.page.height - doc.page.margins.bottom - 90) {
         doc.addPage();
@@ -312,13 +343,13 @@ export async function renderSalesDocumentPdf(payload: PdfRenderPayload): Promise
       }
       doc.fillColor('#0F172A').fontSize(isCompact ? 8 : 8.5);
       const qtyStr = `${new Decimal(item.quantity).toString()}${item.unitSymbol ? ` ${item.unitSymbol}` : ''}`;
-      doc.text(qtyStr, colQtyX, y + 3, { width: 48, align: 'right' });
+      doc.text(qtyStr, colQtyX, y + 3, { width: 44, align: 'right' });
       doc.text(formatMoney(item.unitPrice, payload.transactionCurrency, payload.decimalPlaces), colPriceX, y + 3, {
-        width: 66,
+        width: 64,
         align: 'right',
       });
-      doc.text(`${new Decimal(item.taxRatePercent).toFixed(2)}%`, colTaxX, y + 3, { width: 48, align: 'right' });
-      doc.font('Helvetica-Bold').text(
+      doc.fillColor(muted).fontSize(7.5).text(taxCellText, colTaxX, y + 3, { width: 76, align: 'right' });
+      doc.fillColor('#0F172A').fontSize(isCompact ? 8 : 8.5).font('Helvetica-Bold').text(
         formatMoney(item.lineTotal, payload.transactionCurrency, payload.decimalPlaces),
         colTotalX,
         y + 3,
@@ -330,8 +361,32 @@ export async function renderSalesDocumentPdf(payload: PdfRenderPayload): Promise
       y += 4;
     }
 
+    const withholdingLines = payload.taxLines.filter((tl) => tl.isWithholding || tl.taxType === 'withholding');
+    const positiveLines = payload.taxLines.filter((tl) => !(tl.isWithholding || tl.taxType === 'withholding'));
+    const computedWithholding =
+      payload.withholdingTotal !== undefined
+        ? new Decimal(payload.withholdingTotal || 0)
+        : withholdingLines.reduce((acc, tl) => acc.plus(new Decimal(tl.taxAmount || 0).abs()), new Decimal(0));
+    const computedAdditionalTax =
+      payload.additionalTaxTotal !== undefined
+        ? new Decimal(payload.additionalTaxTotal || 0)
+        : positiveLines.reduce((acc, tl) => acc.plus(new Decimal(tl.taxAmount || 0)), new Decimal(0));
+    const computedGross =
+      payload.grossTotal !== undefined
+        ? new Decimal(payload.grossTotal || 0)
+        : new Decimal(payload.grandTotal || 0).plus(computedWithholding);
+    const computedTaxable = new Decimal(payload.taxableAmount ?? payload.subtotal ?? 0);
+    const hasWithholdingSection = computedWithholding.gt(0) || withholdingLines.length > 0;
+
+    const estimatedSummaryRows =
+      4 +
+      (new Decimal(payload.discountTotal || 0).gt(0) ? 1 : 0) +
+      Math.max(1, payload.taxLines.length) +
+      (hasWithholdingSection ? 2 : 0) +
+      (payload.transactionCurrency !== payload.baseCurrency ? 1 : 0);
+
     y += 12;
-    if (y > doc.page.height - doc.page.margins.bottom - 150) {
+    if (y + estimatedSummaryRows * 16 + 32 > doc.page.height - doc.page.margins.bottom - 20) {
       doc.addPage();
       y = doc.page.margins.top;
     }
@@ -339,38 +394,61 @@ export async function renderSalesDocumentPdf(payload: PdfRenderPayload): Promise
     const totalsStartY = y;
 
     // Totals summary block on right
-    const summaryX = rightX - 220;
+    const summaryX = rightX - 245;
     const drawSummaryRow = (label: string, val: string, bold = false) => {
       doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(bold ? 10 : 8.5).fillColor(bold ? '#0F172A' : muted);
-      doc.text(label, summaryX, y, { width: 110, align: 'left' });
-      doc.fillColor('#0F172A').text(val, summaryX + 110, y, { width: 110, align: 'right' });
-      y += bold ? 18 : 14;
+      doc.text(label, summaryX, y, { width: 140, align: 'left' });
+      doc.fillColor('#0F172A').text(val, summaryX + 140, y, { width: 105, align: 'right' });
+      y += bold ? 18 : Math.max(14, doc.heightOfString(label, { width: 140 }) + 4);
     };
 
     drawSummaryRow('Subtotal', formatMoney(payload.subtotal, payload.transactionCurrency, payload.decimalPlaces));
     if (new Decimal(payload.discountTotal || 0).gt(0)) {
-      drawSummaryRow('Discount', `-${formatMoney(payload.discountTotal, payload.transactionCurrency, payload.decimalPlaces)}`);
+      drawSummaryRow('Discounts', `-${formatMoney(payload.discountTotal, payload.transactionCurrency, payload.decimalPlaces)}`);
     }
+    if (new Decimal(payload.discountTotal || 0).gt(0) || payload.taxableAmount !== undefined || payload.taxLines.length > 0) {
+      drawSummaryRow('Taxable Amount', formatMoney(computedTaxable.toString(), payload.transactionCurrency, payload.decimalPlaces));
+    }
+
     for (const tl of payload.taxLines) {
-      drawSummaryRow(
-        `${tl.taxName} (${new Decimal(tl.ratePercent).toFixed(2)}%)`,
-        formatMoney(tl.taxAmount, payload.transactionCurrency, payload.decimalPlaces),
-      );
+      const isWht = Boolean(tl.isWithholding || tl.taxType === 'withholding');
+      const tag = isWht
+        ? ' WHT'
+        : tl.taxCategory === 'zero_rated'
+          ? ' Zero-Rated'
+          : tl.taxCategory === 'exempt'
+            ? ' Exempt'
+            : tl.isCompound
+              ? ' Compound'
+              : tl.taxType === 'inclusive'
+                ? ' Incl.'
+                : '';
+      const formattedVal = isWht
+        ? `-${formatMoney(new Decimal(tl.taxAmount || 0).abs().toString(), payload.transactionCurrency, payload.decimalPlaces)}`
+        : formatMoney(tl.taxAmount, payload.transactionCurrency, payload.decimalPlaces);
+      drawSummaryRow(`${tl.taxName} (${fmtPct(tl.ratePercent)}%${tag})`, formattedVal);
     }
     if (payload.taxLines.length === 0) {
       drawSummaryRow('Tax', formatMoney(payload.taxTotal, payload.transactionCurrency, payload.decimalPlaces));
     }
+    if (computedAdditionalTax.gt(0) || positiveLines.length > 1) {
+      drawSummaryRow('Total Additional Taxes', formatMoney(computedAdditionalTax.toString(), payload.transactionCurrency, payload.decimalPlaces));
+    }
+    if (hasWithholdingSection) {
+      drawSummaryRow('Gross Amount', formatMoney(computedGross.toString(), payload.transactionCurrency, payload.decimalPlaces));
+      drawSummaryRow('Withholding Deductions', `-${formatMoney(computedWithholding.toString(), payload.transactionCurrency, payload.decimalPlaces)}`);
+    }
 
     doc.moveTo(summaryX, y).lineTo(rightX, y).strokeColor(border).lineWidth(0.75).stroke();
     y += 6;
-    drawSummaryRow('Grand Total', formatMoney(payload.grandTotal, payload.transactionCurrency, payload.decimalPlaces), true);
+    drawSummaryRow('Final Amount Payable', formatMoney(payload.grandTotal, payload.transactionCurrency, payload.decimalPlaces), true);
 
     if (payload.transactionCurrency !== payload.baseCurrency) {
       doc.font('Helvetica').fontSize(8).fillColor(muted).text(
         `Base Equivalent (${payload.baseCurrency}): ${formatMoney(payload.baseGrandTotal, payload.baseCurrency, payload.decimalPlaces)}`,
         summaryX,
         y,
-        { width: 220, align: 'right' },
+        { width: 245, align: 'right' },
       );
       y += 14;
     }

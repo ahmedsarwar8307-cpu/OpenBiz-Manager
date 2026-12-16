@@ -72,7 +72,6 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
   const [previewInvoice, setPreviewInvoice] = useState<Invoice | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Invoice | null>(null);
   const [cancellingInvoice, setCancellingInvoice] = useState<Invoice | null>(null);
-  const [saveForPaymentInvoice, setSaveForPaymentInvoice] = useState<Invoice | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -133,20 +132,15 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
     }
   };
 
-  const handleSaveAsCustomer = async (inv: Invoice, openPaymentAfter = false) => {
+  const handleSaveAsCustomer = async (inv: Invoice) => {
     setBusyId(inv.id);
     setError(null);
     try {
       const savedParty = await repo.saveRecipientAsCustomer(snapshot.business.id, 'invoice', inv.id);
-      setSaveForPaymentInvoice(null);
       setNotice(
-        `Saved "${savedParty.displayName}" as a permanent customer without altering the locked invoice snapshot or totals.`,
+        `Saved "${savedParty.displayName}" as a permanent customer and linked existing payments/credit notes without altering the locked invoice snapshot or totals.`,
       );
       await Promise.all([loadInvoices(), onRefreshSnapshot()]);
-      if (openPaymentAfter && onRecordPayment) {
-        const updatedInvoice = await repo.getInvoice(snapshot.business.id, inv.id);
-        onRecordPayment(updatedInvoice);
-      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save recipient as customer.');
     } finally {
@@ -218,7 +212,13 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
         'Issue Date',
         'Due Date',
         'Currency',
-        'Grand Total',
+        'Subtotal',
+        'Discount',
+        'Taxable Amount',
+        'Additional Taxes',
+        'Gross Amount',
+        'Withholding Deductions',
+        'Final Amount Payable',
         'Net Paid',
         'Credit Applied',
         'Derived Balance Due',
@@ -234,6 +234,12 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
           inv.issueDate,
           inv.dueDate ?? '',
           inv.transactionCurrency,
+          inv.subtotal,
+          inv.discountTotal,
+          inv.taxableAmount ?? inv.subtotal,
+          inv.additionalTaxTotal ?? inv.taxTotal,
+          inv.grossTotal ?? inv.grandTotal,
+          inv.withholdingTotal ?? '0',
           inv.grandTotal,
           derived?.netAmountPaid ?? '0',
           derived?.creditApplied ?? '0',
@@ -515,7 +521,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                               type="button"
                               title="Save one-time recipient as a permanent customer"
                               disabled={isBusy}
-                              onClick={() => handleSaveAsCustomer(inv, false)}
+                              onClick={() => handleSaveAsCustomer(inv)}
                               className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
                             >
                               <UserPlus className="h-3 w-3" />
@@ -526,13 +532,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                             <button
                               type="button"
                               title="Record customer payment"
-                              onClick={() => {
-                                if (!inv.partyId) {
-                                  setSaveForPaymentInvoice(inv);
-                                } else {
-                                  onRecordPayment?.(inv);
-                                }
-                              }}
+                              onClick={() => onRecordPayment?.(inv)}
                               className="inline-flex items-center gap-1 rounded-md bg-slate-900 dark:bg-blue-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-slate-800 dark:hover:bg-blue-500"
                             >
                               <CreditCard className="h-3 w-3" />
@@ -651,43 +651,6 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
         />
       ) : null}
 
-      {/* Save One-Time Recipient as Customer before Recording Payment */}
-      {saveForPaymentInvoice ? (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-xl">
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Save Recipient as Customer to Record Payment
-            </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Invoice <span className="font-semibold">{saveForPaymentInvoice.documentNumber}</span> was issued to a one-time recipient (
-              <span className="font-semibold">{getRecipientDisplayName(saveForPaymentInvoice)}</span>). Payments, allocations, and refunds require a permanent customer ledger record.
-            </p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Saving creates a permanent customer record and links it without altering the locked invoice snapshot or totals.
-            </p>
-            <div className="flex flex-wrap justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setSaveForPaymentInvoice(null)}
-                className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={busyId === saveForPaymentInvoice.id}
-                onClick={() => handleSaveAsCustomer(saveForPaymentInvoice, true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 dark:hover:bg-blue-500 disabled:opacity-50"
-              >
-                <UserPlus className="h-3.5 w-3.5" />
-                Save Customer &amp; Record Payment
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      {/* Controlled Cancellation Modal */}
       {cancellingInvoice ? (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
           <form

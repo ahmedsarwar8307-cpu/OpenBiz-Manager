@@ -17,6 +17,17 @@ export type RoleKey = 'owner' | 'admin' | 'manager' | 'salesperson' | 'accountan
 
 export type TaxType = 'exclusive' | 'inclusive' | 'withholding';
 
+export type TaxCategory =
+  | 'standard'
+  | 'vat_gst'
+  | 'service'
+  | 'additional'
+  | 'withholding'
+  | 'zero_rated'
+  | 'exempt';
+
+export type TaxableBase = 'line_net' | 'gross_with_preceding' | 'preceding_specific';
+
 export type DocumentType =
   | 'quotation'
   | 'invoice'
@@ -183,8 +194,29 @@ export interface TaxRate {
   name: string;
   code: string;
   ratePercent: string;
+  taxCategory: TaxCategory;
   taxType: TaxType;
+  taxableBase: TaxableBase;
+  calculationOrder: number;
+  precedingTaxIds: string[];
   isCompound: boolean;
+  isWithholding: boolean;
+  isDefault: boolean;
+  isActive: boolean;
+}
+
+export interface TaxRateInput {
+  id?: string;
+  name: string;
+  code: string;
+  ratePercent: string;
+  taxCategory?: TaxCategory;
+  taxType: TaxType;
+  taxableBase?: TaxableBase;
+  calculationOrder?: number;
+  precedingTaxIds?: string[];
+  isCompound?: boolean;
+  isWithholding?: boolean;
   isDefault: boolean;
   isActive: boolean;
 }
@@ -317,6 +349,7 @@ export interface Product {
   defaultPrice: string;
   defaultCost: string;
   defaultTaxRateId: string | null;
+  defaultTaxRateIds?: string[];
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
@@ -419,6 +452,33 @@ export interface PartySnapshot {
   isOneTimeRecipient?: boolean;
 }
 
+export interface SalesLineItemTaxInput {
+  taxRateId?: string | null;
+  taxName: string;
+  taxCode?: string | null;
+  taxCategory?: TaxCategory;
+  taxType: TaxType;
+  taxableBase?: TaxableBase;
+  ratePercent: string;
+  calculationOrder?: number;
+  precedingTaxIds?: string[];
+  isCompound?: boolean;
+  isWithholding?: boolean;
+}
+
+export interface SalesLineItemTax extends SalesLineItemTaxInput {
+  id: string;
+  taxCategory: TaxCategory;
+  taxableBase: TaxableBase;
+  calculationOrder: number;
+  precedingTaxIds: string[];
+  isCompound: boolean;
+  isWithholding: boolean;
+  taxableAmount: string;
+  taxAmount: string;
+  sortOrder: number;
+}
+
 export interface SalesLineItem {
   id: string;
   businessId: string;
@@ -438,6 +498,7 @@ export interface SalesLineItem {
   taxRateName: string | null;
   taxType: TaxType;
   taxRatePercent: string;
+  taxes?: SalesLineItemTax[];
   lineSubtotal: string;
   lineTaxAmount: string;
   lineTotal: string;
@@ -458,15 +519,24 @@ export interface SalesLineItemInput {
   taxRateName?: string | null;
   taxType: TaxType;
   taxRatePercent: string;
+  taxes?: SalesLineItemTaxInput[];
 }
 
 export interface DocumentTaxLine {
   taxRateId: string | null;
   taxName: string;
+  taxCode?: string | null;
+  taxCategory?: TaxCategory;
   taxType: TaxType;
+  taxableBase?: TaxableBase;
   ratePercent: string;
+  calculationOrder?: number;
+  isCompound?: boolean;
+  isWithholding?: boolean;
   taxableAmount: string;
   taxAmount: string;
+  baseTaxableAmount?: string;
+  baseTaxAmount?: string;
 }
 
 export interface Quotation {
@@ -485,6 +555,10 @@ export interface Quotation {
   exchangeRate: string;
   subtotal: string;
   discountTotal: string;
+  taxableAmount?: string;
+  additionalTaxTotal?: string;
+  grossTotal?: string;
+  withholdingTotal?: string;
   taxTotal: string;
   grandTotal: string;
   baseGrandTotal: string;
@@ -519,6 +593,10 @@ export interface Invoice {
   exchangeRate: string;
   subtotal: string;
   discountTotal: string;
+  taxableAmount?: string;
+  additionalTaxTotal?: string;
+  grossTotal?: string;
+  withholdingTotal?: string;
   taxTotal: string;
   grandTotal: string;
   baseGrandTotal: string;
@@ -688,6 +766,7 @@ export interface ProductInput {
   defaultPrice: string;
   defaultCost: string;
   defaultTaxRateId?: string | null;
+  defaultTaxRateIds?: string[];
   isActive: boolean;
 }
 
@@ -746,7 +825,8 @@ export interface CustomerPayment {
   id: string;
   businessId: string;
   documentNumber: string;
-  partyId: string;
+  partyId: string | null;
+  recipientLabel?: string | null;
   paymentDate: string;
   transactionCurrency: string;
   baseCurrency: string;
@@ -763,7 +843,8 @@ export interface CustomerPayment {
 }
 
 export interface CustomerPaymentInput {
-  partyId: string;
+  partyId: string | null;
+  recipientLabel?: string | null;
   paymentDate: string;
   transactionCurrency: string;
   exchangeRate: string;
@@ -836,7 +917,8 @@ export interface CreditNote {
   businessId: string;
   documentNumber: string;
   status: CreditNoteStatus;
-  partyId: string;
+  partyId: string | null;
+  recipientLabel?: string | null;
   invoiceId: string | null;
   issueDate: string;
   transactionCurrency: string;
@@ -853,7 +935,8 @@ export interface CreditNote {
 }
 
 export interface CreditNoteInput {
-  partyId: string;
+  partyId: string | null;
+  recipientLabel?: string | null;
   invoiceId?: string | null;
   issueDate: string;
   transactionCurrency: string;
@@ -889,6 +972,7 @@ export interface PurchaseBillLineItem {
   taxRateName: string | null;
   taxType: TaxType;
   taxRatePercent: string;
+  taxes?: SalesLineItemTax[];
   lineSubtotal: string;
   lineTaxAmount: string;
   lineTotal: string;
@@ -909,6 +993,7 @@ export interface PurchaseBillLineItemInput {
   taxRateName?: string | null;
   taxType: TaxType;
   taxRatePercent: string;
+  taxes?: SalesLineItemTaxInput[];
 }
 
 export interface PurchaseBill {
@@ -925,6 +1010,10 @@ export interface PurchaseBill {
   exchangeRate: string;
   subtotal: string;
   discountTotal: string;
+  taxableAmount?: string;
+  additionalTaxTotal?: string;
+  grossTotal?: string;
+  withholdingTotal?: string;
   taxTotal: string;
   grandTotal: string;
   baseGrandTotal: string;

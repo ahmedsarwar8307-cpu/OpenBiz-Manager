@@ -39,4 +39,4 @@ OpenBiz Manager enforces defense-in-depth across three layers:
 ## Known Operational Limitations
 
 - **Single-Tenant vs. Shared Hosting**: When hosting on Supabase Free Tier, automated Point-in-Time Recovery (PITR) is not included; administrators must run scheduled `pg_dump` backups and periodic restore drills as documented in `BACKUP_AND_RECOVERY.md`.
-- **Demo Mode (`localStorage`)**: Demo Mode runs strictly offline inside the browser (`openbiz_demo_v1`) for evaluation and training and does not provide cryptographic isolation against local browser DevTools inspection. Never store real production secrets or live customer records in Demo Mode.
+- **Demo Mode (`IndexedDB`)**: Demo Mode runs strictly offline inside the browser (`openbiz_demo_db` IndexedDB store, with one-time migration from legacy `openbiz_demo_v1`) for evaluation and training and does not provide cryptographic isolation against local browser DevTools inspection. Never store real production secrets or live customer records in Demo Mode.

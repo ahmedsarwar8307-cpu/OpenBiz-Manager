@@ -39,6 +39,17 @@ interface PaymentsViewProps {
   onClearPreselectedInvoice?: () => void;
 }
 
+const ONE_TIME_PARTY_OPTION = '__one_time__';
+
+function safeDecimal(val: string | number | undefined | null): Decimal {
+  if (val === undefined || val === null || val === '') return new Decimal(0);
+  try {
+    return new Decimal(val);
+  } catch {
+    return new Decimal(0);
+  }
+}
+
 const PAYMENT_METHODS: Array<{ value: PaymentMethod; label: string }> = [
   { value: 'bank_transfer', label: 'Bank Transfer' },
   { value: 'cash', label: 'Cash' },
@@ -205,41 +216,50 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
     loadData();
   }, [loadData]);
 
-  // Pre-fill Record Payment modal if launched directly from InvoicesView
+  // Pre-fill Record Payment modal if launched directly from InvoicesView (supports both permanent & one-time customers)
   useEffect(() => {
     if (!preselectedInvoice || loading) return;
-    if (!preselectedInvoice.partyId) {
-      setError('Save the one-time recipient as a permanent customer on the invoice before recording a payment.');
-      onClearPreselectedInvoice?.();
-      return;
-    }
     const bal = invoiceBalances[preselectedInvoice.id]?.balanceDue ?? preselectedInvoice.grandTotal;
     setActiveTab('payments');
-    setPayFormPartyId(preselectedInvoice.partyId);
+    setPayFormPartyId(preselectedInvoice.partyId ?? ONE_TIME_PARTY_OPTION);
     setPayFormCurrency(preselectedInvoice.transactionCurrency);
     setPayFormRate(preselectedInvoice.exchangeRate || '1');
     setPayFormDate(today);
     setPayFormAmount(bal);
     setPayFormAllocMap({ [preselectedInvoice.id]: bal });
+    setError(null);
     setRecordPayOpen(true);
     onClearPreselectedInvoice?.();
   }, [preselectedInvoice, loading, invoiceBalances, today, onClearPreselectedInvoice]);
 
   const activeCustomers = useMemo(() => customers.filter((c) => c.isActive), [customers]);
 
+  const getInvoiceRecipientName = (inv: Invoice): string =>
+    inv.partySnapshot?.displayName ||
+    inv.recipientSnapshot?.displayName ||
+    (inv.partyId ? partyMap.get(inv.partyId)?.displayName : undefined) ||
+    'One-Time Recipient';
+
+  const getPaymentCustomerLabel = (p: CustomerPayment): string =>
+    (p.partyId ? partyMap.get(p.partyId)?.displayName : undefined) || p.recipientLabel || 'One-Time Recipient';
+
+  const getCreditNoteCustomerLabel = (cn: CreditNote): string =>
+    (cn.partyId ? partyMap.get(cn.partyId)?.displayName : undefined) || cn.recipientLabel || 'One-Time Recipient';
+
   const openInvoicesForForm = useMemo(() => {
     if (!payFormPartyId) return [];
+    const targetPartyId = payFormPartyId === ONE_TIME_PARTY_OPTION ? null : payFormPartyId;
     return issuedInvoices.filter((inv) => {
-      if (inv.partyId !== payFormPartyId) return false;
+      if (inv.partyId !== targetPartyId) return false;
       if (inv.transactionCurrency !== payFormCurrency) return false;
-      const due = new Decimal(invoiceBalances[inv.id]?.balanceDue ?? inv.grandTotal);
+      const due = safeDecimal(invoiceBalances[inv.id]?.balanceDue ?? inv.grandTotal);
       return due.gt(0);
     });
   }, [issuedInvoices, payFormPartyId, payFormCurrency, invoiceBalances]);
 
   const openRecordPaymentModal = () => {
     const firstCust = activeCustomers[0];
-    setPayFormPartyId(firstCust?.id ?? '');
+    setPayFormPartyId(firstCust?.id ?? ONE_TIME_PARTY_OPTION);
     setPayFormDate(today);
     setPayFormMethod('bank_transfer');
     setPayFormRef('');
@@ -255,11 +275,11 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
 
   const handleAutoAllocateNewPayment = () => {
     const decimals = getEffectiveDecimalPlaces(payFormCurrency, snapshot.settings.decimalPlacesOverride);
-    let remaining = new Decimal(payFormAmount || 0);
+    let remaining = safeDecimal(payFormAmount);
     const nextMap: Record<string, string> = {};
     for (const inv of openInvoicesForForm) {
       if (remaining.lte(0)) break;
-      const due = new Decimal(invoiceBalances[inv.id]?.balanceDue ?? inv.grandTotal);
+      const due = safeDecimal(invoiceBalances[inv.id]?.balanceDue ?? inv.grandTotal);
       if (due.lte(0)) continue;
       const take = Decimal.min(remaining, due);
       nextMap[inv.id] = take.toFixed(decimals);
@@ -270,10 +290,10 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
 
   const newPaymentSummary = useMemo(() => {
     const dec = getEffectiveDecimalPlaces(payFormCurrency, snapshot.settings.decimalPlacesOverride);
-    const totalAmt = new Decimal(payFormAmount || 0);
+    const totalAmt = safeDecimal(payFormAmount);
     const allocated = Object.entries(payFormAllocMap).reduce((acc, [invId, val]) => {
       if (!openInvoicesForForm.some((i) => i.id === invId)) return acc;
-      return acc.plus(val || 0);
+      return acc.plus(safeDecimal(val));
     }, new Decimal(0));
     const unallocated = totalAmt.minus(allocated);
     return {
@@ -287,10 +307,10 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
     e.preventDefault();
     setError(null);
     if (!payFormPartyId) {
-      setError('Select a customer.');
+      setError('Select a customer or one-time recipient.');
       return;
     }
-    if (new Decimal(payFormAmount || 0).lte(0)) {
+    if (safeDecimal(payFormAmount).lte(0)) {
       setError('Payment amount must be greater than zero.');
       return;
     }
@@ -303,12 +323,22 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
         invoiceId: inv.id,
         allocatedAmount: payFormAllocMap[inv.id] || '0',
       }))
-      .filter((a) => new Decimal(a.allocatedAmount || 0).gt(0));
+      .filter((a) => safeDecimal(a.allocatedAmount).gt(0));
+
+    const isOneTime = payFormPartyId === ONE_TIME_PARTY_OPTION;
+    if (isOneTime && allocations.length === 0) {
+      setError('Select at least one open one-time recipient invoice allocation.');
+      return;
+    }
+
+    const firstAllocatedInv = allocations.length > 0 ? invoiceMap.get(allocations[0].invoiceId) : undefined;
+    const recipientLabel = isOneTime && firstAllocatedInv ? getInvoiceRecipientName(firstAllocatedInv) : null;
 
     setBusy(true);
     try {
       const saved = await repo.recordCustomerPayment(snapshot.business.id, {
-        partyId: payFormPartyId,
+        partyId: isOneTime ? null : payFormPartyId,
+        recipientLabel,
         paymentDate: payFormDate,
         transactionCurrency: payFormCurrency,
         exchangeRate: payFormCurrency === snapshot.business.defaultCurrency ? '1' : payFormRate,
@@ -334,7 +364,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
     return issuedInvoices.filter((inv) => {
       if (inv.partyId !== allocatingPayment.partyId) return false;
       if (inv.transactionCurrency !== allocatingPayment.transactionCurrency) return false;
-      const due = new Decimal(invoiceBalances[inv.id]?.balanceDue ?? inv.grandTotal);
+      const due = safeDecimal(invoiceBalances[inv.id]?.balanceDue ?? inv.grandTotal);
       return due.gt(0);
     });
   }, [allocatingPayment, issuedInvoices, invoiceBalances]);
@@ -407,9 +437,9 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
     if (!refundingPayment) return null;
     const dec = getEffectiveDecimalPlaces(refundingPayment.transactionCurrency, snapshot.settings.decimalPlacesOverride);
     const metrics = getCustomerPaymentMetrics(refundingPayment, refunds, snapshot.settings.decimalPlacesOverride);
-    const totalRefund = new Decimal(refundAmount || 0);
+    const totalRefund = safeDecimal(refundAmount);
     const sumAlloc = refundingPayment.allocations.reduce(
-      (acc, a) => acc.plus(refundAllocMap[a.id] || 0),
+      (acc, a) => acc.plus(safeDecimal(refundAllocMap[a.id])),
       new Decimal(0),
     );
     const unallocatedPart = totalRefund.minus(sumAlloc);
@@ -505,7 +535,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
   // Credit Note handlers
   const openCreditNoteModal = () => {
     const firstCust = activeCustomers[0];
-    setCnFormPartyId(firstCust?.id ?? '');
+    setCnFormPartyId(firstCust?.id ?? ONE_TIME_PARTY_OPTION);
     setCnFormInvoiceId('');
     setCnFormDate(today);
     setCnFormCurrency(firstCust?.defaultCurrency || snapshot.business.defaultCurrency);
@@ -518,9 +548,10 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
 
   const eligibleCnInvoices = useMemo(() => {
     if (!cnFormPartyId) return [];
+    const targetPartyId = cnFormPartyId === ONE_TIME_PARTY_OPTION ? null : cnFormPartyId;
     return issuedInvoices.filter((inv) => {
-      if (inv.partyId !== cnFormPartyId) return false;
-      const due = new Decimal(invoiceBalances[inv.id]?.balanceDue ?? inv.grandTotal);
+      if (inv.partyId !== targetPartyId) return false;
+      const due = safeDecimal(invoiceBalances[inv.id]?.balanceDue ?? inv.grandTotal);
       return due.gt(0);
     });
   }, [issuedInvoices, cnFormPartyId, invoiceBalances]);
@@ -529,17 +560,26 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
     e.preventDefault();
     setError(null);
     if (!cnFormPartyId) {
-      setError('Select a customer.');
+      setError('Select a customer or one-time recipient.');
+      return;
+    }
+    const isOneTime = cnFormPartyId === ONE_TIME_PARTY_OPTION;
+    if (isOneTime && !cnFormInvoiceId) {
+      setError('Select the one-time recipient invoice to apply this credit note.');
       return;
     }
     if (!cnFormReason.trim()) {
       setError('A reason is required to issue a credit note.');
       return;
     }
+    const selectedInv = cnFormInvoiceId ? invoiceMap.get(cnFormInvoiceId) : undefined;
+    const recipientLabel = isOneTime && selectedInv ? getInvoiceRecipientName(selectedInv) : null;
+
     setBusy(true);
     try {
       const saved = await repo.issueCreditNote(snapshot.business.id, {
-        partyId: cnFormPartyId,
+        partyId: isOneTime ? null : cnFormPartyId,
+        recipientLabel,
         invoiceId: cnFormInvoiceId || null,
         issueDate: cnFormDate,
         transactionCurrency: cnFormCurrency,
@@ -583,12 +623,13 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
     if (!paymentsResult) return;
     exportRowsToCsv(
       `customer-payments-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
-      ['Payment #', 'Customer', 'Date', 'Method', 'Reference', 'Currency', 'Amount', 'Allocated', 'Refunded', 'Status'],
+      ['Payment #', 'Customer', 'Client Type', 'Date', 'Method', 'Reference', 'Currency', 'Amount', 'Allocated', 'Refunded', 'Status'],
       paymentsResult.items.map((p) => {
         const metrics = getCustomerPaymentMetrics(p, refunds, snapshot.settings.decimalPlacesOverride);
         return [
           p.documentNumber,
-          partyMap.get(p.partyId)?.displayName ?? p.partyId,
+          getPaymentCustomerLabel(p),
+          p.partyId ? 'Saved Customer' : 'One-Time Recipient',
           p.paymentDate,
           p.paymentMethod,
           p.referenceNo ?? '',
@@ -606,10 +647,11 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
     if (!creditNotesResult) return;
     exportRowsToCsv(
       `credit-notes-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
-      ['Credit Note #', 'Customer', 'Invoice', 'Date', 'Currency', 'Amount', 'Reason', 'Status'],
+      ['Credit Note #', 'Customer', 'Client Type', 'Invoice', 'Date', 'Currency', 'Amount', 'Reason', 'Status'],
       creditNotesResult.items.map((cn) => [
         cn.documentNumber,
-        partyMap.get(cn.partyId)?.displayName ?? cn.partyId,
+        getCreditNoteCustomerLabel(cn),
+        cn.partyId ? 'Saved Customer' : 'One-Time Recipient',
         cn.invoiceId ? invoiceMap.get(cn.invoiceId)?.documentNumber ?? cn.invoiceId : 'Unlinked',
         cn.issueDate,
         cn.transactionCurrency,
@@ -756,6 +798,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
               className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 text-xs"
             >
               <option value="all">All Customers</option>
+              <option value={ONE_TIME_PARTY_OPTION}>One-Time Recipients</option>
               {customers.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.displayName}
@@ -825,7 +868,8 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {paymentsResult.items.map((p) => {
                       const metrics = getCustomerPaymentMetrics(p, refunds, snapshot.settings.decimalPlacesOverride);
-                      const customerName = partyMap.get(p.partyId)?.displayName ?? 'Customer';
+                      const customerName = getPaymentCustomerLabel(p);
+                      const isOneTime = p.partyId === null;
                       const canAllocate =
                         paymentsEnabled &&
                         p.status === 'recorded' &&
@@ -844,7 +888,14 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                             ) : null}
                           </td>
                           <td className="py-3 px-4 font-medium text-slate-900 dark:text-slate-100">
-                            {customerName}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>{customerName}</span>
+                              {isOneTime ? (
+                                <span className="text-[10px] font-medium uppercase tracking-wide text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 rounded px-1.5 py-0.5">
+                                  One-time
+                                </span>
+                              ) : null}
+                            </div>
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
                             <div className="tabular-nums-mono text-slate-700 dark:text-slate-300">{p.paymentDate}</div>
@@ -1091,6 +1142,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
               className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 text-xs"
             >
               <option value="all">All Customers</option>
+              <option value={ONE_TIME_PARTY_OPTION}>One-Time Recipients</option>
               {customers.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.displayName}
@@ -1144,7 +1196,14 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                           {cn.documentNumber}
                         </td>
                         <td className="py-3 px-4 font-medium text-slate-900 dark:text-slate-100">
-                          {partyMap.get(cn.partyId)?.displayName ?? 'Customer'}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{getCreditNoteCustomerLabel(cn)}</span>
+                            {cn.partyId === null ? (
+                              <span className="text-[10px] font-medium uppercase tracking-wide text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 rounded px-1.5 py-0.5">
+                                One-time
+                              </span>
+                            ) : null}
+                          </div>
                         </td>
                         <td className="py-3 px-4 tabular-nums-mono text-slate-700 dark:text-slate-300">
                           {cn.invoiceId ? invoiceMap.get(cn.invoiceId)?.documentNumber ?? 'Invoice' : 'Unlinked'}
@@ -1246,6 +1305,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                   className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
                 >
                   <option value="">Select customer...</option>
+                  <option value={ONE_TIME_PARTY_OPTION}>One-Time Recipient Invoices (Direct Payment)</option>
                   {activeCustomers.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.displayName}
@@ -1391,7 +1451,14 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                         const bal = invoiceBalances[inv.id]?.balanceDue ?? inv.grandTotal;
                         return (
                           <tr key={inv.id}>
-                            <td className="py-2 px-3 font-medium tabular-nums-mono">{inv.documentNumber}</td>
+                            <td className="py-2 px-3 font-medium tabular-nums-mono">
+                              <div>{inv.documentNumber}</div>
+                              {inv.partyId === null ? (
+                                <div className="text-[10px] font-sans text-amber-700 dark:text-amber-300">
+                                  {getInvoiceRecipientName(inv)}
+                                </div>
+                              ) : null}
+                            </td>
                             <td className="py-2 px-3 tabular-nums-mono text-slate-500">{inv.dueDate || '—'}</td>
                             <td className="py-2 px-3 text-right tabular-nums-mono">
                               {formatCurrency(inv.grandTotal, inv.transactionCurrency)}
@@ -1767,6 +1834,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                   className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
                 >
                   <option value="">Select customer...</option>
+                  <option value={ONE_TIME_PARTY_OPTION}>One-Time Recipient Invoices</option>
                   {activeCustomers.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.displayName}
@@ -1794,7 +1862,8 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                   <option value="">Unlinked Customer Credit Note</option>
                   {eligibleCnInvoices.map((inv) => (
                     <option key={inv.id} value={inv.id}>
-                      {inv.documentNumber} — Balance:{' '}
+                      {inv.documentNumber}
+                      {inv.partyId === null ? ` (${getInvoiceRecipientName(inv)})` : ''} — Balance:{' '}
                       {formatCurrency(invoiceBalances[inv.id]?.balanceDue ?? inv.grandTotal, inv.transactionCurrency)}
                     </option>
                   ))}

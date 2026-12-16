@@ -32,6 +32,10 @@ This project keeps all PostgreSQL schema definitions, currency rounding function
 
 12. `supabase/migrations/012_stage6_rbac_audit_and_backup.sql` — 2 Stage 6 tables (`role_permissions`, `business_invitations`) with forced RLS and 4 explicit policies each, `seed_default_role_permissions` trigger & backfill, database-enforced `auth_has_permission` honoring `employee_rbac` module activation, 6 `SET search_path = ''` RPCs (`rpc_invite_business_member`, `rpc_revoke_business_invitation`, `rpc_accept_business_invitation`, `rpc_update_member_role_status`, `rpc_update_role_permission`, `rpc_set_module_enabled`), audit log filter indexes, and permission-aware write/audit RLS policies.
 
+## Final Review, Multi-Tax & One-Time Payments Upgrade
+
+13. `supabase/migrations/013_final_upgrade_multitax_and_onetime_payments.sql` — Forward-only upgrade adding configurable multi-tax columns (`tax_category`, `taxable_base`, `calculation_order`, `preceding_tax_ids`, `is_withholding` on `tax_rates` & `document_tax_lines`; `taxable_amount`, `additional_tax_total`, `withholding_total`, `gross_total` on quotations, invoices, and purchase bills), 4 forced-RLS tables (`product_default_taxes`, `quotation_item_taxes`, `invoice_item_taxes`, `purchase_bill_item_taxes`), nullable `party_id` + `recipient_label` on `payments` and `credit_notes`, updated atomic multi-tax `rpc_issue_quotation`, `rpc_issue_invoice`, `rpc_convert_quotation_to_invoice`, `rpc_issue_purchase_bill`, `rpc_record_customer_payment`, `rpc_allocate_customer_payment`, `rpc_issue_credit_note`, and `rpc_save_one_time_recipient_as_customer`.
+
 ## Applying Migrations via Supabase CLI
 
 ```bash
@@ -41,5 +45,5 @@ supabase db push
 
 ## Security Verification Note
 
-- Stage 1 RLS static checks cover all 19 Stage 1 tables, Stage 2 RLS & migration static checks cover all 7 Stage 2 tables plus addendum `009`, Stage 3 RLS static checks cover all 13 Stage 3 tables, Stage 4 RLS static checks cover all 5 Stage 4 tables, Stage 5 static checks verify `security_invoker = true`, exclusive `NUMERIC` arithmetic, and cross-module index coverage in `011_stage5_search_and_reporting.sql`, and Stage 6 static checks verify `role_permissions`, `business_invitations`, `auth_has_permission`, and forced RLS in `012_stage6_rbac_audit_and_backup.sql` in `tests/`.
+- Stage 1–6 and Final Upgrade static SQL & client/server unit checks in `tests/` verify forced RLS across all business-owned tables, `SET search_path = ''` on all `SECURITY DEFINER` RPCs, zero floating-point financial columns, multi-tax arithmetic, and `security_invoker = true` reporting views.
 - Live PostgreSQL execution tests and `pg_dump`/`pg_restore` disaster-recovery drills require a real Supabase / PostgreSQL 15+ instance (see `BACKUP_AND_RECOVERY.md`).

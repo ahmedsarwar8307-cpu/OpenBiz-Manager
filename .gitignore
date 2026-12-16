@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Build & PWA dev artifacts
+dist/
+dev-dist/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Backup dumps (never commit production or staging dumps)
+backups/
+*.dump
+*.sql.gz
+*.sha256
+
+# Test & coverage caches
+coverage/
+.vitest/

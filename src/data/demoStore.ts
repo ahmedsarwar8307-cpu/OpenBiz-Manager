@@ -1,5 +1,12 @@
 import { roundToStorageString, getEffectiveDecimalPlaces } from '../lib/currency';
 import {
+  clearDemoIdbStorage,
+  loadOrMigrateDemoState,
+  saveDemoStateToIdb,
+  type DemoStorageHealth,
+} from './demoIdb';
+import { validateTaxRateInput } from '../lib/validation';
+import {
   buildDefaultRolePermissions,
   computeSha256Hex,
   hasRolePermission,
@@ -105,8 +112,10 @@ import {
   type SavedFilter,
   type Stage5ReportFilters,
   type StampSignaturePlacement,
+  type TaxableBase,
+  type TaxCategory,
   type TaxRate,
-  type TaxType,
+  type TaxRateInput,
   type Unit,
   type VendorPayment,
   type VendorPaymentAllocation,
@@ -374,8 +383,13 @@ export function createSeedDemoState(): DemoDatabaseState {
       name: 'General Sales Tax',
       code: 'GST-18',
       ratePercent: '18.0000',
+      taxCategory: 'vat_gst',
       taxType: 'exclusive',
+      taxableBase: 'line_net',
+      calculationOrder: 10,
+      precedingTaxIds: [],
       isCompound: false,
+      isWithholding: false,
       isDefault: true,
       isActive: true,
     },
@@ -385,8 +399,13 @@ export function createSeedDemoState(): DemoDatabaseState {
       name: 'Zero Rated / Exempt',
       code: 'EXEMPT',
       ratePercent: '0.0000',
+      taxCategory: 'exempt',
       taxType: 'exclusive',
+      taxableBase: 'line_net',
+      calculationOrder: 20,
+      precedingTaxIds: [],
       isCompound: false,
+      isWithholding: false,
       isDefault: false,
       isActive: true,
     },
@@ -396,8 +415,13 @@ export function createSeedDemoState(): DemoDatabaseState {
       name: 'Standard Service Tax',
       code: 'STD-0',
       ratePercent: '0.0000',
+      taxCategory: 'zero_rated',
       taxType: 'exclusive',
+      taxableBase: 'line_net',
+      calculationOrder: 10,
+      precedingTaxIds: [],
       isCompound: false,
+      isWithholding: false,
       isDefault: true,
       isActive: true,
     },
@@ -574,6 +598,7 @@ export function createSeedDemoState(): DemoDatabaseState {
       defaultPrice: '4500.0000',
       defaultCost: '3100.0000',
       defaultTaxRateId: taxGstId,
+      defaultTaxRateIds: [taxGstId],
       isActive: true,
       createdAt: ts,
       updatedAt: ts,
@@ -591,6 +616,7 @@ export function createSeedDemoState(): DemoDatabaseState {
       defaultPrice: '6500.0000',
       defaultCost: '2500.0000',
       defaultTaxRateId: taxGstId,
+      defaultTaxRateIds: [taxGstId],
       isActive: true,
       createdAt: ts,
       updatedAt: ts,
@@ -608,6 +634,7 @@ export function createSeedDemoState(): DemoDatabaseState {
       defaultPrice: '12800.0000',
       defaultCost: '9400.0000',
       defaultTaxRateId: taxGstId,
+      defaultTaxRateIds: [taxGstId],
       isActive: true,
       createdAt: ts,
       updatedAt: ts,
@@ -625,6 +652,7 @@ export function createSeedDemoState(): DemoDatabaseState {
       defaultPrice: '2400.0000',
       defaultCost: '950.0000',
       defaultTaxRateId: taxUsId,
+      defaultTaxRateIds: [taxUsId],
       isActive: true,
       createdAt: ts,
       updatedAt: ts,
@@ -828,6 +856,10 @@ export function createSeedDemoState(): DemoDatabaseState {
       exchangeRate: '1.00000000',
       subtotal: q1Calc.subtotal,
       discountTotal: q1Calc.discountTotal,
+      taxableAmount: q1Calc.taxableAmount,
+      additionalTaxTotal: q1Calc.additionalTaxTotal,
+      grossTotal: q1Calc.grossTotal,
+      withholdingTotal: q1Calc.withholdingTotal,
       taxTotal: q1Calc.taxTotal,
       grandTotal: q1Calc.grandTotal,
       baseGrandTotal: q1Calc.baseGrandTotal,
@@ -860,6 +892,10 @@ export function createSeedDemoState(): DemoDatabaseState {
       exchangeRate: '1.00000000',
       subtotal: q2Calc.subtotal,
       discountTotal: q2Calc.discountTotal,
+      taxableAmount: q2Calc.taxableAmount,
+      additionalTaxTotal: q2Calc.additionalTaxTotal,
+      grossTotal: q2Calc.grossTotal,
+      withholdingTotal: q2Calc.withholdingTotal,
       taxTotal: q2Calc.taxTotal,
       grandTotal: q2Calc.grandTotal,
       baseGrandTotal: q2Calc.baseGrandTotal,
@@ -896,6 +932,10 @@ export function createSeedDemoState(): DemoDatabaseState {
       exchangeRate: '1.00000000',
       subtotal: inv1Calc.subtotal,
       discountTotal: inv1Calc.discountTotal,
+      taxableAmount: inv1Calc.taxableAmount,
+      additionalTaxTotal: inv1Calc.additionalTaxTotal,
+      grossTotal: inv1Calc.grossTotal,
+      withholdingTotal: inv1Calc.withholdingTotal,
       taxTotal: inv1Calc.taxTotal,
       grandTotal: inv1Calc.grandTotal,
       baseGrandTotal: inv1Calc.baseGrandTotal,
@@ -928,6 +968,10 @@ export function createSeedDemoState(): DemoDatabaseState {
       exchangeRate: '1.00000000',
       subtotal: inv2Calc.subtotal,
       discountTotal: inv2Calc.discountTotal,
+      taxableAmount: inv2Calc.taxableAmount,
+      additionalTaxTotal: inv2Calc.additionalTaxTotal,
+      grossTotal: inv2Calc.grossTotal,
+      withholdingTotal: inv2Calc.withholdingTotal,
       taxTotal: inv2Calc.taxTotal,
       grandTotal: inv2Calc.grandTotal,
       baseGrandTotal: inv2Calc.baseGrandTotal,
@@ -987,6 +1031,10 @@ export function createSeedDemoState(): DemoDatabaseState {
     exchangeRate: '1.00000000',
     subtotal: inv3Calc.subtotal,
     discountTotal: inv3Calc.discountTotal,
+    taxableAmount: inv3Calc.taxableAmount,
+    additionalTaxTotal: inv3Calc.additionalTaxTotal,
+    grossTotal: inv3Calc.grossTotal,
+    withholdingTotal: inv3Calc.withholdingTotal,
     taxTotal: inv3Calc.taxTotal,
     grandTotal: inv3Calc.grandTotal,
     baseGrandTotal: inv3Calc.baseGrandTotal,
@@ -1086,6 +1134,10 @@ export function createSeedDemoState(): DemoDatabaseState {
       exchangeRate: '1.00000000',
       subtotal: pb1Calc.subtotal,
       discountTotal: pb1Calc.discountTotal,
+      taxableAmount: pb1Calc.taxableAmount,
+      additionalTaxTotal: pb1Calc.additionalTaxTotal,
+      grossTotal: pb1Calc.grossTotal,
+      withholdingTotal: pb1Calc.withholdingTotal,
       taxTotal: pb1Calc.taxTotal,
       grandTotal: pb1Calc.grandTotal,
       baseGrandTotal: pb1Calc.baseGrandTotal,
@@ -1510,13 +1562,20 @@ export function createSeedDemoState(): DemoDatabaseState {
   };
 }
 
-let inMemoryFallback: DemoDatabaseState | null = null;
+let activeDemoState: DemoDatabaseState | null = null;
+let storageHealth: DemoStorageHealth = {
+  backend: typeof globalThis !== 'undefined' && 'indexedDB' in globalThis && Boolean(globalThis.indexedDB) ? 'indexeddb' : 'memory',
+  status: 'ok',
+  migratedFromLocalStorage: false,
+  corruptionError: null,
+  corruptedRawPayload: null,
+};
+let pendingWriteChain: Promise<void> = Promise.resolve();
+let initPromise: Promise<DemoStorageHealth> | null = null;
 
 function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState {
-  let mutated = false;
   if (!Array.isArray(raw.templates)) {
     raw.templates = [];
-    mutated = true;
   }
   for (const biz of raw.businesses) {
     const hasQ = raw.templates.some((t) => t.businessId === biz.id && t.documentType === 'quotation');
@@ -1525,7 +1584,6 @@ function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState {
       const defaults = buildDefaultTemplatesForBusiness(biz.id);
       if (!hasQ) raw.templates.push(defaults[0]);
       if (!hasI) raw.templates.push(defaults[1]);
-      mutated = true;
     }
   }
   raw.templates = raw.templates.map((t) => {
@@ -1538,7 +1596,6 @@ function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState {
       !t.stampPlacement ||
       !t.signaturePlacement
     ) {
-      mutated = true;
       return {
         ...t,
         showSignature: Boolean(t.showSignature ?? false),
@@ -1554,26 +1611,66 @@ function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState {
     }
     return t;
   });
+
+  if (Array.isArray(raw.taxRates)) {
+    raw.taxRates = raw.taxRates.map((t, idx) => {
+      const isWht = Boolean(t.isWithholding ?? t.taxType === 'withholding');
+      const inferredCategory: TaxCategory =
+        t.taxCategory ??
+        (isWht
+          ? 'withholding'
+          : Number(t.ratePercent || 0) === 0 && t.code.toUpperCase().includes('EXEMPT')
+            ? 'exempt'
+            : 'standard');
+      const inferredBase: TaxableBase =
+        t.taxableBase ?? (t.isCompound ? 'gross_with_preceding' : 'line_net');
+      return {
+        ...t,
+        taxCategory: inferredCategory,
+        taxableBase: inferredBase,
+        calculationOrder: typeof t.calculationOrder === 'number' ? t.calculationOrder : (idx + 1) * 10,
+        precedingTaxIds: Array.isArray(t.precedingTaxIds) ? t.precedingTaxIds : [],
+        isWithholding: isWht,
+      };
+    });
+  }
+
+  if (Array.isArray(raw.products)) {
+    raw.products = raw.products.map((p) => ({
+      ...p,
+      defaultTaxRateIds: Array.isArray(p.defaultTaxRateIds)
+        ? p.defaultTaxRateIds
+        : p.defaultTaxRateId
+          ? [p.defaultTaxRateId]
+          : [],
+    }));
+  }
+
   if (!Array.isArray(raw.quotations)) {
     raw.quotations = [];
-    mutated = true;
   } else {
-    raw.quotations = raw.quotations.map((q) =>
-      q.recipientSnapshot === undefined ? ((mutated = true), { ...q, recipientSnapshot: null }) : q,
-    );
+    raw.quotations = raw.quotations.map((q) => ({
+      ...q,
+      recipientSnapshot: q.recipientSnapshot ?? null,
+      taxableAmount: q.taxableAmount ?? q.subtotal,
+      additionalTaxTotal: q.additionalTaxTotal ?? (new Decimal(q.taxTotal || 0).gte(0) ? q.taxTotal : '0.00'),
+      withholdingTotal: q.withholdingTotal ?? '0.00',
+      grossTotal: q.grossTotal ?? q.grandTotal,
+    }));
   }
   if (!Array.isArray(raw.invoices)) {
     raw.invoices = [];
-    mutated = true;
   } else {
-    raw.invoices = raw.invoices.map((inv) =>
-      inv.recipientSnapshot === undefined ? ((mutated = true), { ...inv, recipientSnapshot: null }) : inv,
-    );
+    raw.invoices = raw.invoices.map((inv) => ({
+      ...inv,
+      recipientSnapshot: inv.recipientSnapshot ?? null,
+      taxableAmount: inv.taxableAmount ?? inv.subtotal,
+      additionalTaxTotal: inv.additionalTaxTotal ?? (new Decimal(inv.taxTotal || 0).gte(0) ? inv.taxTotal : '0.00'),
+      withholdingTotal: inv.withholdingTotal ?? '0.00',
+      grossTotal: inv.grossTotal ?? inv.grandTotal,
+    }));
   }
-  if (!Array.isArray(raw.documentFiles)) {
-    raw.documentFiles = [];
-    mutated = true;
-  }
+  if (!Array.isArray(raw.documentFiles)) raw.documentFiles = [];
   if (!Array.isArray(raw.expenseCategories)) {
     raw.expenseCategories = [];
     for (const biz of raw.businesses) {
@@ -1585,56 +1682,37 @@ function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState {
         isActive: true,
       });
     }
-    mutated = true;
   }
   if (!Array.isArray(raw.payments)) {
     raw.payments = [];
-    mutated = true;
+  } else {
+    raw.payments = raw.payments.map((p) => ({ ...p, recipientLabel: p.recipientLabel ?? null }));
   }
-  if (!Array.isArray(raw.paymentRefunds)) {
-    raw.paymentRefunds = [];
-    mutated = true;
-  }
+  if (!Array.isArray(raw.paymentRefunds)) raw.paymentRefunds = [];
   if (!Array.isArray(raw.creditNotes)) {
     raw.creditNotes = [];
-    mutated = true;
+  } else {
+    raw.creditNotes = raw.creditNotes.map((c) => ({ ...c, recipientLabel: c.recipientLabel ?? null }));
   }
   if (!Array.isArray(raw.purchaseBills)) {
     raw.purchaseBills = [];
-    mutated = true;
+  } else {
+    raw.purchaseBills = raw.purchaseBills.map((pb) => ({
+      ...pb,
+      taxableAmount: pb.taxableAmount ?? pb.subtotal,
+      additionalTaxTotal: pb.additionalTaxTotal ?? (new Decimal(pb.taxTotal || 0).gte(0) ? pb.taxTotal : '0.00'),
+      withholdingTotal: pb.withholdingTotal ?? '0.00',
+      grossTotal: pb.grossTotal ?? pb.grandTotal,
+    }));
   }
-  if (!Array.isArray(raw.vendorPayments)) {
-    raw.vendorPayments = [];
-    mutated = true;
-  }
-  if (!Array.isArray(raw.vendorPaymentRefunds)) {
-    raw.vendorPaymentRefunds = [];
-    mutated = true;
-  }
-  if (!Array.isArray(raw.expenses)) {
-    raw.expenses = [];
-    mutated = true;
-  }
-  if (!Array.isArray(raw.projects)) {
-    raw.projects = [];
-    mutated = true;
-  }
-  if (!Array.isArray(raw.projectInvoices)) {
-    raw.projectInvoices = [];
-    mutated = true;
-  }
-  if (!Array.isArray(raw.projectCosts)) {
-    raw.projectCosts = [];
-    mutated = true;
-  }
-  if (!Array.isArray(raw.projectExpenses)) {
-    raw.projectExpenses = [];
-    mutated = true;
-  }
-  if (!Array.isArray(raw.projectDocuments)) {
-    raw.projectDocuments = [];
-    mutated = true;
-  }
+  if (!Array.isArray(raw.vendorPayments)) raw.vendorPayments = [];
+  if (!Array.isArray(raw.vendorPaymentRefunds)) raw.vendorPaymentRefunds = [];
+  if (!Array.isArray(raw.expenses)) raw.expenses = [];
+  if (!Array.isArray(raw.projects)) raw.projects = [];
+  if (!Array.isArray(raw.projectInvoices)) raw.projectInvoices = [];
+  if (!Array.isArray(raw.projectCosts)) raw.projectCosts = [];
+  if (!Array.isArray(raw.projectExpenses)) raw.projectExpenses = [];
+  if (!Array.isArray(raw.projectDocuments)) raw.projectDocuments = [];
   if (!Array.isArray(raw.memberships)) {
     raw.memberships = [];
     for (const biz of raw.businesses) {
@@ -1651,20 +1729,12 @@ function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState {
         updatedAt: biz.createdAt,
       });
     }
-    mutated = true;
   }
-  if (!Array.isArray(raw.invitations)) {
-    raw.invitations = [];
-    mutated = true;
-  }
-  if (!Array.isArray(raw.rolePermissions)) {
-    raw.rolePermissions = [];
-    mutated = true;
-  }
+  if (!Array.isArray(raw.invitations)) raw.invitations = [];
+  if (!Array.isArray(raw.rolePermissions)) raw.rolePermissions = [];
   for (const biz of raw.businesses) {
     if (!raw.rolePermissions.some((r) => r.businessId === biz.id)) {
       raw.rolePermissions.push(...buildDefaultRolePermissions(biz.id));
-      mutated = true;
     }
   }
   if (!raw.demoActorRoleByBusiness || typeof raw.demoActorRoleByBusiness !== 'object') {
@@ -1672,39 +1742,59 @@ function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState {
     for (const biz of raw.businesses) {
       raw.demoActorRoleByBusiness[biz.id] = 'owner';
     }
-    mutated = true;
-  }
-  if (mutated && typeof window !== 'undefined' && window.localStorage) {
-    window.localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(raw));
   }
   return raw;
 }
 
 function readState(): DemoDatabaseState {
+  if (storageHealth.status === 'corrupted') {
+    throw new Error(
+      storageHealth.corruptionError ||
+        'Demo Workspace storage is corrupted. Download a raw backup JSON or explicitly reset the Demo Workspace.',
+    );
+  }
+  if (activeDemoState) {
+    return activeDemoState;
+  }
   if (typeof window !== 'undefined' && window.localStorage) {
     const raw = window.localStorage.getItem(DEMO_STORAGE_KEY);
     if (raw) {
       try {
-        return hydrateStageDefaults(JSON.parse(raw) as DemoDatabaseState);
-      } catch {
-        // Fall through to fresh seed if localStorage is corrupted
+        activeDemoState = hydrateStageDefaults(JSON.parse(raw) as DemoDatabaseState);
+        return activeDemoState;
+      } catch (err) {
+        storageHealth = {
+          ...storageHealth,
+          status: 'corrupted',
+          corruptionError: err instanceof Error ? err.message : 'Corrupted JSON in Demo localStorage.',
+          corruptedRawPayload: raw,
+        };
+        throw new Error(storageHealth.corruptionError || 'Corrupted Demo storage.', { cause: err });
       }
     }
-    const seeded = createSeedDemoState();
-    window.localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(seeded));
-    return seeded;
   }
-  if (!inMemoryFallback) {
-    inMemoryFallback = createSeedDemoState();
-  }
-  return inMemoryFallback;
+  activeDemoState = createSeedDemoState();
+  return activeDemoState;
 }
 
 function writeState(next: DemoDatabaseState): void {
-  if (typeof window !== 'undefined' && window.localStorage) {
+  activeDemoState = next;
+  const hasIdb = typeof globalThis !== 'undefined' && 'indexedDB' in globalThis && Boolean(globalThis.indexedDB);
+  if (hasIdb) {
+    pendingWriteChain = pendingWriteChain
+      .then(() => saveDemoStateToIdb(next))
+      .catch(() => {
+        // Fallback to localStorage only if IDB write fails unexpectedly
+        if (typeof window !== 'undefined' && window.localStorage) {
+          try {
+            window.localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(next));
+          } catch {
+            // Ignore quota exhaustion in emergency fallback
+          }
+        }
+      });
+  } else if (typeof window !== 'undefined' && window.localStorage) {
     window.localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(next));
-  } else {
-    inMemoryFallback = next;
   }
 }
 
@@ -1892,9 +1982,76 @@ function addDaysToIsoDate(isoDate: string, days: number): string {
 }
 
 export const demoStore = {
+  async init(forceReload = false): Promise<DemoStorageHealth> {
+    if (initPromise && !forceReload) {
+      return initPromise;
+    }
+    initPromise = (async () => {
+      const result = await loadOrMigrateDemoState<DemoDatabaseState>(
+        DEMO_STORAGE_KEY,
+        createSeedDemoState,
+        hydrateStageDefaults,
+      );
+      storageHealth = result.health;
+      if (result.state) {
+        activeDemoState = result.state;
+      } else {
+        activeDemoState = null;
+      }
+      return storageHealth;
+    })();
+    return initPromise;
+  },
+
+  async flushPersistence(): Promise<void> {
+    await pendingWriteChain;
+  },
+
+  getStorageHealth(): DemoStorageHealth {
+    return storageHealth;
+  },
+
+  exportCorruptedBackup(): string | null {
+    return storageHealth.corruptedRawPayload;
+  },
+
+  async recoverFromCorruption(action: 'reset'): Promise<DemoStorageHealth> {
+    if (action !== 'reset') {
+      throw new Error('Unsupported recovery action.');
+    }
+    await clearDemoIdbStorage(DEMO_STORAGE_KEY);
+    const seeded = createSeedDemoState();
+    activeDemoState = seeded;
+    storageHealth = {
+      backend: typeof globalThis !== 'undefined' && 'indexedDB' in globalThis && Boolean(globalThis.indexedDB) ? 'indexeddb' : 'memory',
+      status: 'ok',
+      migratedFromLocalStorage: false,
+      corruptionError: null,
+      corruptedRawPayload: null,
+    };
+    initPromise = Promise.resolve(storageHealth);
+    await saveDemoStateToIdb(seeded);
+    return storageHealth;
+  },
+
   reset(): DemoDatabaseState {
     const seeded = createSeedDemoState();
-    writeState(seeded);
+    activeDemoState = seeded;
+    storageHealth = {
+      backend: typeof globalThis !== 'undefined' && 'indexedDB' in globalThis && Boolean(globalThis.indexedDB) ? 'indexeddb' : 'memory',
+      status: 'ok',
+      migratedFromLocalStorage: false,
+      corruptionError: null,
+      corruptedRawPayload: null,
+    };
+    initPromise = Promise.resolve(storageHealth);
+    pendingWriteChain = pendingWriteChain
+      .then(() => clearDemoIdbStorage(DEMO_STORAGE_KEY))
+      .then(() => saveDemoStateToIdb(seeded))
+      .catch(() => {});
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(DEMO_STORAGE_KEY);
+    }
     return seeded;
   },
 
@@ -2053,10 +2210,38 @@ export const demoStore = {
 
   upsertTaxRate(
     businessId: string,
-    input: { id?: string; name: string; code: string; ratePercent: string; taxType: TaxType; isDefault: boolean; isActive: boolean },
+    input: TaxRateInput,
   ): TaxRate {
     const state = readState();
     assertDemoPermission(state, businessId, 'settings.manage');
+
+    const val = validateTaxRateInput(input);
+    if (!val.isValid) {
+      throw new Error(val.summaryErrors[0] || 'Invalid tax rate configuration.');
+    }
+
+    const cleanCode = input.code.trim().toUpperCase();
+    const dupCode = state.taxRates.find(
+      (t) => t.businessId === businessId && t.code.toUpperCase() === cleanCode && t.id !== input.id,
+    );
+    if (dupCode) {
+      throw new Error(`Tax code "${cleanCode}" already exists in this business.`);
+    }
+
+    const isWht = Boolean(input.isWithholding || input.taxType === 'withholding' || input.taxCategory === 'withholding');
+    const taxCategory: TaxCategory = input.taxCategory ?? (isWht ? 'withholding' : 'standard');
+    const effectivePct = (taxCategory === 'zero_rated' || taxCategory === 'exempt')
+      ? '0.0000'
+      : roundToStorageString(input.ratePercent || '0', 4);
+    const taxableBase: TaxableBase = input.taxableBase ?? (input.isCompound ? 'gross_with_preceding' : 'line_net');
+    const isCompound = Boolean(input.isCompound || taxableBase === 'gross_with_preceding');
+    const calcOrder = typeof input.calculationOrder === 'number' && Number.isFinite(input.calculationOrder)
+      ? Math.max(1, Math.round(input.calculationOrder))
+      : 10;
+    const precedingTaxIds = Array.isArray(input.precedingTaxIds)
+      ? input.precedingTaxIds.filter((id) => id !== input.id)
+      : [];
+
     if (input.isDefault) {
       state.taxRates
         .filter((t) => t.businessId === businessId)
@@ -2068,12 +2253,18 @@ export const demoStore = {
       const existing = state.taxRates.find((t) => t.id === input.id && t.businessId === businessId);
       if (!existing) throw new Error('Tax rate not found in active business.');
       existing.name = input.name.trim();
-      existing.code = input.code.trim().toUpperCase();
-      existing.ratePercent = roundToStorageString(input.ratePercent, 4);
-      existing.taxType = input.taxType;
+      existing.code = cleanCode;
+      existing.ratePercent = effectivePct;
+      existing.taxCategory = taxCategory;
+      existing.taxType = isWht ? 'withholding' : input.taxType;
+      existing.taxableBase = taxableBase;
+      existing.calculationOrder = calcOrder;
+      existing.precedingTaxIds = precedingTaxIds;
+      existing.isCompound = isCompound;
+      existing.isWithholding = isWht;
       existing.isDefault = input.isDefault;
       existing.isActive = input.isActive;
-      appendAudit(state, businessId, 'update_tax_rate', 'tax_rates', existing.id, `Updated tax ${existing.code}`);
+      appendAudit(state, businessId, 'update_tax_rate', 'tax_rates', existing.id, `Updated tax ${existing.code} (${existing.ratePercent}%)`);
       writeState(state);
       return existing;
     }
@@ -2081,15 +2272,20 @@ export const demoStore = {
       id: makeId(),
       businessId,
       name: input.name.trim(),
-      code: input.code.trim().toUpperCase(),
-      ratePercent: roundToStorageString(input.ratePercent, 4),
-      taxType: input.taxType,
-      isCompound: false,
+      code: cleanCode,
+      ratePercent: effectivePct,
+      taxCategory,
+      taxType: isWht ? 'withholding' : input.taxType,
+      taxableBase,
+      calculationOrder: calcOrder,
+      precedingTaxIds,
+      isCompound,
+      isWithholding: isWht,
       isDefault: input.isDefault,
       isActive: input.isActive,
     };
     state.taxRates.push(created);
-    appendAudit(state, businessId, 'create_tax_rate', 'tax_rates', created.id, `Added tax ${created.code}`);
+    appendAudit(state, businessId, 'create_tax_rate', 'tax_rates', created.id, `Added tax ${created.code} (${created.ratePercent}%)`);
     writeState(state);
     return created;
   },
@@ -2384,6 +2580,12 @@ export const demoStore = {
 
     const priceRounded = roundToStorageString(input.defaultPrice || '0', 4, set.roundingMode);
     const costRounded = roundToStorageString(input.defaultCost || '0', 4, set.roundingMode);
+    const resolvedTaxIds = Array.isArray(input.defaultTaxRateIds)
+      ? Array.from(new Set(input.defaultTaxRateIds.filter(Boolean)))
+      : input.defaultTaxRateId
+        ? [input.defaultTaxRateId]
+        : [];
+    const primaryTaxId = resolvedTaxIds[0] ?? input.defaultTaxRateId ?? null;
 
     if (productId) {
       const existing = state.products.find((p) => p.id === productId && p.businessId === businessId && p.deletedAt === null);
@@ -2396,7 +2598,8 @@ export const demoStore = {
       existing.unitId = input.unitId || null;
       existing.defaultPrice = priceRounded;
       existing.defaultCost = costRounded;
-      existing.defaultTaxRateId = input.defaultTaxRateId || null;
+      existing.defaultTaxRateId = primaryTaxId;
+      existing.defaultTaxRateIds = resolvedTaxIds;
       existing.isActive = input.isActive;
       existing.updatedAt = ts;
       appendAudit(state, businessId, 'update_product', 'products', existing.id, `Updated ${existing.itemType} ${existing.name}`);
@@ -2415,7 +2618,8 @@ export const demoStore = {
       unitId: input.unitId || null,
       defaultPrice: priceRounded,
       defaultCost: costRounded,
-      defaultTaxRateId: input.defaultTaxRateId || null,
+      defaultTaxRateId: primaryTaxId,
+      defaultTaxRateIds: resolvedTaxIds,
       isActive: input.isActive,
       createdAt: ts,
       updatedAt: ts,
@@ -2708,7 +2912,7 @@ export const demoStore = {
 
     let resolvedPartyId: string | null = input.partyId || null;
     let resolvedRecipientSnap: OneTimeRecipientSnapshot | null = null;
-    let auditRecipientLabel = '';
+    let auditRecipientLabel: string;
 
     if (resolvedPartyId) {
       const party = state.parties.find((p) => p.id === resolvedPartyId && p.businessId === businessId && p.deletedAt === null);
@@ -2748,6 +2952,10 @@ export const demoStore = {
       existing.exchangeRate = input.exchangeRate || '1';
       existing.subtotal = calculated.subtotal;
       existing.discountTotal = calculated.discountTotal;
+      existing.taxableAmount = calculated.taxableAmount;
+      existing.additionalTaxTotal = calculated.additionalTaxTotal;
+      existing.grossTotal = calculated.grossTotal;
+      existing.withholdingTotal = calculated.withholdingTotal;
       existing.taxTotal = calculated.taxTotal;
       existing.grandTotal = calculated.grandTotal;
       existing.baseGrandTotal = calculated.baseGrandTotal;
@@ -2777,6 +2985,10 @@ export const demoStore = {
       exchangeRate: input.exchangeRate || '1',
       subtotal: calculated.subtotal,
       discountTotal: calculated.discountTotal,
+      taxableAmount: calculated.taxableAmount,
+      additionalTaxTotal: calculated.additionalTaxTotal,
+      grossTotal: calculated.grossTotal,
+      withholdingTotal: calculated.withholdingTotal,
       taxTotal: calculated.taxTotal,
       grandTotal: calculated.grandTotal,
       baseGrandTotal: calculated.baseGrandTotal,
@@ -2828,6 +3040,7 @@ export const demoStore = {
         taxRateName: it.taxRateName,
         taxType: it.taxType,
         taxRatePercent: it.taxRatePercent,
+        taxes: it.taxes,
       })),
       transactionCurrency: q.transactionCurrency,
       baseCurrency: biz.defaultCurrency,
@@ -2844,6 +3057,10 @@ export const demoStore = {
     q.status = 'issued';
     q.subtotal = calculated.subtotal;
     q.discountTotal = calculated.discountTotal;
+    q.taxableAmount = calculated.taxableAmount;
+    q.additionalTaxTotal = calculated.additionalTaxTotal;
+    q.grossTotal = calculated.grossTotal;
+    q.withholdingTotal = calculated.withholdingTotal;
     q.taxTotal = calculated.taxTotal;
     q.grandTotal = calculated.grandTotal;
     q.baseGrandTotal = calculated.baseGrandTotal;
@@ -2948,6 +3165,10 @@ export const demoStore = {
       exchangeRate: q.exchangeRate,
       subtotal: q.subtotal,
       discountTotal: q.discountTotal,
+      taxableAmount: q.taxableAmount ?? q.subtotal,
+      additionalTaxTotal: q.additionalTaxTotal,
+      grossTotal: q.grossTotal ?? q.grandTotal,
+      withholdingTotal: q.withholdingTotal ?? '0.00',
       taxTotal: q.taxTotal,
       grandTotal: q.grandTotal,
       baseGrandTotal: q.baseGrandTotal,
@@ -2960,7 +3181,11 @@ export const demoStore = {
       cancelReason: null,
       createdAt: ts,
       updatedAt: ts,
-      items: q.items.map((it) => ({ ...it, id: makeId() })),
+      items: q.items.map((it) => ({
+        ...it,
+        id: makeId(),
+        taxes: it.taxes?.map((t) => ({ ...t, id: makeId() })),
+      })),
       taxLines: q.taxLines.map((tl) => ({ ...tl })),
     };
 
@@ -3060,7 +3285,7 @@ export const demoStore = {
 
     let resolvedPartyId: string | null = input.partyId || null;
     let resolvedRecipientSnap: OneTimeRecipientSnapshot | null = null;
-    let auditRecipientLabel = '';
+    let auditRecipientLabel: string;
 
     if (resolvedPartyId) {
       const party = state.parties.find((p) => p.id === resolvedPartyId && p.businessId === businessId && p.deletedAt === null);
@@ -3101,6 +3326,10 @@ export const demoStore = {
       existing.exchangeRate = input.exchangeRate || '1';
       existing.subtotal = calculated.subtotal;
       existing.discountTotal = calculated.discountTotal;
+      existing.taxableAmount = calculated.taxableAmount;
+      existing.additionalTaxTotal = calculated.additionalTaxTotal;
+      existing.grossTotal = calculated.grossTotal;
+      existing.withholdingTotal = calculated.withholdingTotal;
       existing.taxTotal = calculated.taxTotal;
       existing.grandTotal = calculated.grandTotal;
       existing.baseGrandTotal = calculated.baseGrandTotal;
@@ -3131,6 +3360,10 @@ export const demoStore = {
       exchangeRate: input.exchangeRate || '1',
       subtotal: calculated.subtotal,
       discountTotal: calculated.discountTotal,
+      taxableAmount: calculated.taxableAmount,
+      additionalTaxTotal: calculated.additionalTaxTotal,
+      grossTotal: calculated.grossTotal,
+      withholdingTotal: calculated.withholdingTotal,
       taxTotal: calculated.taxTotal,
       grandTotal: calculated.grandTotal,
       baseGrandTotal: calculated.baseGrandTotal,
@@ -3181,6 +3414,7 @@ export const demoStore = {
         taxRateName: it.taxRateName,
         taxType: it.taxType,
         taxRatePercent: it.taxRatePercent,
+        taxes: it.taxes,
       })),
       transactionCurrency: inv.transactionCurrency,
       baseCurrency: biz.defaultCurrency,
@@ -3197,6 +3431,10 @@ export const demoStore = {
     inv.status = 'issued';
     inv.subtotal = calculated.subtotal;
     inv.discountTotal = calculated.discountTotal;
+    inv.taxableAmount = calculated.taxableAmount;
+    inv.additionalTaxTotal = calculated.additionalTaxTotal;
+    inv.grossTotal = calculated.grossTotal;
+    inv.withholdingTotal = calculated.withholdingTotal;
     inv.taxTotal = calculated.taxTotal;
     inv.grandTotal = calculated.grandTotal;
     inv.baseGrandTotal = calculated.baseGrandTotal;
@@ -3287,6 +3525,38 @@ export const demoStore = {
     // Link partyId cleanly without mutating frozen partySnapshot, documentNumber, items, or totals
     doc.partyId = newParty.id;
     doc.updatedAt = ts;
+
+    // Backfill linked one-time payments & credit notes when promoting an invoice (or converted quotation's invoice)
+    const linkedInvoiceIds = new Set<string>();
+    if (documentType === 'invoice') {
+      linkedInvoiceIds.add(doc.id);
+    } else if ((doc as Quotation).convertedInvoiceId) {
+      const convInv = state.invoices.find((i) => i.id === (doc as Quotation).convertedInvoiceId && i.businessId === businessId && !i.partyId);
+      if (convInv) {
+        convInv.partyId = newParty.id;
+        convInv.updatedAt = ts;
+        linkedInvoiceIds.add(convInv.id);
+      }
+    }
+    if (linkedInvoiceIds.size > 0) {
+      for (const pay of state.payments) {
+        if (
+          pay.businessId === businessId &&
+          pay.partyId === null &&
+          pay.allocations.some((a) => linkedInvoiceIds.has(a.invoiceId))
+        ) {
+          pay.partyId = newParty.id;
+          pay.updatedAt = ts;
+        }
+      }
+      for (const cn of state.creditNotes) {
+        if (cn.businessId === businessId && cn.partyId === null && cn.invoiceId && linkedInvoiceIds.has(cn.invoiceId)) {
+          cn.partyId = newParty.id;
+          cn.updatedAt = ts;
+        }
+      }
+    }
+
     appendAudit(
       state,
       businessId,
@@ -3378,10 +3648,10 @@ export const demoStore = {
       createdAt: nowIso(),
     };
     state.documentFiles.unshift(created);
-    // Keep Demo PDF archive bounded to protect localStorage quota
+    // Keep Demo PDF archive bounded to 100 PDFs in IndexedDB
     const businessFiles = state.documentFiles.filter((f) => f.businessId === businessId);
-    if (businessFiles.length > 15) {
-      const oldestIds = new Set(businessFiles.slice(15).map((f) => f.id));
+    if (businessFiles.length > 100) {
+      const oldestIds = new Set(businessFiles.slice(100).map((f) => f.id));
       state.documentFiles = state.documentFiles.filter((f) => !oldestIds.has(f.id));
     }
     appendAudit(state, businessId, 'generate_pdf', 'document_files', created.id, `Generated PDF ${created.fileName}`);
@@ -3429,6 +3699,10 @@ export const demoStore = {
       roundingMode: set.roundingMode,
       subtotal: doc.subtotal,
       discountTotal: doc.discountTotal,
+      taxableAmount: doc.taxableAmount ?? doc.subtotal,
+      additionalTaxTotal: doc.additionalTaxTotal ?? (new Decimal(doc.taxTotal || 0).gte(0) ? doc.taxTotal : '0.00'),
+      grossTotal: doc.grossTotal ?? doc.grandTotal,
+      withholdingTotal: doc.withholdingTotal ?? '0.00',
       taxTotal: doc.taxTotal,
       grandTotal: doc.grandTotal,
       baseGrandTotal: doc.baseGrandTotal,
@@ -3480,15 +3754,27 @@ export const demoStore = {
         unitSymbol: it.unitSymbol,
         unitPrice: it.unitPrice,
         discountAmount: it.discountAmount,
+        taxRateName: it.taxRateName,
         taxRatePercent: it.taxRatePercent,
+        taxes: it.taxes?.map((t) => ({
+          taxName: t.taxName,
+          taxCategory: t.taxCategory,
+          taxType: t.taxType,
+          ratePercent: t.ratePercent,
+          isWithholding: t.isWithholding,
+          taxAmount: t.taxAmount,
+        })),
         lineSubtotal: it.lineSubtotal,
         lineTaxAmount: it.lineTaxAmount,
         lineTotal: it.lineTotal,
       })),
       taxLines: doc.taxLines.map((tl) => ({
         taxName: tl.taxName,
+        taxCategory: tl.taxCategory,
         taxType: tl.taxType,
         ratePercent: tl.ratePercent,
+        isCompound: tl.isCompound,
+        isWithholding: tl.isWithholding,
         taxableAmount: tl.taxableAmount,
         taxAmount: tl.taxAmount,
       })),
@@ -3527,18 +3813,22 @@ export const demoStore = {
       list = list.filter((p) => p.status === params.status);
     }
     if (params.partyId && params.partyId !== 'all') {
-      list = list.filter((p) => p.partyId === params.partyId);
+      list =
+        params.partyId === '__one_time__'
+          ? list.filter((p) => p.partyId === null)
+          : list.filter((p) => p.partyId === params.partyId);
     }
     if (params.dateFrom) list = list.filter((p) => p.paymentDate >= params.dateFrom!);
     if (params.dateTo) list = list.filter((p) => p.paymentDate <= params.dateTo!);
     if (params.search?.trim()) {
       const qLower = params.search.trim().toLowerCase();
       list = list.filter((p) => {
-        const party = state.parties.find((pt) => pt.id === p.partyId);
+        const party = p.partyId ? state.parties.find((pt) => pt.id === p.partyId) : null;
         return (
           p.documentNumber.toLowerCase().includes(qLower) ||
           (p.referenceNo?.toLowerCase().includes(qLower) ?? false) ||
-          (party?.displayName.toLowerCase().includes(qLower) ?? false)
+          (party?.displayName.toLowerCase().includes(qLower) ?? false) ||
+          (p.recipientLabel?.toLowerCase().includes(qLower) ?? false)
         );
       });
     }
@@ -3567,11 +3857,14 @@ export const demoStore = {
     const set = state.settings.find((s) => s.businessId === businessId);
     if (!biz || !set) throw new Error('Business not found.');
 
-    const party = state.parties.find(
-      (p) => p.id === input.partyId && p.businessId === businessId && p.deletedAt === null,
-    );
-    if (!party || !party.roles.some((r) => r.role === 'customer')) {
+    const party = input.partyId
+      ? state.parties.find((p) => p.id === input.partyId && p.businessId === businessId && p.deletedAt === null)
+      : null;
+    if (input.partyId !== null && (!party || !party.roles.some((r) => r.role === 'customer'))) {
       throw new Error('Customer party not found or lacks customer role.');
+    }
+    if (input.partyId === null && (!input.allocations || input.allocations.length === 0)) {
+      throw new Error('Direct payments for one-time recipients must be allocated to a one-time recipient invoice.');
     }
 
     const currency = input.transactionCurrency || biz.defaultCurrency;
@@ -3598,6 +3891,7 @@ export const demoStore = {
     const docNumber = consumeNextDocumentNumber(state, businessId, 'payment');
     let totalAllocated = new Decimal(0);
     const builtAllocations: PaymentAllocation[] = [];
+    let resolvedRecipientLabel: string | null = input.recipientLabel?.trim() || null;
 
     for (const alloc of input.allocations) {
       if (seenInvoices.has(alloc.invoiceId)) {
@@ -3612,12 +3906,15 @@ export const demoStore = {
 
       const inv = state.invoices.find((i) => i.id === alloc.invoiceId && i.businessId === businessId);
       if (!inv) throw new Error('Target invoice not found in active business.');
-      if (!inv.partyId) {
-        throw new Error(
-          `Invoice ${inv.documentNumber || ''} was issued to a one-time recipient. Save the recipient as a permanent customer before recording ledger payments.`,
-        );
-      }
-      if (inv.partyId !== input.partyId) {
+      if (input.partyId === null) {
+        if (inv.partyId !== null) {
+          throw new Error(`Invoice ${inv.documentNumber || ''} belongs to a permanent customer.`);
+        }
+        if (!resolvedRecipientLabel) {
+          resolvedRecipientLabel =
+            inv.partySnapshot?.displayName || inv.recipientSnapshot?.displayName || 'One-Time Recipient';
+        }
+      } else if (inv.partyId !== input.partyId) {
         throw new Error(`Invoice ${inv.documentNumber || ''} belongs to a different customer.`);
       }
       if (inv.status !== 'issued') {
@@ -3654,6 +3951,7 @@ export const demoStore = {
       businessId,
       documentNumber: docNumber,
       partyId: input.partyId,
+      recipientLabel: input.partyId === null ? resolvedRecipientLabel : null,
       paymentDate: input.paymentDate,
       transactionCurrency: currency,
       baseCurrency: biz.defaultCurrency,
@@ -3670,13 +3968,14 @@ export const demoStore = {
     };
 
     state.payments.unshift(payment);
+    const payerName = party?.displayName || resolvedRecipientLabel || 'One-Time Recipient';
     appendAudit(
       state,
       businessId,
       'record_customer_payment',
       'payments',
       payment.id,
-      `Recorded payment ${docNumber} from ${party.displayName} (${currency} ${roundedAmount}, allocated ${totalAllocated.toFixed(txDecimals)})`,
+      `Recorded payment ${docNumber} from ${payerName} (${currency} ${roundedAmount}, allocated ${totalAllocated.toFixed(txDecimals)})`,
     );
     writeState(state);
     return payment;
@@ -3922,15 +4221,21 @@ export const demoStore = {
     const state = readState();
     let list = state.creditNotes.filter((c) => c.businessId === businessId);
     if (params.status && params.status !== 'all') list = list.filter((c) => c.status === params.status);
-    if (params.partyId && params.partyId !== 'all') list = list.filter((c) => c.partyId === params.partyId);
+    if (params.partyId && params.partyId !== 'all') {
+      list =
+        params.partyId === '__one_time__'
+          ? list.filter((c) => c.partyId === null)
+          : list.filter((c) => c.partyId === params.partyId);
+    }
     if (params.search?.trim()) {
       const qLower = params.search.trim().toLowerCase();
       list = list.filter((c) => {
-        const party = state.parties.find((p) => p.id === c.partyId);
+        const party = c.partyId ? state.parties.find((p) => p.id === c.partyId) : null;
         return (
           c.documentNumber.toLowerCase().includes(qLower) ||
           c.reason.toLowerCase().includes(qLower) ||
-          (party?.displayName.toLowerCase().includes(qLower) ?? false)
+          (party?.displayName.toLowerCase().includes(qLower) ?? false) ||
+          (c.recipientLabel?.toLowerCase().includes(qLower) ?? false)
         );
       });
     }
@@ -3953,11 +4258,14 @@ export const demoStore = {
     const cleanReason = input.reason.trim();
     if (!cleanReason) throw new Error('Credit note reason is required.');
 
-    const party = state.parties.find(
-      (p) => p.id === input.partyId && p.businessId === businessId && p.deletedAt === null,
-    );
-    if (!party || !party.roles.some((r) => r.role === 'customer')) {
+    const party = input.partyId
+      ? state.parties.find((p) => p.id === input.partyId && p.businessId === businessId && p.deletedAt === null)
+      : null;
+    if (input.partyId !== null && (!party || !party.roles.some((r) => r.role === 'customer'))) {
       throw new Error('Customer party not found or lacks customer role.');
+    }
+    if (input.partyId === null && !input.invoiceId) {
+      throw new Error('Credit notes for one-time recipients must be linked to a one-time recipient invoice.');
     }
 
     const currency = input.transactionCurrency || biz.defaultCurrency;
@@ -3970,10 +4278,16 @@ export const demoStore = {
     if (new Decimal(totalAmount).lte(0)) throw new Error('Credit note amount must be greater than zero.');
     const baseTotalAmount = roundToStorageString(new Decimal(totalAmount).times(exRate), baseDecimals, set.roundingMode);
 
+    let resolvedRecipientLabel: string | null = input.recipientLabel?.trim() || null;
+
     if (input.invoiceId) {
       const inv = state.invoices.find((i) => i.id === input.invoiceId && i.businessId === businessId);
       if (!inv || inv.partyId !== input.partyId || inv.status !== 'issued' || inv.transactionCurrency !== currency) {
-        throw new Error('Linked invoice must be an issued invoice for the same customer and currency.');
+        throw new Error('Linked invoice must be an issued invoice for the same customer/recipient and currency.');
+      }
+      if (input.partyId === null && !resolvedRecipientLabel) {
+        resolvedRecipientLabel =
+          inv.partySnapshot?.displayName || inv.recipientSnapshot?.displayName || 'One-Time Recipient';
       }
       const bal = deriveInvoiceBalanceDetails(
         inv,
@@ -3998,6 +4312,7 @@ export const demoStore = {
       documentNumber: docNumber,
       status: 'issued',
       partyId: input.partyId,
+      recipientLabel: input.partyId === null ? resolvedRecipientLabel : null,
       invoiceId: input.invoiceId || null,
       issueDate: input.issueDate,
       transactionCurrency: currency,
@@ -4140,6 +4455,10 @@ export const demoStore = {
       existing.exchangeRate = input.exchangeRate || '1';
       existing.subtotal = calculated.subtotal;
       existing.discountTotal = calculated.discountTotal;
+      existing.taxableAmount = calculated.taxableAmount;
+      existing.additionalTaxTotal = calculated.additionalTaxTotal;
+      existing.grossTotal = calculated.grossTotal;
+      existing.withholdingTotal = calculated.withholdingTotal;
       existing.taxTotal = calculated.taxTotal;
       existing.grandTotal = calculated.grandTotal;
       existing.baseGrandTotal = calculated.baseGrandTotal;
@@ -4167,6 +4486,10 @@ export const demoStore = {
       exchangeRate: input.exchangeRate || '1',
       subtotal: calculated.subtotal,
       discountTotal: calculated.discountTotal,
+      taxableAmount: calculated.taxableAmount,
+      additionalTaxTotal: calculated.additionalTaxTotal,
+      grossTotal: calculated.grossTotal,
+      withholdingTotal: calculated.withholdingTotal,
       taxTotal: calculated.taxTotal,
       grandTotal: calculated.grandTotal,
       baseGrandTotal: calculated.baseGrandTotal,
@@ -4217,6 +4540,7 @@ export const demoStore = {
         taxRateName: it.taxRateName,
         taxType: it.taxType,
         taxRatePercent: it.taxRatePercent,
+        taxes: it.taxes,
       })),
       transactionCurrency: bill.transactionCurrency,
       baseCurrency: biz.defaultCurrency,
@@ -4233,6 +4557,10 @@ export const demoStore = {
     bill.status = 'issued';
     bill.subtotal = calculated.subtotal;
     bill.discountTotal = calculated.discountTotal;
+    bill.taxableAmount = calculated.taxableAmount;
+    bill.additionalTaxTotal = calculated.additionalTaxTotal;
+    bill.grossTotal = calculated.grossTotal;
+    bill.withholdingTotal = calculated.withholdingTotal;
     bill.taxTotal = calculated.taxTotal;
     bill.grandTotal = calculated.grandTotal;
     bill.baseGrandTotal = calculated.baseGrandTotal;
@@ -5601,6 +5929,15 @@ export const demoStore = {
       units: state.units.filter((u) => u.businessId === businessId),
       parties: state.parties.filter((p) => p.businessId === businessId),
       products: state.products.filter((p) => p.businessId === businessId),
+      productDefaultTaxes: state.products
+        .filter((p) => p.businessId === businessId)
+        .flatMap((p) =>
+          (p.defaultTaxRateIds ?? (p.defaultTaxRateId ? [p.defaultTaxRateId] : [])).map((taxRateId, idx) => ({
+            productId: p.id,
+            taxRateId,
+            sortOrder: idx,
+          })),
+        ),
       salespeople: state.salespeople.filter((s) => s.businessId === businessId),
       quotations: state.quotations.filter((q) => q.businessId === businessId),
       invoices: state.invoices.filter((i) => i.businessId === businessId),

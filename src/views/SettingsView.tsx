@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { Check, Edit2, Plus, Power, RotateCcw, Star, Trash2, Upload } from 'lucide-react';
 import { AuditBackupPanel } from '../components/AuditBackupPanel';
 import { TeamRbacPanel } from '../components/TeamRbacPanel';
+import { demoStore } from '../data/demoStore';
 import type { OpenBizRepository } from '../data/repository';
 import { CURRENCIES, formatCurrency, getCurrencyInfo, getEffectiveDecimalPlaces } from '../lib/currency';
+import { isValidEmail, validateTaxRateInput } from '../lib/validation';
 import {
   MODULE_DEFINITIONS,
   type BusinessWorkspaceSnapshot,
@@ -13,6 +15,9 @@ import {
   type ModuleKey,
   type RoundingMode,
   type StampSignaturePlacement,
+  type TaxCategory,
+  type TaxableBase,
+  type TaxRate,
   type TaxType,
   type WorkspaceMode,
 } from '../types/openbiz';
@@ -67,12 +72,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [quoteTerms, setQuoteTerms] = useState(snapshot.settings.defaultQuotationTerms);
   const [invoiceTerms, setInvoiceTerms] = useState(snapshot.settings.defaultInvoiceTerms);
 
-  // Tax creation form
+  // Tax creation / editing form
+  const [editingTaxId, setEditingTaxId] = useState<string | null>(null);
   const [taxName, setTaxName] = useState('');
   const [taxCode, setTaxCode] = useState('');
   const [taxPercent, setTaxPercent] = useState('0');
+  const [taxCategory, setTaxCategory] = useState<TaxCategory>('standard');
   const [taxType, setTaxType] = useState<TaxType>('exclusive');
+  const [taxableBase, setTaxableBase] = useState<TaxableBase>('line_net');
+  const [taxOrder, setTaxOrder] = useState('10');
+  const [precedingTaxIds, setPrecedingTaxIds] = useState<string[]>([]);
   const [taxDefault, setTaxDefault] = useState(false);
+  const [taxActive, setTaxActive] = useState(true);
+  const [taxFieldErrors, setTaxFieldErrors] = useState<Record<string, string>>({});
+  const [profileFieldErrors, setProfileFieldErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setTab(initialTab);
@@ -113,6 +126,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    const errs: Record<string, string> = {};
+    if (!name.trim()) errs.name = 'Business Name is required.';
+    if (email.trim() && !isValidEmail(email)) {
+      errs.email = 'Enter a valid Email address or leave Email blank.';
+    }
+    setProfileFieldErrors(errs);
+    if (Object.keys(errs).length > 0) {
+      showError(new Error(Object.values(errs)[0]));
+      return;
+    }
     setSaving(true);
     try {
       await repo.updateBusinessProfile(
@@ -149,24 +172,122 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleAddTaxRate = async (e: React.FormEvent) => {
+  const resetTaxForm = () => {
+    setEditingTaxId(null);
+    setTaxName('');
+    setTaxCode('');
+    setTaxPercent('0');
+    setTaxCategory('standard');
+    setTaxType('exclusive');
+    setTaxableBase('line_net');
+    setTaxOrder(String((snapshot.taxRates.length + 1) * 10));
+    setPrecedingTaxIds([]);
+    setTaxDefault(false);
+    setTaxActive(true);
+    setTaxFieldErrors({});
+  };
+
+  const handleEditTaxRate = (t: TaxRate) => {
+    setEditingTaxId(t.id);
+    setTaxName(t.name);
+    setTaxCode(t.code);
+    setTaxPercent(t.ratePercent);
+    setTaxCategory(t.taxCategory);
+    setTaxType(t.taxType);
+    setTaxableBase(t.taxableBase);
+    setTaxOrder(String(t.calculationOrder));
+    setPrecedingTaxIds(t.precedingTaxIds ?? []);
+    setTaxDefault(t.isDefault);
+    setTaxActive(t.isActive);
+    setTaxFieldErrors({});
+    setErrorMsg(null);
+  };
+
+  const handleSaveTaxRate = async (e: React.FormEvent) => {
     e.preventDefault();
+    const isWithholding = taxCategory === 'withholding' || taxType === 'withholding';
+    const isZero = taxCategory === 'zero_rated' || taxCategory === 'exempt';
+    const payload = {
+      id: editingTaxId ?? undefined,
+      name: taxName.trim(),
+      code: taxCode.trim().toUpperCase(),
+      ratePercent: isZero ? '0' : taxPercent,
+      taxCategory,
+      taxType: isWithholding ? ('withholding' as TaxType) : taxType,
+      taxableBase,
+      calculationOrder: Math.max(1, Math.round(Number(taxOrder) || 10)),
+      precedingTaxIds: taxableBase === 'preceding_specific' ? precedingTaxIds : [],
+      isCompound: taxableBase === 'gross_with_preceding',
+      isWithholding,
+      isDefault: taxDefault,
+      isActive: taxActive,
+    };
+    const validation = validateTaxRateInput(payload);
+    setTaxFieldErrors(validation.fieldErrors);
+    if (!validation.isValid) {
+      showError(new Error(validation.summaryErrors.join(' ')));
+      return;
+    }
+    setSaving(true);
+    try {
+      await repo.upsertTaxRate(snapshot.business.id, payload);
+      resetTaxForm();
+      await onRefresh();
+      showSuccess(editingTaxId ? 'Tax rate updated. Previously issued documents remain unchanged.' : 'Tax rate added.');
+    } catch (err) {
+      showError(err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleQuickTaxToggleActive = async (t: TaxRate) => {
     setSaving(true);
     try {
       await repo.upsertTaxRate(snapshot.business.id, {
-        name: taxName,
-        code: taxCode,
-        ratePercent: taxPercent,
-        taxType,
-        isDefault: taxDefault,
-        isActive: true,
+        id: t.id,
+        name: t.name,
+        code: t.code,
+        ratePercent: t.ratePercent,
+        taxCategory: t.taxCategory,
+        taxType: t.taxType,
+        taxableBase: t.taxableBase,
+        calculationOrder: t.calculationOrder,
+        precedingTaxIds: t.precedingTaxIds,
+        isCompound: t.isCompound,
+        isWithholding: t.isWithholding,
+        isDefault: t.isDefault,
+        isActive: !t.isActive,
       });
-      setTaxName('');
-      setTaxCode('');
-      setTaxPercent('0');
-      setTaxDefault(false);
       await onRefresh();
-      showSuccess('Tax rate saved.');
+      showSuccess(`${t.name} ${!t.isActive ? 'activated' : 'deactivated'}.`);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleQuickTaxSetDefault = async (t: TaxRate) => {
+    setSaving(true);
+    try {
+      await repo.upsertTaxRate(snapshot.business.id, {
+        id: t.id,
+        name: t.name,
+        code: t.code,
+        ratePercent: t.ratePercent,
+        taxCategory: t.taxCategory,
+        taxType: t.taxType,
+        taxableBase: t.taxableBase,
+        calculationOrder: t.calculationOrder,
+        precedingTaxIds: t.precedingTaxIds,
+        isCompound: t.isCompound,
+        isWithholding: t.isWithholding,
+        isDefault: !t.isDefault,
+        isActive: t.isActive,
+      });
+      await onRefresh();
+      showSuccess(!t.isDefault ? `${t.name} set as default tax.` : `Cleared default flag on ${t.name}.`);
     } catch (err) {
       showError(err);
     } finally {
@@ -283,15 +404,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             Configure business identity, currency precision, taxes, numbering sequences, branding &amp; document layouts, and optional modules.
           </p>
         </div>
-        {mode === 'demo' && onResetDemo ? (
-          <button
-            type="button"
-            onClick={onResetDemo}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Reset Demo Data
-          </button>
+        {mode === 'demo' ? (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <span className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+              Demo Storage: {demoStore.getStorageHealth().backend === 'indexeddb' ? 'IndexedDB Ready' : 'Memory Fallback'}
+            </span>
+            {onResetDemo ? (
+              <button
+                type="button"
+                onClick={onResetDemo}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset Demo Data
+              </button>
+            ) : null}
+          </div>
         ) : null}
       </div>
 
@@ -343,11 +471,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Business Name *</label>
               <input
                 type="text"
-                required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                className={`w-full rounded-lg border px-3 py-2 text-sm bg-white dark:bg-slate-950 ${
+                  profileFieldErrors.name ? 'border-red-500' : 'border-slate-200 dark:border-slate-700'
+                }`}
               />
+              {profileFieldErrors.name ? (
+                <p className="mt-1 text-[11px] text-red-600">{profileFieldErrors.name}</p>
+              ) : null}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Legal Name</label>
@@ -382,13 +514,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Email</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Email (optional)</label>
               <input
-                type="email"
+                type="text"
+                inputMode="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                className={`w-full rounded-lg border px-3 py-2 text-sm bg-white dark:bg-slate-950 ${
+                  profileFieldErrors.email ? 'border-red-500' : 'border-slate-200 dark:border-slate-700'
+                }`}
               />
+              {profileFieldErrors.email ? (
+                <p className="mt-1 text-[11px] text-red-600">{profileFieldErrors.email}</p>
+              ) : null}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Phone</label>
@@ -554,94 +692,287 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           {/* Tax Rates */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Configurable Tax Rates</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Configurable Tax Rates</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Configure VAT/GST, service taxes, additional compound levies, zero-rated/exempt rates, and withholding deductions. Editing a tax rate never mutates previously issued documents.
+                </p>
+              </div>
+              {editingTaxId ? (
+                <button
+                  type="button"
+                  onClick={resetTaxForm}
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  Cancel Edit
+                </button>
+              ) : null}
+            </div>
+
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
                   <tr>
-                    <th className="py-2 pr-4 font-medium">Code</th>
-                    <th className="py-2 pr-4 font-medium">Name</th>
-                    <th className="py-2 pr-4 font-medium">Type</th>
-                    <th className="py-2 pr-4 font-medium text-right">Rate (%)</th>
-                    <th className="py-2 font-medium">Default</th>
+                    <th className="py-2 pr-3 font-medium">Code</th>
+                    <th className="py-2 pr-3 font-medium">Name</th>
+                    <th className="py-2 pr-3 font-medium">Category</th>
+                    <th className="py-2 pr-3 font-medium">Calculation</th>
+                    <th className="py-2 pr-3 font-medium text-right">Order</th>
+                    <th className="py-2 pr-3 font-medium text-right">Rate (%)</th>
+                    <th className="py-2 pr-3 font-medium">Status</th>
+                    <th className="py-2 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {snapshot.taxRates.map((t) => (
-                    <tr key={t.id} className="h-10">
-                      <td className="pr-4 font-medium tabular-nums-mono">{t.code}</td>
-                      <td className="pr-4">{t.name}</td>
-                      <td className="pr-4 capitalize text-slate-600 dark:text-slate-400">{t.taxType}</td>
-                      <td className="pr-4 text-right tabular-nums-mono">{t.ratePercent}%</td>
-                      <td className="text-slate-600 dark:text-slate-400">{t.isDefault ? 'Default' : '—'}</td>
-                    </tr>
-                  ))}
+                  {[...snapshot.taxRates]
+                    .sort((a, b) => a.calculationOrder - b.calculationOrder || a.code.localeCompare(b.code))
+                    .map((t) => (
+                      <tr key={t.id} className={!t.isActive ? 'opacity-60' : ''}>
+                        <td className="py-2.5 pr-3 font-medium tabular-nums-mono whitespace-nowrap">
+                          {t.code}
+                          {t.isDefault ? (
+                            <span className="ml-1.5 rounded bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 px-1.5 py-0.5 text-[10px] text-blue-700 dark:text-blue-300">
+                              Default
+                            </span>
+                          ) : null}
+                        </td>
+                        <td className="py-2.5 pr-3">{t.name}</td>
+                        <td className="py-2.5 pr-3 capitalize text-slate-600 dark:text-slate-400">
+                          {t.taxCategory.replace('_', ' ')}
+                        </td>
+                        <td className="py-2.5 pr-3 text-slate-600 dark:text-slate-400">
+                          <span className="capitalize">{t.taxType}</span> ·{' '}
+                          <span className="text-[11px]">{t.taxableBase.replace(/_/g, ' ')}</span>
+                        </td>
+                        <td className="py-2.5 pr-3 text-right tabular-nums-mono">{t.calculationOrder}</td>
+                        <td className="py-2.5 pr-3 text-right tabular-nums-mono font-medium">
+                          {Number(t.ratePercent)}%
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <span
+                            className={`text-[11px] font-medium ${
+                              t.isActive ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500'
+                            }`}
+                          >
+                            {t.isActive ? 'Active' : 'Inactive'}
+                          </span>
+                        </td>
+                        <td className="py-2.5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              title="Edit tax rate"
+                              onClick={() => handleEditTaxRate(t)}
+                              className="p-1.5 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <Edit2 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title={t.isDefault ? 'Clear default tax' : 'Set as default tax'}
+                              disabled={saving}
+                              onClick={() => handleQuickTaxSetDefault(t)}
+                              className={`p-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 ${
+                                t.isDefault ? 'text-amber-500' : 'text-slate-400'
+                              }`}
+                            >
+                              <Star className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title={t.isActive ? 'Deactivate tax rate' : 'Activate tax rate'}
+                              disabled={saving}
+                              onClick={() => handleQuickTaxToggleActive(t)}
+                              className="p-1.5 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <Power className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
                 </tbody>
               </table>
             </div>
 
-            <form onSubmit={handleAddTaxRate} className="pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Tax Name</label>
-                <input
-                  type="text"
-                  required
-                  value={taxName}
-                  onChange={(e) => setTaxName(e.target.value)}
-                  placeholder="VAT Standard"
-                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
-                />
+            <form
+              onSubmit={handleSaveTaxRate}
+              noValidate
+              className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3"
+            >
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                {editingTaxId ? 'Edit Tax Rate' : 'Add Tax Rate'}
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Code</label>
-                <input
-                  type="text"
-                  required
-                  value={taxCode}
-                  onChange={(e) => setTaxCode(e.target.value)}
-                  placeholder="VAT-15"
-                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs uppercase"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-start">
+                <div className="lg:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Tax Name *</label>
+                  <input
+                    type="text"
+                    value={taxName}
+                    onChange={(e) => setTaxName(e.target.value)}
+                    placeholder="VAT Standard / WHT Services"
+                    className={`w-full rounded-lg border bg-white dark:bg-slate-950 px-3 py-2 text-xs ${
+                      taxFieldErrors.name ? 'border-red-500' : 'border-slate-200 dark:border-slate-700'
+                    }`}
+                  />
+                  {taxFieldErrors.name ? (
+                    <p className="mt-1 text-[11px] text-red-600">{taxFieldErrors.name}</p>
+                  ) : null}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Code *</label>
+                  <input
+                    type="text"
+                    value={taxCode}
+                    onChange={(e) => setTaxCode(e.target.value.toUpperCase())}
+                    placeholder="GST-18"
+                    className={`w-full rounded-lg border bg-white dark:bg-slate-950 px-3 py-2 text-xs uppercase ${
+                      taxFieldErrors.code ? 'border-red-500' : 'border-slate-200 dark:border-slate-700'
+                    }`}
+                  />
+                  {taxFieldErrors.code ? (
+                    <p className="mt-1 text-[11px] text-red-600">{taxFieldErrors.code}</p>
+                  ) : null}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Rate % *</label>
+                  <input
+                    type="number"
+                    step="0.0001"
+                    min="0"
+                    max="100"
+                    disabled={taxCategory === 'zero_rated' || taxCategory === 'exempt'}
+                    value={taxCategory === 'zero_rated' || taxCategory === 'exempt' ? '0' : taxPercent}
+                    onChange={(e) => setTaxPercent(e.target.value)}
+                    className={`w-full rounded-lg border bg-white dark:bg-slate-950 px-3 py-2 text-xs tabular-nums-mono disabled:opacity-60 ${
+                      taxFieldErrors.ratePercent ? 'border-red-500' : 'border-slate-200 dark:border-slate-700'
+                    }`}
+                  />
+                  {taxFieldErrors.ratePercent ? (
+                    <p className="mt-1 text-[11px] text-red-600">{taxFieldErrors.ratePercent}</p>
+                  ) : null}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Category</label>
+                  <select
+                    value={taxCategory}
+                    onChange={(e) => {
+                      const next = e.target.value as TaxCategory;
+                      setTaxCategory(next);
+                      if (next === 'withholding') setTaxType('withholding');
+                      else if (taxType === 'withholding') setTaxType('exclusive');
+                      if (next === 'zero_rated' || next === 'exempt') setTaxPercent('0');
+                    }}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+                  >
+                    <option value="standard">Standard</option>
+                    <option value="vat_gst">VAT / GST</option>
+                    <option value="service">Service Tax</option>
+                    <option value="additional">Additional / Surcharge</option>
+                    <option value="withholding">Withholding Deduction</option>
+                    <option value="zero_rated">Zero-Rated (0%)</option>
+                    <option value="exempt">Exempt (0%)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Behavior</label>
+                  <select
+                    value={taxType}
+                    disabled={taxCategory === 'withholding'}
+                    onChange={(e) => {
+                      const next = e.target.value as TaxType;
+                      setTaxType(next);
+                      if (next === 'withholding') setTaxCategory('withholding');
+                    }}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs disabled:opacity-60"
+                  >
+                    <option value="exclusive">Exclusive (Added)</option>
+                    <option value="inclusive">Inclusive (Backed Out)</option>
+                    <option value="withholding">Withholding (Deducted)</option>
+                  </select>
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Rate %</label>
-                <input
-                  type="number"
-                  step="0.0001"
-                  min="0"
-                  max="100"
-                  required
-                  value={taxPercent}
-                  onChange={(e) => setTaxPercent(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs tabular-nums-mono"
-                />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-center">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Taxable Base</label>
+                  <select
+                    value={taxableBase}
+                    onChange={(e) => setTaxableBase(e.target.value as TaxableBase)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+                  >
+                    <option value="line_net">Line Net Subtotal</option>
+                    <option value="gross_with_preceding">Compound (Subtotal + Preceding Taxes)</option>
+                    <option value="preceding_specific">Specific Preceding Taxes + Net</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Calculation Order</label>
+                  <input
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={taxOrder}
+                    onChange={(e) => setTaxOrder(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs tabular-nums-mono"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-4 pt-5 text-xs text-slate-700 dark:text-slate-300">
+                  <label className="flex items-center gap-1.5">
+                    <input type="checkbox" checked={taxDefault} onChange={(e) => setTaxDefault(e.target.checked)} />
+                    Default Tax
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input type="checkbox" checked={taxActive} onChange={(e) => setTaxActive(e.target.checked)} />
+                    Active
+                  </label>
+                </div>
+                <div className="pt-5 flex justify-end gap-2">
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-700 px-4 py-2 text-xs font-medium text-white disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {editingTaxId ? 'Update Tax Rate' : 'Add Tax Rate'}
+                  </button>
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Type</label>
-                <select
-                  value={taxType}
-                  onChange={(e) => setTaxType(e.target.value as TaxType)}
-                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
-                >
-                  <option value="exclusive">Exclusive</option>
-                  <option value="inclusive">Inclusive</option>
-                  <option value="withholding">Withholding</option>
-                </select>
-              </div>
-              <div className="flex items-center gap-2">
-                <label className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                  <input type="checkbox" checked={taxDefault} onChange={(e) => setTaxDefault(e.target.checked)} />
-                  Default
-                </label>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-700 px-3 py-2 text-xs font-medium text-white"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Add
-                </button>
-              </div>
+
+              {taxableBase === 'preceding_specific' ? (
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-2">
+                  <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Select Preceding Taxes Included in Base *
+                  </div>
+                  <div className="flex flex-wrap gap-3 text-xs">
+                    {snapshot.taxRates
+                      .filter((t) => t.id !== editingTaxId)
+                      .map((t) => {
+                        const checked = precedingTaxIds.includes(t.id);
+                        return (
+                          <label key={t.id} className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) =>
+                                setPrecedingTaxIds((prev) =>
+                                  e.target.checked ? [...prev, t.id] : prev.filter((id) => id !== t.id),
+                                )
+                              }
+                            />
+                            <span>
+                              {t.code} ({Number(t.ratePercent)}%)
+                            </span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                  {taxFieldErrors.precedingTaxIds ? (
+                    <p className="text-[11px] text-red-600">{taxFieldErrors.precedingTaxIds}</p>
+                  ) : null}
+                </div>
+              ) : null}
             </form>
           </div>
         </div>

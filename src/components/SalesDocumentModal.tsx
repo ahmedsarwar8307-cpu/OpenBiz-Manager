@@ -1,8 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import Decimal from 'decimal.js';
 import { Lock, Plus, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
 import type { OpenBizRepository } from '../data/repository';
 import { CURRENCIES, formatCurrency } from '../lib/currency';
 import { calculateDocumentTotals } from '../lib/salesMath';
+import { validateSalesDocumentForm } from '../lib/validation';
+import {
+  LineTaxesEditor,
+  resolveInitialLineTaxes,
+  syncLineLegacyTaxFields,
+  taxRateToLineTaxInput,
+} from './LineTaxesEditor';
 import type {
   BusinessWorkspaceSnapshot,
   DiscountType,
@@ -16,6 +24,7 @@ import type {
   QuotationInput,
   SalesDocumentType,
   SalesLineItemInput,
+  SalesLineItemTaxInput,
   Salesperson,
   TaxRate,
 } from '../types/openbiz';
@@ -36,7 +45,9 @@ function addDays(dateIso: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-function makeBlankLine(defaultTax?: TaxRate): SalesLineItemInput {
+function makeBlankLine(defaultTaxes: TaxRate[]): SalesLineItemInput {
+  const taxInputs = defaultTaxes.map(taxRateToLineTaxInput);
+  const synced = syncLineLegacyTaxFields(taxInputs);
   return {
     productId: null,
     itemType: 'product',
@@ -48,10 +59,7 @@ function makeBlankLine(defaultTax?: TaxRate): SalesLineItemInput {
     unitPrice: '0',
     discountType: 'none',
     discountValue: '0',
-    taxRateId: defaultTax?.id ?? null,
-    taxRateName: defaultTax?.name ?? null,
-    taxType: defaultTax?.taxType ?? 'exclusive',
-    taxRatePercent: defaultTax?.ratePercent ?? '0',
+    ...synced,
   };
 }
 
@@ -65,9 +73,15 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
 }) => {
   const today = new Date().toISOString().slice(0, 10);
   const salespeopleEnabled = snapshot.modules.some((m) => m.moduleKey === 'salespeople' && m.isEnabled);
-  const activeTaxRates = useMemo(() => snapshot.taxRates.filter((t) => t.isActive), [snapshot.taxRates]);
-  const defaultTax = useMemo(
-    () => activeTaxRates.find((t) => t.isDefault) ?? activeTaxRates[0],
+  const activeTaxRates = useMemo(
+    () =>
+      snapshot.taxRates
+        .filter((t) => t.isActive)
+        .sort((a, b) => a.calculationOrder - b.calculationOrder || a.name.localeCompare(b.name)),
+    [snapshot.taxRates],
+  );
+  const defaultTaxes = useMemo(
+    () => activeTaxRates.filter((t) => t.isDefault),
     [activeTaxRates],
   );
   const availableTemplates = useMemo(
@@ -128,27 +142,29 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
   );
   const [items, setItems] = useState<SalesLineItemInput[]>(() =>
     existingDocument && existingDocument.items.length > 0
-      ? existingDocument.items.map((it) => ({
-          productId: it.productId,
-          itemType: it.itemType,
-          sku: it.sku,
-          description: it.description,
-          quantity: it.quantity,
-          unitId: it.unitId,
-          unitSymbol: it.unitSymbol,
-          unitPrice: it.unitPrice,
-          discountType: it.discountType,
-          discountValue: it.discountValue,
-          taxRateId: it.taxRateId,
-          taxRateName: it.taxRateName,
-          taxType: it.taxType,
-          taxRatePercent: it.taxRatePercent,
-        }))
-      : [makeBlankLine(defaultTax)],
+      ? existingDocument.items.map((it) => {
+          const taxes = resolveInitialLineTaxes(it, snapshot.taxRates);
+          return {
+            productId: it.productId,
+            itemType: it.itemType,
+            sku: it.sku,
+            description: it.description,
+            quantity: it.quantity,
+            unitId: it.unitId,
+            unitSymbol: it.unitSymbol,
+            unitPrice: it.unitPrice,
+            discountType: it.discountType,
+            discountValue: it.discountValue,
+            ...syncLineLegacyTaxFields(taxes),
+          };
+        })
+      : [makeBlankLine(defaultTaxes)],
   );
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [summaryErrors, setSummaryErrors] = useState<string[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -194,8 +210,18 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
     };
   }, [repo, snapshot.business.id, salespeopleEnabled, existingDocument, documentType, today]);
 
+  const clearFieldError = (key: string) => {
+    setFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
   const handleCustomerChange = (nextPartyId: string) => {
     setPartyId(nextPartyId);
+    clearFieldError('partyId');
     const selected = customers.find((c) => c.id === nextPartyId);
     if (!selected) return;
     if (!existingDocument) {
@@ -219,7 +245,18 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
     const prod = catalog.find((p) => p.id === prodId);
     if (!prod) return;
     const unit = snapshot.units.find((u) => u.id === prod.unitId);
-    const tax = snapshot.taxRates.find((t) => t.id === prod.defaultTaxRateId) ?? defaultTax;
+    const configuredIds =
+      prod.defaultTaxRateIds && prod.defaultTaxRateIds.length > 0
+        ? prod.defaultTaxRateIds
+        : prod.defaultTaxRateId
+          ? [prod.defaultTaxRateId]
+          : [];
+    const prodTaxes = configuredIds
+      .map((tid) => activeTaxRates.find((t) => t.id === tid))
+      .filter((t): t is TaxRate => Boolean(t));
+    const resolvedTaxes = prodTaxes.length > 0 ? prodTaxes : defaultTaxes;
+    const synced = syncLineLegacyTaxFields(resolvedTaxes.map(taxRateToLineTaxInput));
+
     updateLine(idx, {
       productId: prod.id,
       itemType: prod.itemType,
@@ -228,38 +265,22 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
       unitId: prod.unitId,
       unitSymbol: unit?.symbol ?? 'pcs',
       unitPrice: prod.defaultPrice,
-      taxRateId: tax?.id ?? null,
-      taxRateName: tax?.name ?? null,
-      taxType: tax?.taxType ?? 'exclusive',
-      taxRatePercent: tax?.ratePercent ?? '0',
+      ...synced,
     });
+    clearFieldError(`item_${idx}_description`);
+    clearFieldError(`item_${idx}_unitPrice`);
   };
 
-  const handleSelectLineTax = (idx: number, taxId: string) => {
-    if (!taxId) {
-      updateLine(idx, {
-        taxRateId: null,
-        taxRateName: 'No Tax',
-        taxType: 'exclusive',
-        taxRatePercent: '0',
-      });
-      return;
-    }
-    const tax = activeTaxRates.find((t) => t.id === taxId);
-    if (!tax) return;
-    updateLine(idx, {
-      taxRateId: tax.id,
-      taxRateName: tax.name,
-      taxType: tax.taxType,
-      taxRatePercent: tax.ratePercent,
-    });
+  const handleChangeLineTaxes = (idx: number, nextTaxes: SalesLineItemTaxInput[]) => {
+    updateLine(idx, syncLineLegacyTaxFields(nextTaxes));
+    clearFieldError(`item_${idx}_taxes`);
   };
 
   const updateLine = (idx: number, patch: Partial<SalesLineItemInput>) => {
     setItems((prev) => prev.map((line, i) => (i === idx ? { ...line, ...patch } : line)));
   };
 
-  const addLine = () => setItems((prev) => [...prev, makeBlankLine(defaultTax)]);
+  const addLine = () => setItems((prev) => [...prev, makeBlankLine(defaultTaxes)]);
   const removeLine = (idx: number) =>
     setItems((prev) => (prev.length <= 1 ? prev : prev.filter((_, i) => i !== idx)));
 
@@ -291,40 +312,46 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
 
   const handleSubmit = async (issueImmediately: boolean) => {
     setError(null);
-    let resolvedPartyId: string | null = null;
-    let resolvedRecipient: OneTimeRecipientSnapshot | null = null;
+    const resolvedPartyId = recipientMode === 'existing' ? (partyId || null) : null;
+    const resolvedRecipient: OneTimeRecipientSnapshot | null =
+      recipientMode === 'one_time'
+        ? {
+            displayName: oneTimeName.trim(),
+            legalName: oneTimeLegalName.trim() || null,
+            phone: oneTimePhone.trim() || null,
+            email: oneTimeEmail.trim() || null,
+            billingAddress: oneTimeAddress.trim() || null,
+            taxId: oneTimeTaxId.trim() || null,
+          }
+        : null;
 
-    if (recipientMode === 'existing') {
-      if (!partyId) {
-        setError('Select an existing customer or switch to One-Time Recipient.');
-        return;
-      }
-      resolvedPartyId = partyId;
-    } else {
-      if (!oneTimeName.trim()) {
-        setError('Enter the one-time recipient name before saving.');
-        return;
-      }
-      resolvedRecipient = {
-        displayName: oneTimeName.trim(),
-        legalName: oneTimeLegalName.trim() || null,
-        phone: oneTimePhone.trim() || null,
-        email: oneTimeEmail.trim() || null,
-        billingAddress: oneTimeAddress.trim() || null,
-        taxId: oneTimeTaxId.trim() || null,
-      };
-    }
+    const effectiveRate = transactionCurrency === snapshot.business.defaultCurrency ? '1' : exchangeRate;
+    const validation = validateSalesDocumentForm({
+      documentType,
+      recipientMode: recipientMode === 'existing' ? 'customer' : 'one_time',
+      partyId: resolvedPartyId,
+      recipientSnapshot: resolvedRecipient,
+      issueDate,
+      secondaryDate: secondaryDate || null,
+      transactionCurrency,
+      baseCurrency: snapshot.business.defaultCurrency,
+      exchangeRate: effectiveRate,
+      items,
+    });
 
-    if (items.some((it) => !it.description.trim())) {
-      setError('Every line item requires a description.');
+    if (!validation.isValid) {
+      setFieldErrors(validation.fieldErrors);
+      setSummaryErrors(validation.summaryErrors);
       return;
     }
     if (previewCalc.calcError) {
-      setError(previewCalc.calcError);
+      setFieldErrors({});
+      setSummaryErrors([previewCalc.calcError]);
       return;
     }
 
-    const effectiveRate = transactionCurrency === snapshot.business.defaultCurrency ? '1' : exchangeRate;
+    setFieldErrors({});
+    setSummaryErrors([]);
     setSubmitting(true);
     try {
       if (documentType === 'quotation') {
@@ -378,6 +405,8 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
     ? `Edit Draft ${documentType === 'invoice' ? 'Invoice' : 'Quotation'}`
     : `New ${documentType === 'invoice' ? 'Invoice' : 'Quotation'}`;
 
+  const withholdingDec = previewCalc.totals ? new Decimal(previewCalc.totals.withholdingTotal || 0) : new Decimal(0);
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
       <div className="w-full max-w-5xl max-h-[92vh] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col">
@@ -386,7 +415,7 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">{title}</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {snapshot.business.name} · Issuing locks totals, recipient snapshot, and numbering atomically.
+              {snapshot.business.name} · Issuing locks totals, multi-tax snapshots, recipient snapshot, and numbering atomically.
             </p>
           </div>
           <button
@@ -407,6 +436,17 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
             </div>
           ) : null}
 
+          {summaryErrors.length > 0 ? (
+            <div role="alert" className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/60 px-4 py-3 text-xs text-red-700 dark:text-red-300 space-y-1">
+              <div className="font-semibold">Please fix the following before saving:</div>
+              <ul className="list-disc pl-4 space-y-0.5">
+                {summaryErrors.map((msg, i) => (
+                  <li key={i}>{msg}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
           {loadingMaster ? (
             <div className="py-8 text-center text-xs text-slate-500">Loading customers and catalog...</div>
           ) : (
@@ -424,7 +464,11 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                     <button
                       type="button"
                       disabled={customers.length === 0}
-                      onClick={() => setRecipientMode('existing')}
+                      onClick={() => {
+                        setRecipientMode('existing');
+                        clearFieldError('recipientDisplayName');
+                        clearFieldError('recipientEmail');
+                      }}
                       className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors disabled:opacity-40 ${
                         recipientMode === 'existing'
                           ? 'bg-slate-900 dark:bg-blue-600 text-white'
@@ -436,7 +480,10 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setRecipientMode('one_time')}
+                      onClick={() => {
+                        setRecipientMode('one_time');
+                        clearFieldError('partyId');
+                      }}
                       className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors ${
                         recipientMode === 'one_time'
                           ? 'bg-slate-900 dark:bg-blue-600 text-white'
@@ -455,7 +502,11 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                     <select
                       value={partyId}
                       onChange={(e) => handleCustomerChange(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      className={`w-full rounded-lg border bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 ${
+                        fieldErrors.partyId
+                          ? 'border-red-500 dark:border-red-500'
+                          : 'border-slate-200 dark:border-slate-700'
+                      }`}
                     >
                       <option value="">Select customer...</option>
                       {customers.map((c) => (
@@ -464,6 +515,9 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                         </option>
                       ))}
                     </select>
+                    {fieldErrors.partyId ? (
+                      <p className="text-[11px] text-red-600 dark:text-red-400">{fieldErrors.partyId}</p>
+                    ) : null}
                   </label>
                 ) : (
                   <div className="space-y-3">
@@ -473,18 +527,28 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                         <input
                           type="text"
                           value={oneTimeName}
-                          onChange={(e) => setOneTimeName(e.target.value)}
+                          onChange={(e) => {
+                            setOneTimeName(e.target.value);
+                            clearFieldError('recipientDisplayName');
+                          }}
                           placeholder="e.g., Horizon Event Planners"
-                          className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                          className={`w-full rounded-lg border bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 ${
+                            fieldErrors.recipientDisplayName
+                              ? 'border-red-500 dark:border-red-500'
+                              : 'border-slate-200 dark:border-slate-700'
+                          }`}
                         />
+                        {fieldErrors.recipientDisplayName ? (
+                          <p className="text-[11px] text-red-600 dark:text-red-400">{fieldErrors.recipientDisplayName}</p>
+                        ) : null}
                       </label>
                       <label className="block space-y-1">
-                        <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Company / Legal Name (optional)</span>
+                        <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Company / Legal Name</span>
                         <input
                           type="text"
                           value={oneTimeLegalName}
                           onChange={(e) => setOneTimeLegalName(e.target.value)}
-                          placeholder="Registered or company name"
+                          placeholder="Registered or company name (optional)"
                           className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
                         />
                       </label>
@@ -494,7 +558,7 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                           type="text"
                           value={oneTimePhone}
                           onChange={(e) => setOneTimePhone(e.target.value)}
-                          placeholder="+92 300 0000000"
+                          placeholder="Optional phone number"
                           className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
                         />
                       </label>
@@ -503,10 +567,20 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                         <input
                           type="email"
                           value={oneTimeEmail}
-                          onChange={(e) => setOneTimeEmail(e.target.value)}
-                          placeholder="contact@example.com"
-                          className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                          onChange={(e) => {
+                            setOneTimeEmail(e.target.value);
+                            clearFieldError('recipientEmail');
+                          }}
+                          placeholder="contact@example.com (optional)"
+                          className={`w-full rounded-lg border bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 ${
+                            fieldErrors.recipientEmail
+                              ? 'border-red-500 dark:border-red-500'
+                              : 'border-slate-200 dark:border-slate-700'
+                          }`}
                         />
+                        {fieldErrors.recipientEmail ? (
+                          <p className="text-[11px] text-red-600 dark:text-red-400">{fieldErrors.recipientEmail}</p>
+                        ) : null}
                       </label>
                       <label className="block space-y-1">
                         <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Billing / Street Address</span>
@@ -514,23 +588,23 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                           type="text"
                           value={oneTimeAddress}
                           onChange={(e) => setOneTimeAddress(e.target.value)}
-                          placeholder="Street address, city, postal code"
+                          placeholder="Street address, city, postal code (optional)"
                           className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
                         />
                       </label>
                       <label className="block space-y-1">
-                        <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Tax ID / Registration (optional)</span>
+                        <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Tax ID / Registration</span>
                         <input
                           type="text"
                           value={oneTimeTaxId}
                           onChange={(e) => setOneTimeTaxId(e.target.value)}
-                          placeholder="NTN / VAT / EIN"
+                          placeholder="NTN / VAT / EIN (optional)"
                           className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
                         />
                       </label>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Stored on this {documentType} only — no permanent customer record will be created unless you explicitly click &quot;Save as Customer&quot; later.
+                      Stored on this {documentType} only — you can record payments directly against this {documentType === 'invoice' ? 'invoice' : 'converted invoice'} or optionally save as a permanent customer later.
                     </p>
                   </div>
                 )}
@@ -538,15 +612,25 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
 
               {/* Document Header Fields */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-
                 <label className="block space-y-1">
                   <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Issue Date *</span>
                   <input
                     type="date"
                     value={issueDate}
-                    onChange={(e) => setIssueDate(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                    onChange={(e) => {
+                      setIssueDate(e.target.value);
+                      clearFieldError('issueDate');
+                      clearFieldError('secondaryDate');
+                    }}
+                    className={`w-full rounded-lg border bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 ${
+                      fieldErrors.issueDate
+                        ? 'border-red-500 dark:border-red-500'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
                   />
+                  {fieldErrors.issueDate ? (
+                    <p className="text-[11px] text-red-600 dark:text-red-400">{fieldErrors.issueDate}</p>
+                  ) : null}
                 </label>
 
                 <label className="block space-y-1">
@@ -556,9 +640,19 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                   <input
                     type="date"
                     value={secondaryDate}
-                    onChange={(e) => setSecondaryDate(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                    onChange={(e) => {
+                      setSecondaryDate(e.target.value);
+                      clearFieldError('secondaryDate');
+                    }}
+                    className={`w-full rounded-lg border bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 ${
+                      fieldErrors.secondaryDate
+                        ? 'border-red-500 dark:border-red-500'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
                   />
+                  {fieldErrors.secondaryDate ? (
+                    <p className="text-[11px] text-red-600 dark:text-red-400">{fieldErrors.secondaryDate}</p>
+                  ) : null}
                 </label>
 
                 <label className="block space-y-1">
@@ -569,6 +663,7 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                       setTransactionCurrency(e.target.value);
                       if (e.target.value === snapshot.business.defaultCurrency) {
                         setExchangeRate('1');
+                        clearFieldError('exchangeRate');
                       }
                     }}
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
@@ -584,16 +679,26 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                 {transactionCurrency !== snapshot.business.defaultCurrency ? (
                   <label className="block space-y-1">
                     <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Exchange Rate (1 {transactionCurrency} = ? {snapshot.business.defaultCurrency})
+                      Exchange Rate (1 {transactionCurrency} = ? {snapshot.business.defaultCurrency}) *
                     </span>
                     <input
                       type="number"
                       step="0.000001"
                       min="0.000001"
                       value={exchangeRate}
-                      onChange={(e) => setExchangeRate(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 tabular-nums-mono"
+                      onChange={(e) => {
+                        setExchangeRate(e.target.value);
+                        clearFieldError('exchangeRate');
+                      }}
+                      className={`w-full rounded-lg border bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 tabular-nums-mono ${
+                        fieldErrors.exchangeRate
+                          ? 'border-red-500 dark:border-red-500'
+                          : 'border-slate-200 dark:border-slate-700'
+                      }`}
                     />
+                    {fieldErrors.exchangeRate ? (
+                      <p className="text-[11px] text-red-600 dark:text-red-400">{fieldErrors.exchangeRate}</p>
+                    ) : null}
                   </label>
                 ) : null}
 
@@ -637,7 +742,7 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    Line Items
+                    Line Items &amp; Multi-Tax Breakdown
                   </h3>
                   <button
                     type="button"
@@ -648,6 +753,10 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                     Add Line Item
                   </button>
                 </div>
+
+                {fieldErrors.items ? (
+                  <p className="text-[11px] text-red-600 dark:text-red-400">{fieldErrors.items}</p>
+                ) : null}
 
                 <div className="space-y-3">
                   {items.map((line, idx) => {
@@ -660,7 +769,7 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                         <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
                           <label className="md:col-span-4 block space-y-1">
                             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                              Catalog Item (optional)
+                              Catalog Item
                             </span>
                             <select
                               value={line.productId ?? ''}
@@ -696,10 +805,22 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                             <input
                               type="text"
                               value={line.description}
-                              onChange={(e) => updateLine(idx, { description: e.target.value })}
+                              onChange={(e) => {
+                                updateLine(idx, { description: e.target.value });
+                                clearFieldError(`item_${idx}_description`);
+                              }}
                               placeholder="Item or service description"
-                              className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                              className={`w-full rounded-md border bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 ${
+                                fieldErrors[`item_${idx}_description`]
+                                  ? 'border-red-500 dark:border-red-500'
+                                  : 'border-slate-200 dark:border-slate-700'
+                              }`}
                             />
+                            {fieldErrors[`item_${idx}_description`] ? (
+                              <p className="text-[11px] text-red-600 dark:text-red-400">
+                                {fieldErrors[`item_${idx}_description`]}
+                              </p>
+                            ) : null}
                           </label>
 
                           <div className="md:col-span-1 flex items-end justify-end">
@@ -715,17 +836,29 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 items-end">
+                        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 items-start">
                           <label className="block space-y-1">
-                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Qty</span>
+                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Qty *</span>
                             <input
                               type="number"
                               step="0.001"
                               min="0.0001"
                               value={line.quantity}
-                              onChange={(e) => updateLine(idx, { quantity: e.target.value })}
-                              className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 tabular-nums-mono"
+                              onChange={(e) => {
+                                updateLine(idx, { quantity: e.target.value });
+                                clearFieldError(`item_${idx}_quantity`);
+                              }}
+                              className={`w-full rounded-md border bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 tabular-nums-mono ${
+                                fieldErrors[`item_${idx}_quantity`]
+                                  ? 'border-red-500 dark:border-red-500'
+                                  : 'border-slate-200 dark:border-slate-700'
+                              }`}
                             />
+                            {fieldErrors[`item_${idx}_quantity`] ? (
+                              <p className="text-[11px] text-red-600 dark:text-red-400">
+                                {fieldErrors[`item_${idx}_quantity`]}
+                              </p>
+                            ) : null}
                           </label>
 
                           <label className="block space-y-1">
@@ -741,16 +874,28 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
 
                           <label className="block space-y-1">
                             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                              Unit Price ({transactionCurrency})
+                              Unit Price ({transactionCurrency}) *
                             </span>
                             <input
                               type="number"
                               step="0.0001"
                               min="0"
                               value={line.unitPrice}
-                              onChange={(e) => updateLine(idx, { unitPrice: e.target.value })}
-                              className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 tabular-nums-mono"
+                              onChange={(e) => {
+                                updateLine(idx, { unitPrice: e.target.value });
+                                clearFieldError(`item_${idx}_unitPrice`);
+                              }}
+                              className={`w-full rounded-md border bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 tabular-nums-mono ${
+                                fieldErrors[`item_${idx}_unitPrice`]
+                                  ? 'border-red-500 dark:border-red-500'
+                                  : 'border-slate-200 dark:border-slate-700'
+                              }`}
                             />
+                            {fieldErrors[`item_${idx}_unitPrice`] ? (
+                              <p className="text-[11px] text-red-600 dark:text-red-400">
+                                {fieldErrors[`item_${idx}_unitPrice`]}
+                              </p>
+                            ) : null}
                           </label>
 
                           <label className="block space-y-1">
@@ -758,7 +903,10 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                             <div className="flex gap-1">
                               <select
                                 value={line.discountType}
-                                onChange={(e) => updateLine(idx, { discountType: e.target.value as DiscountType })}
+                                onChange={(e) => {
+                                  updateLine(idx, { discountType: e.target.value as DiscountType });
+                                  clearFieldError(`item_${idx}_discountValue`);
+                                }}
                                 className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-1.5 text-[11px] text-slate-900 dark:text-slate-100"
                               >
                                 <option value="none">None</option>
@@ -771,31 +919,39 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                                 min="0"
                                 disabled={line.discountType === 'none'}
                                 value={line.discountType === 'none' ? '0' : line.discountValue}
-                                onChange={(e) => updateLine(idx, { discountValue: e.target.value })}
-                                className="w-full min-w-0 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100 tabular-nums-mono disabled:opacity-50"
+                                onChange={(e) => {
+                                  updateLine(idx, { discountValue: e.target.value });
+                                  clearFieldError(`item_${idx}_discountValue`);
+                                }}
+                                className={`w-full min-w-0 rounded-md border bg-white dark:bg-slate-900 px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100 tabular-nums-mono disabled:opacity-50 ${
+                                  fieldErrors[`item_${idx}_discountValue`]
+                                    ? 'border-red-500 dark:border-red-500'
+                                    : 'border-slate-200 dark:border-slate-700'
+                                }`}
                               />
                             </div>
-                          </label>
-
-                          <label className="block space-y-1">
-                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Tax Rate</span>
-                            <select
-                              value={line.taxRateId ?? ''}
-                              onChange={(e) => handleSelectLineTax(idx, e.target.value)}
-                              className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                            >
-                              <option value="">0% (No Tax)</option>
-                              {activeTaxRates.map((t) => (
-                                <option key={t.id} value={t.id}>
-                                  {t.code} ({Number(t.ratePercent)}% {t.taxType})
-                                </option>
-                              ))}
-                            </select>
+                            {fieldErrors[`item_${idx}_discountValue`] ? (
+                              <p className="text-[11px] text-red-600 dark:text-red-400">
+                                {fieldErrors[`item_${idx}_discountValue`]}
+                              </p>
+                            ) : null}
                           </label>
 
                           <div className="text-right">
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">Line Total</div>
-                            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono py-1">
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">Taxable Net</div>
+                            <div className="text-xs font-medium text-slate-700 dark:text-slate-300 tabular-nums-mono py-1.5">
+                              {calcLine
+                                ? formatCurrency(calcLine.lineSubtotal, transactionCurrency, {
+                                    decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                                    roundingMode: snapshot.settings.roundingMode,
+                                  })
+                                : '—'}
+                            </div>
+                          </div>
+
+                          <div className="text-right">
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">Line Payable</div>
+                            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono py-1.5">
                               {calcLine
                                 ? formatCurrency(calcLine.lineTotal, transactionCurrency, {
                                     decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
@@ -805,6 +961,18 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                             </div>
                           </div>
                         </div>
+
+                        <LineTaxesEditor
+                          lineIndex={idx}
+                          taxes={line.taxes ?? []}
+                          activeTaxRates={activeTaxRates}
+                          calculatedTaxes={calcLine?.taxes}
+                          transactionCurrency={transactionCurrency}
+                          decimalPlacesOverride={snapshot.settings.decimalPlacesOverride}
+                          roundingMode={snapshot.settings.roundingMode}
+                          error={fieldErrors[`item_${idx}_taxes`]}
+                          onChangeTaxes={(nextTaxes) => handleChangeLineTaxes(idx, nextTaxes)}
+                        />
                       </div>
                     );
                   })}
@@ -858,12 +1026,31 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                         : '—'}
                     </span>
                   </div>
+                  <div className="flex justify-between text-slate-700 dark:text-slate-300 font-medium">
+                    <span>Taxable Amount</span>
+                    <span className="tabular-nums-mono">
+                      {previewCalc.totals
+                        ? formatCurrency(previewCalc.totals.taxableAmount, transactionCurrency, {
+                            decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                            roundingMode: snapshot.settings.roundingMode,
+                          })
+                        : '—'}
+                    </span>
+                  </div>
                   {previewCalc.totals?.taxLines.map((tl, i) => (
                     <div key={i} className="flex justify-between text-slate-600 dark:text-slate-400">
                       <span>
-                        {tl.taxName} ({Number(tl.ratePercent)}% {tl.taxType})
+                        {tl.taxName} ({Number(tl.ratePercent)}%{' '}
+                        {tl.isWithholding
+                          ? 'WHT'
+                          : tl.taxCategory === 'zero_rated'
+                            ? 'Zero-Rated'
+                            : tl.taxCategory === 'exempt'
+                              ? 'Exempt'
+                              : tl.taxType}
+                        {tl.isCompound ? ', Compound' : ''})
                       </span>
-                      <span className="tabular-nums-mono">
+                      <span className={`tabular-nums-mono ${tl.isWithholding ? 'text-amber-700 dark:text-amber-400' : ''}`}>
                         {formatCurrency(tl.taxAmount, transactionCurrency, {
                           decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
                           roundingMode: snapshot.settings.roundingMode,
@@ -871,8 +1058,42 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                       </span>
                     </div>
                   ))}
+                  <div className="flex justify-between text-slate-700 dark:text-slate-300 border-t border-slate-200/70 dark:border-slate-800/70 pt-1.5">
+                    <span>Total Additional Taxes</span>
+                    <span className="tabular-nums-mono">
+                      {previewCalc.totals
+                        ? formatCurrency(previewCalc.totals.additionalTaxTotal, transactionCurrency, {
+                            decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                            roundingMode: snapshot.settings.roundingMode,
+                          })
+                        : '—'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-slate-800 dark:text-slate-200 font-medium">
+                    <span>Gross Amount</span>
+                    <span className="tabular-nums-mono">
+                      {previewCalc.totals
+                        ? formatCurrency(previewCalc.totals.grossTotal, transactionCurrency, {
+                            decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                            roundingMode: snapshot.settings.roundingMode,
+                          })
+                        : '—'}
+                    </span>
+                  </div>
+                  {withholdingDec.gt(0) && previewCalc.totals ? (
+                    <div className="flex justify-between text-amber-700 dark:text-amber-400 font-medium">
+                      <span>Withholding Deductions</span>
+                      <span className="tabular-nums-mono">
+                        -
+                        {formatCurrency(previewCalc.totals.withholdingTotal, transactionCurrency, {
+                          decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                          roundingMode: snapshot.settings.roundingMode,
+                        })}
+                      </span>
+                    </div>
+                  ) : null}
                   <div className="flex justify-between border-t border-slate-200 dark:border-slate-800 pt-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    <span>Grand Total</span>
+                    <span>Final Amount Payable</span>
                     <span className="tabular-nums-mono">
                       {previewCalc.totals
                         ? formatCurrency(previewCalc.totals.grandTotal, transactionCurrency, {

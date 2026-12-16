@@ -210,7 +210,22 @@ export const QuotationsView: React.FC<QuotationsViewProps> = ({
     if (!result) return;
     exportRowsToCsv(
       `quotations-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
-      ['Document Number', 'Status', 'Recipient', 'Client Type', 'Issue Date', 'Valid Until', 'Currency', 'Subtotal', 'Discount', 'Tax', 'Grand Total'],
+      [
+        'Document Number',
+        'Status',
+        'Recipient',
+        'Client Type',
+        'Issue Date',
+        'Valid Until',
+        'Currency',
+        'Subtotal',
+        'Discount',
+        'Taxable Amount',
+        'Additional Taxes',
+        'Gross Amount',
+        'Withholding Deductions',
+        'Final Amount Payable',
+      ],
       result.items.map((q) => [
         q.documentNumber ?? 'DRAFT',
         q.status,
@@ -221,7 +236,10 @@ export const QuotationsView: React.FC<QuotationsViewProps> = ({
         q.transactionCurrency,
         q.subtotal,
         q.discountTotal,
-        q.taxTotal,
+        q.taxableAmount ?? q.subtotal,
+        q.additionalTaxTotal ?? q.taxTotal,
+        q.grossTotal ?? q.grandTotal,
+        q.withholdingTotal ?? '0',
         q.grandTotal,
       ]),
     );

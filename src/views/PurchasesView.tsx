@@ -523,7 +523,12 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
         'Lifecycle Status',
         'Payment Status',
         'Currency',
-        'Grand Total',
+        'Subtotal',
+        'Taxable Amount',
+        'Additional Taxes',
+        'Gross Amount',
+        'Withholding',
+        'Final Payable',
         'Net Paid',
         'Balance Due',
       ],
@@ -538,6 +543,11 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
           b.status,
           bal?.paymentStatus ?? b.status,
           b.transactionCurrency,
+          b.subtotal,
+          b.taxableAmount ?? b.subtotal,
+          b.additionalTaxTotal ?? b.taxTotal,
+          b.grossTotal ?? b.grandTotal,
+          b.withholdingTotal ?? '0',
           b.grandTotal,
           bal?.netAmountPaid ?? '0',
           bal?.balanceDue ?? b.grandTotal,
@@ -1271,7 +1281,17 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                         {formatCurrency(it.unitCost, viewingBill.transactionCurrency)}
                       </td>
                       <td className="py-2 px-3 text-right tabular-nums-mono">
-                        {formatCurrency(it.lineTaxAmount, viewingBill.transactionCurrency)}
+                        {it.taxes && it.taxes.length > 0 ? (
+                          <div className="space-y-0.5">
+                            {it.taxes.map((t) => (
+                              <div key={`${it.id}-${t.sortOrder}-${t.taxName}`} className="text-[11px]">
+                                {t.taxName} ({t.ratePercent}%{t.isWithholding ? ' WHT' : ''})
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          formatCurrency(it.lineTaxAmount, viewingBill.transactionCurrency)
+                        )}
                       </td>
                       <td className="py-2 px-3 text-right font-medium tabular-nums-mono">
                         {formatCurrency(it.lineTotal, viewingBill.transactionCurrency)}
@@ -1281,20 +1301,53 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                 </tbody>
               </table>
             </div>
-            <div className="flex flex-wrap items-center justify-between text-xs pt-2">
+            <div className="flex flex-wrap items-start justify-between gap-4 text-xs pt-2">
               <div className="text-slate-500">
                 Issue Date: {viewingBill.issueDate} · Due Date: {viewingBill.dueDate ?? '—'}
               </div>
-              <div className="space-y-1 text-right tabular-nums-mono">
-                <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">
-                  Grand Total: {formatCurrency(viewingBill.grandTotal, viewingBill.transactionCurrency)}
+              <div className="w-full sm:w-72 space-y-1 text-right tabular-nums-mono">
+                <div className="flex justify-between text-slate-600 dark:text-slate-400">
+                  <span>Subtotal</span>
+                  <span>{formatCurrency(viewingBill.subtotal, viewingBill.transactionCurrency)}</span>
                 </div>
-                <div className="text-slate-600 dark:text-slate-400">
-                  Balance Due:{' '}
-                  {formatCurrency(
-                    billBalances[viewingBill.id]?.balanceDue ?? viewingBill.grandTotal,
-                    viewingBill.transactionCurrency,
-                  )}
+                {new Decimal(viewingBill.discountTotal || 0).gt(0) ? (
+                  <div className="flex justify-between text-slate-600 dark:text-slate-400">
+                    <span>Discount</span>
+                    <span>-{formatCurrency(viewingBill.discountTotal, viewingBill.transactionCurrency)}</span>
+                  </div>
+                ) : null}
+                <div className="flex justify-between text-slate-600 dark:text-slate-400">
+                  <span>Taxable Amount</span>
+                  <span>{formatCurrency(viewingBill.taxableAmount ?? viewingBill.subtotal, viewingBill.transactionCurrency)}</span>
+                </div>
+                {viewingBill.taxLines.filter((t) => !t.isWithholding).map((t, i) => (
+                  <div key={`${t.taxName}-${i}`} className="flex justify-between text-slate-600 dark:text-slate-400">
+                    <span>{t.taxName} ({t.ratePercent}%)</span>
+                    <span>+{formatCurrency(t.taxAmount, viewingBill.transactionCurrency)}</span>
+                  </div>
+                ))}
+                <div className="flex justify-between font-medium text-slate-800 dark:text-slate-200 border-t border-slate-200 dark:border-slate-800 pt-1">
+                  <span>Gross Amount</span>
+                  <span>{formatCurrency(viewingBill.grossTotal ?? viewingBill.grandTotal, viewingBill.transactionCurrency)}</span>
+                </div>
+                {viewingBill.taxLines.filter((t) => t.isWithholding).map((t, i) => (
+                  <div key={`${t.taxName}-wht-${i}`} className="flex justify-between text-amber-700 dark:text-amber-400">
+                    <span>Withholding: {t.taxName} ({t.ratePercent}%)</span>
+                    <span>-{formatCurrency(t.taxAmount, viewingBill.transactionCurrency)}</span>
+                  </div>
+                ))}
+                <div className="flex justify-between font-semibold text-sm text-slate-900 dark:text-slate-100 border-t border-slate-200 dark:border-slate-800 pt-1">
+                  <span>Final Amount Payable</span>
+                  <span>{formatCurrency(viewingBill.grandTotal, viewingBill.transactionCurrency)}</span>
+                </div>
+                <div className="flex justify-between text-slate-600 dark:text-slate-400">
+                  <span>Balance Due</span>
+                  <span>
+                    {formatCurrency(
+                      billBalances[viewingBill.id]?.balanceDue ?? viewingBill.grandTotal,
+                      viewingBill.transactionCurrency,
+                    )}
+                  </span>
                 </div>
               </div>
             </div>

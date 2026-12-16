@@ -37,6 +37,7 @@ export const App: React.FC = () => {
   const [preselectedInvoiceForPayment, setPreselectedInvoiceForPayment] = useState<Invoice | null>(null);
   const [newBusinessOpen, setNewBusinessOpen] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+  const [demoCorruptedError, setDemoCorruptedError] = useState<string | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -72,7 +73,15 @@ export const App: React.FC = () => {
   const loadWorkspace = useCallback(async (preferredBusinessId?: string) => {
     if (!repo) return;
     setWorkspaceError(null);
+    setDemoCorruptedError(null);
     try {
+      if (mode === 'demo') {
+        const health = await demoStore.init();
+        if (health.status === 'corrupted') {
+          setDemoCorruptedError(health.corruptionError || 'Demo IndexedDB data could not be verified.');
+          return;
+        }
+      }
       const list = await repo.listBusinesses();
       setBusinesses(list);
       if (list.length === 0) {
@@ -92,7 +101,7 @@ export const App: React.FC = () => {
     } catch (err) {
       setWorkspaceError(err instanceof Error ? err.message : 'Failed to load workspace.');
     }
-  }, [repo, activeBusinessId]);
+  }, [repo, mode, activeBusinessId]);
 
   useEffect(() => {
     if (mode) {
@@ -101,6 +110,7 @@ export const App: React.FC = () => {
       setBusinesses([]);
       setActiveBusinessId(null);
       setSnapshot(null);
+      setDemoCorruptedError(null);
     }
   }, [mode, loadWorkspace]);
 
@@ -127,6 +137,64 @@ export const App: React.FC = () => {
         onEnterDemo={() => setMode('demo')}
         onAuthenticated={() => setMode('live')}
       />
+    );
+  }
+
+  if (mode === 'demo' && demoCorruptedError) {
+    const handleDownloadRaw = () => {
+      const raw = demoStore.exportCorruptedBackup();
+      if (!raw) return;
+      const blob = new Blob([raw], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `openbiz-demo-corrupted-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    };
+    const handleResetCorrupted = async () => {
+      await demoStore.recoverFromCorruption('reset');
+      await loadWorkspace();
+    };
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6">
+        <div className="max-w-lg w-full rounded-xl border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+          <h1 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            Demo Storage Recovery Required
+          </h1>
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            Stored Demo Workspace data failed integrity validation and was preserved without silent overwriting:
+          </p>
+          <div className="rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 p-3 text-xs text-amber-800 dark:text-amber-200 font-mono break-all">
+            {demoCorruptedError}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {demoStore.exportCorruptedBackup() ? (
+              <button
+                type="button"
+                onClick={handleDownloadRaw}
+                className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Download Raw Backup Payload
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={handleResetCorrupted}
+              className="px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-xs font-medium text-white"
+            >
+              Reset Demo Workspace
+            </button>
+            <button
+              type="button"
+              onClick={handleExitWorkspace}
+              className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium"
+            >
+              Back to Sign-In
+            </button>
+          </div>
+        </div>
+      </div>
     );
   }
 

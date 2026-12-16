@@ -413,8 +413,19 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
                           roundingMode: snapshot.settings.roundingMode,
                         })}
                       </td>
-                      <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2.5 px-3'} text-right tabular-nums-mono whitespace-nowrap`}>
-                        {Number(item.taxRatePercent)}%
+                      <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2.5 px-3'} text-right tabular-nums-mono`}>
+                        {item.taxes && item.taxes.length > 0 ? (
+                          <div className="space-y-0.5">
+                            {item.taxes.map((t, tIdx) => (
+                              <div key={t.id || tIdx} className="text-[10px] leading-tight whitespace-nowrap">
+                                {t.taxCode || t.taxName} {Number(t.ratePercent)}%
+                                {t.isWithholding ? ' (WHT)' : ''}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          `${Number(item.taxRatePercent)}%`
+                        )}
                       </td>
                       <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2.5 px-3'} text-right font-medium tabular-nums-mono whitespace-nowrap`}>
                         {formatCurrency(item.lineTotal, document.transactionCurrency, {
@@ -446,7 +457,7 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
                 {renderMarksForSlot('totals_left', false)}
               </div>
 
-              <div className="w-full sm:w-72 space-y-2 text-xs">
+              <div className="w-full sm:w-80 space-y-2 text-xs">
                 <div className="flex justify-between text-slate-600">
                   <span>Subtotal</span>
                   <span className="tabular-nums-mono">
@@ -465,12 +476,29 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
                     })}
                   </span>
                 </div>
+                <div className="flex justify-between text-slate-700 font-medium">
+                  <span>Taxable Amount</span>
+                  <span className="tabular-nums-mono">
+                    {formatCurrency(document.taxableAmount ?? document.subtotal, document.transactionCurrency, {
+                      decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                      roundingMode: snapshot.settings.roundingMode,
+                    })}
+                  </span>
+                </div>
                 {document.taxLines.map((tl, i) => (
                   <div key={i} className="flex justify-between text-slate-600">
                     <span>
-                      {tl.taxName} ({Number(tl.ratePercent)}%)
+                      {tl.taxName} ({Number(tl.ratePercent)}%{' '}
+                      {tl.isWithholding
+                        ? 'WHT'
+                        : tl.taxCategory === 'zero_rated'
+                          ? 'Zero-Rated'
+                          : tl.taxCategory === 'exempt'
+                            ? 'Exempt'
+                            : tl.taxType}
+                      {tl.isCompound ? ', Compound' : ''})
                     </span>
-                    <span className="tabular-nums-mono">
+                    <span className={`tabular-nums-mono ${tl.isWithholding ? 'text-amber-700' : ''}`}>
                       {formatCurrency(tl.taxAmount, document.transactionCurrency, {
                         decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
                         roundingMode: snapshot.settings.roundingMode,
@@ -478,12 +506,46 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
                     </span>
                   </div>
                 ))}
+                {document.additionalTaxTotal !== undefined ? (
+                  <div className="flex justify-between text-slate-700 border-t border-slate-200 pt-1.5">
+                    <span>Total Additional Taxes</span>
+                    <span className="tabular-nums-mono">
+                      {formatCurrency(document.additionalTaxTotal, document.transactionCurrency, {
+                        decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                        roundingMode: snapshot.settings.roundingMode,
+                      })}
+                    </span>
+                  </div>
+                ) : null}
+                {document.grossTotal !== undefined ? (
+                  <div className="flex justify-between text-slate-800 font-medium">
+                    <span>Gross Amount</span>
+                    <span className="tabular-nums-mono">
+                      {formatCurrency(document.grossTotal, document.transactionCurrency, {
+                        decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                        roundingMode: snapshot.settings.roundingMode,
+                      })}
+                    </span>
+                  </div>
+                ) : null}
+                {Number(document.withholdingTotal || 0) > 0 ? (
+                  <div className="flex justify-between text-amber-700 font-medium">
+                    <span>Withholding Deductions</span>
+                    <span className="tabular-nums-mono">
+                      -
+                      {formatCurrency(document.withholdingTotal || '0', document.transactionCurrency, {
+                        decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                        roundingMode: snapshot.settings.roundingMode,
+                      })}
+                    </span>
+                  </div>
+                ) : null}
                 <div
                   className={`flex justify-between border-t-2 pt-2 text-sm font-bold ${
                     isModern ? 'border-blue-700 text-blue-900' : 'border-slate-900 text-slate-900'
                   }`}
                 >
-                  <span>Grand Total</span>
+                  <span>Final Amount Payable</span>
                   <span className="tabular-nums-mono">{formattedTotal}</span>
                 </div>
                 {document.transactionCurrency !== document.baseCurrency ? (
