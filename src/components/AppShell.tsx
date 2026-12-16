@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import type { OpenBizRepository } from '../data/repository';
+import { ROLE_LABELS } from '../lib/rbac';
 import type { Business, BusinessWorkspaceSnapshot, ModuleKey, Party, Product, Salesperson, WorkspaceMode } from '../types/openbiz';
 import { OfflineIndicator, PWAInstallButton } from './PWAControls';
 
@@ -455,8 +456,13 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Bottom Session Info */}
       <div className="border-t border-slate-200 dark:border-slate-800 p-3 space-y-2">
-        <div className="px-2 py-1 text-[11px] text-slate-500 dark:text-slate-400">
-          {mode === 'demo' ? 'Mode: Isolated Demo Store' : 'Mode: Live Cloud (RLS)'}
+        <div className="px-2 py-1 text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5">
+          <div>{mode === 'demo' ? 'Mode: Isolated Demo Store' : 'Mode: Live Cloud (RLS)'}</div>
+          {enabledModuleKeys.has('employee_rbac') || (snapshot.currentRole && snapshot.currentRole !== 'owner') ? (
+            <div className="text-slate-700 dark:text-slate-300 font-medium">
+              Role: {ROLE_LABELS[snapshot.currentRole ?? 'owner']}
+            </div>
+          ) : null}
         </div>
         <button
           type="button"

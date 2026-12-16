@@ -269,7 +269,7 @@ describe('Stage 1 — Express API Health, Auth Guard & Stage 2 PDF 501 Stub', ()
       expect(healthBody).toEqual({
         ok: true,
         service: 'openbiz-manager',
-        stage: 5,
+        stage: 6,
         supabaseConfigured: false,
       });
 
@@ -282,6 +282,9 @@ describe('Stage 1 — Express API Health, Auth Guard & Stage 2 PDF 501 Stub', ()
         method: 'POST',
       });
       expect(pdfRes.status).toBe(503);
+
+      const backupRes = await fetch(`${baseUrl}/api/businesses/11111111-1111-4111-8111-111111111111/backup-export`);
+      expect(backupRes.status).toBe(503);
     } finally {
       if (prevUrl !== undefined) process.env.VITE_SUPABASE_URL = prevUrl;
       if (prevKey !== undefined) process.env.VITE_SUPABASE_ANON_KEY = prevKey;
@@ -304,6 +307,9 @@ describe('Stage 1 — Express API Health, Auth Guard & Stage 2 PDF 501 Stub', ()
         method: 'POST',
       });
       expect(pdfNoAuth.status).toBe(401);
+
+      const backupNoAuth = await fetch(`${baseUrl}/api/businesses/11111111-1111-4111-8111-111111111111/backup-export`);
+      expect(backupNoAuth.status).toBe(401);
     } finally {
       if (prevUrl === undefined) delete process.env.VITE_SUPABASE_URL;
       else process.env.VITE_SUPABASE_URL = prevUrl;

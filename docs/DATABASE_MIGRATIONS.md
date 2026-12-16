@@ -28,6 +28,10 @@ This project keeps all PostgreSQL schema definitions, currency rounding function
 
 11. `supabase/migrations/011_stage5_search_and_reporting.sql` — Caller-invoked reporting views (`v_product_sales_lines`, `v_product_sales_summary`, `v_salesperson_performance` with `WITH (security_invoker = true)` and exclusive `NUMERIC` arithmetic) plus cross-module B-tree and `pg_trgm` GIN search indexes across invoices, invoice items, quotations, payments, refunds, credit notes, purchase bills, vendor payments, expenses, and project costs. Saved report filter presets reuse the RLS-enforced `saved_filters` table from Stage 1.
 
+## Stage 6 Migrations (Audit Log, Employee RBAC & Backup Support)
+
+12. `supabase/migrations/012_stage6_rbac_audit_and_backup.sql` — 2 Stage 6 tables (`role_permissions`, `business_invitations`) with forced RLS and 4 explicit policies each, `seed_default_role_permissions` trigger & backfill, database-enforced `auth_has_permission` honoring `employee_rbac` module activation, 6 `SET search_path = ''` RPCs (`rpc_invite_business_member`, `rpc_revoke_business_invitation`, `rpc_accept_business_invitation`, `rpc_update_member_role_status`, `rpc_update_role_permission`, `rpc_set_module_enabled`), audit log filter indexes, and permission-aware write/audit RLS policies.
+
 ## Applying Migrations via Supabase CLI
 
 ```bash
@@ -37,6 +41,5 @@ supabase db push
 
 ## Security Verification Note
 
-- Stage 1 RLS static checks cover all 19 Stage 1 tables, Stage 2 RLS & migration static checks cover all 7 Stage 2 tables plus addendum `009`, Stage 3 RLS static checks cover all 13 Stage 3 tables, Stage 4 RLS static checks cover all 5 Stage 4 tables, and Stage 5 static checks verify `security_invoker = true`, exclusive `NUMERIC` arithmetic, and cross-module index coverage in `011_stage5_search_and_reporting.sql` in `tests/`.
-- Live PostgreSQL execution tests require a real Supabase / PostgreSQL 15+ instance.
-- Features and runbooks for Stage 6 (Release Hardening, Audit Log UI, Employee RBAC, Backup/Restore) remain scheduled for their authorized stage.
+- Stage 1 RLS static checks cover all 19 Stage 1 tables, Stage 2 RLS & migration static checks cover all 7 Stage 2 tables plus addendum `009`, Stage 3 RLS static checks cover all 13 Stage 3 tables, Stage 4 RLS static checks cover all 5 Stage 4 tables, Stage 5 static checks verify `security_invoker = true`, exclusive `NUMERIC` arithmetic, and cross-module index coverage in `011_stage5_search_and_reporting.sql`, and Stage 6 static checks verify `role_permissions`, `business_invitations`, `auth_has_permission`, and forced RLS in `012_stage6_rbac_audit_and_backup.sql` in `tests/`.
+- Live PostgreSQL execution tests and `pg_dump`/`pg_restore` disaster-recovery drills require a real Supabase / PostgreSQL 15+ instance (see `BACKUP_AND_RECOVERY.md`).

@@ -1,5 +1,6 @@
 import Decimal from 'decimal.js';
 import { getEffectiveDecimalPlaces } from '../lib/currency';
+import { computeSha256Hex } from '../lib/rbac';
 import {
   calculateDocumentTotals,
   calculatePurchaseBillTotals,
@@ -9,7 +10,12 @@ import {
 import { getSupabaseClient } from '../lib/supabase';
 import { demoStore } from './demoStore';
 import type {
+  AuditLogEntry,
+  AuditLogQueryParams,
+  BackupExportBundle,
   Business,
+  BusinessInvitationRecord,
+  BusinessMemberRecord,
   BusinessSettings,
   BusinessWorkspaceSnapshot,
   CreateBusinessInput,
@@ -36,6 +42,7 @@ import type {
   Invoice,
   InvoiceInput,
   InvoiceQueryParams,
+  MemberStatus,
   ModuleKey,
   OneTimeRecipientSnapshot,
   PaginatedResult,
@@ -48,6 +55,7 @@ import type {
   PaymentMethod,
   PaymentRefund,
   PaymentRefundInput,
+  PermissionKey,
   Product,
   ProductCategory,
   ProductInput,
@@ -75,6 +83,8 @@ import type {
   QuotationStatus,
   RefundAllocation,
   RefundType,
+  RoleKey,
+  RolePermissionRule,
   RoundingMode,
   SalesDocumentType,
   SalesLineItem,
@@ -845,6 +855,28 @@ export function createRepository(mode: WorkspaceMode) {
         demoStore.getProjectProfitability(businessId, projectId),
       getBusinessReport: async (businessId: string, params: Stage5ReportFilters = {}) =>
         demoStore.getBusinessReport(businessId, params),
+      // Stage 6 Demo Adapter
+      getActiveDemoRole: async (businessId: string) => demoStore.getActiveDemoRole(businessId),
+      setActiveDemoRole: async (businessId: string, roleKey: RoleKey) =>
+        demoStore.setActiveDemoRole(businessId, roleKey),
+      listTeamMembers: async (businessId: string) => demoStore.listTeamMembers(businessId),
+      listTeamInvitations: async (businessId: string) => demoStore.listTeamInvitations(businessId),
+      listRolePermissions: async (businessId: string) => demoStore.listRolePermissions(businessId),
+      inviteTeamMember: async (businessId: string, invitedEmail: string, roleKey: Exclude<RoleKey, 'owner'>) =>
+        demoStore.inviteTeamMember(businessId, invitedEmail, roleKey),
+      revokeTeamInvitation: async (businessId: string, invitationId: string) =>
+        demoStore.revokeTeamInvitation(businessId, invitationId),
+      acceptInvitation: async (businessId: string, invitationId: string) =>
+        demoStore.acceptDemoInvitation(businessId, invitationId),
+      updateMemberRoleStatus: async (businessId: string, membershipId: string, roleKey: RoleKey, status: MemberStatus) =>
+        demoStore.updateMemberRoleStatus(businessId, membershipId, roleKey, status),
+      updateRolePermission: async (businessId: string, roleKey: RoleKey, permissionKey: PermissionKey, isAllowed: boolean) =>
+        demoStore.updateRolePermission(businessId, roleKey, permissionKey, isAllowed),
+      queryAuditLogs: async (businessId: string, params: AuditLogQueryParams = {}) =>
+        demoStore.queryAuditLogs(businessId, params),
+      exportBusinessBackup: async (businessId: string) => demoStore.exportBusinessBackup(businessId),
+      verifyBusinessBackupBundle: async (bundle: BackupExportBundle) =>
+        demoStore.verifyBusinessBackupBundle(bundle),
     };
   }
 
@@ -880,7 +912,8 @@ export function createRepository(mode: WorkspaceMode) {
 
     async getWorkspaceSnapshot(businessId: string): Promise<BusinessWorkspaceSnapshot> {
       const sb = requireSupabase();
-      const [bizRes, setRes, modRes, taxRes, seqRes, assetRes, tmplRes, catRes, expCatRes, unitRes, notifRes, auditRes] = await Promise.all([
+      const { data: authUser } = await sb.auth.getUser();
+      const [bizRes, setRes, modRes, taxRes, seqRes, assetRes, tmplRes, catRes, expCatRes, unitRes, notifRes, auditRes, memRes, permRes] = await Promise.all([
         sb.from('businesses').select('*').eq('id', businessId).single(),
         sb.from('business_settings').select('*').eq('business_id', businessId).single(),
         sb.from('business_modules').select('*').eq('business_id', businessId),
@@ -893,6 +926,10 @@ export function createRepository(mode: WorkspaceMode) {
         sb.from('units').select('*').eq('business_id', businessId).order('name'),
         sb.from('notifications').select('*').eq('business_id', businessId).order('created_at', { ascending: false }).limit(20),
         sb.from('audit_logs').select('*').eq('business_id', businessId).order('created_at', { ascending: false }).limit(50),
+        authUser.user
+          ? sb.from('business_memberships').select('role_key').eq('business_id', businessId).eq('user_id', authUser.user.id).eq('status', 'active').maybeSingle()
+          : Promise.resolve({ data: null, error: null }),
+        sb.from('role_permissions').select('*').eq('business_id', businessId),
       ]);
 
       if (bizRes.error) throw new Error(bizRes.error.message);
@@ -1009,15 +1046,28 @@ export function createRepository(mode: WorkspaceMode) {
           readAt: n.read_at,
           createdAt: n.created_at,
         })),
-        auditLogs: (auditRes.data ?? []).map((l) => ({
-          id: l.id,
-          businessId: l.business_id,
-          actorLabel: l.actor_user_id ? 'Authenticated User' : 'System',
-          action: l.action,
-          entityType: l.entity_type,
-          entityId: l.entity_id,
-          summary: `${l.action} on ${l.entity_type}`,
-          createdAt: l.created_at,
+        auditLogs: auditRes.error
+          ? []
+          : (auditRes.data ?? []).map((l) => ({
+              id: l.id,
+              businessId: l.business_id,
+              actorLabel: l.actor_user_id ? `User ${String(l.actor_user_id).slice(0, 8)}` : 'System',
+              actorUserId: l.actor_user_id ?? null,
+              action: l.action,
+              entityType: l.entity_type,
+              entityId: l.entity_id,
+              summary: `${l.action} on ${l.entity_type}`,
+              beforeJson: l.before_json ?? null,
+              afterJson: l.after_json ?? null,
+              createdAt: l.created_at,
+            })),
+        currentRole: (memRes.data?.role_key as RoleKey | undefined) ?? 'owner',
+        rolePermissions: (permRes.data ?? []).map((r) => ({
+          id: String(r.id),
+          businessId: String(r.business_id),
+          roleKey: r.role_key as RoleKey,
+          permissionKey: r.permission_key as PermissionKey,
+          isAllowed: Boolean(r.is_allowed),
         })),
       };
     },
@@ -1099,15 +1149,11 @@ export function createRepository(mode: WorkspaceMode) {
 
     async setModuleEnabled(businessId: string, moduleKey: ModuleKey, enabled: boolean): Promise<void> {
       const sb = requireSupabase();
-      const { error } = await sb
-        .from('business_modules')
-        .update({
-          is_enabled: enabled,
-          enabled_at: enabled ? new Date().toISOString() : undefined,
-          disabled_at: enabled ? undefined : new Date().toISOString(),
-        })
-        .eq('business_id', businessId)
-        .eq('module_key', moduleKey);
+      const { error } = await sb.rpc('rpc_set_module_enabled', {
+        p_business_id: businessId,
+        p_module_key: moduleKey,
+        p_is_enabled: enabled,
+      });
       if (error) throw new Error(error.message);
     },
 
@@ -3607,6 +3653,305 @@ export function createRepository(mode: WorkspaceMode) {
         report,
         projectSummaries,
         filterOptions: { parties, products, salespeople },
+      };
+    },
+
+    // Stage 6 Live Supabase Adapter
+    async getActiveDemoRole(): Promise<RoleKey> {
+      return 'owner';
+    },
+
+    async setActiveDemoRole(): Promise<void> {
+      throw new Error('Role switching preview is only available in Demo Workspace. Live mode uses your authenticated Supabase account.');
+    },
+
+    async listTeamMembers(businessId: string): Promise<BusinessMemberRecord[]> {
+      const sb = requireSupabase();
+      const { data, error } = await sb
+        .from('business_memberships')
+        .select('*')
+        .eq('business_id', businessId)
+        .order('created_at', { ascending: true });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((m) => ({
+        id: String(m.id),
+        businessId: String(m.business_id),
+        userId: String(m.user_id),
+        displayName: m.invited_email ? String(m.invited_email).split('@')[0] : `Member ${String(m.user_id).slice(0, 8)}`,
+        email: m.invited_email ? String(m.invited_email) : null,
+        roleKey: m.role_key as RoleKey,
+        status: m.status as MemberStatus,
+        joinedAt: m.joined_at ? String(m.joined_at) : null,
+        createdAt: String(m.created_at),
+        updatedAt: String(m.updated_at),
+      }));
+    },
+
+    async listTeamInvitations(businessId: string): Promise<BusinessInvitationRecord[]> {
+      const sb = requireSupabase();
+      const { data, error } = await sb
+        .from('business_invitations')
+        .select('*')
+        .eq('business_id', businessId)
+        .order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((i) => ({
+        id: String(i.id),
+        businessId: String(i.business_id),
+        invitedEmail: String(i.invited_email),
+        roleKey: i.role_key as Exclude<RoleKey, 'owner'>,
+        status: i.status as BusinessInvitationRecord['status'],
+        invitedBy: String(i.invited_by),
+        acceptedBy: i.accepted_by ? String(i.accepted_by) : null,
+        acceptedAt: i.accepted_at ? String(i.accepted_at) : null,
+        expiresAt: String(i.expires_at),
+        createdAt: String(i.created_at),
+      }));
+    },
+
+    async listRolePermissions(businessId: string): Promise<RolePermissionRule[]> {
+      const sb = requireSupabase();
+      const { data, error } = await sb
+        .from('role_permissions')
+        .select('*')
+        .eq('business_id', businessId);
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((r) => ({
+        id: String(r.id),
+        businessId: String(r.business_id),
+        roleKey: r.role_key as RoleKey,
+        permissionKey: r.permission_key as PermissionKey,
+        isAllowed: Boolean(r.is_allowed),
+      }));
+    },
+
+    async inviteTeamMember(
+      businessId: string,
+      invitedEmail: string,
+      roleKey: Exclude<RoleKey, 'owner'>,
+    ): Promise<BusinessInvitationRecord> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_invite_business_member', {
+        p_business_id: businessId,
+        p_invited_email: invitedEmail,
+        p_role_key: roleKey,
+      });
+      if (error) throw new Error(error.message);
+      const { data: inv, error: fetchErr } = await sb
+        .from('business_invitations')
+        .select('*')
+        .eq('id', data)
+        .single();
+      if (fetchErr) throw new Error(fetchErr.message);
+      return {
+        id: String(inv.id),
+        businessId: String(inv.business_id),
+        invitedEmail: String(inv.invited_email),
+        roleKey: inv.role_key as Exclude<RoleKey, 'owner'>,
+        status: inv.status as BusinessInvitationRecord['status'],
+        invitedBy: String(inv.invited_by),
+        acceptedBy: inv.accepted_by ? String(inv.accepted_by) : null,
+        acceptedAt: inv.accepted_at ? String(inv.accepted_at) : null,
+        expiresAt: String(inv.expires_at),
+        createdAt: String(inv.created_at),
+      };
+    },
+
+    async revokeTeamInvitation(businessId: string, invitationId: string): Promise<void> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_revoke_business_invitation', {
+        p_business_id: businessId,
+        p_invitation_id: invitationId,
+      });
+      if (error) throw new Error(error.message);
+    },
+
+    async acceptInvitation(_businessId: string, invitationId: string): Promise<BusinessMemberRecord> {
+      const sb = requireSupabase();
+      const { data: bizId, error } = await sb.rpc('rpc_accept_business_invitation', {
+        p_invitation_id: invitationId,
+      });
+      if (error) throw new Error(error.message);
+      const { data: userRes } = await sb.auth.getUser();
+      const { data: mem, error: memErr } = await sb
+        .from('business_memberships')
+        .select('*')
+        .eq('business_id', bizId)
+        .eq('user_id', userRes.user!.id)
+        .single();
+      if (memErr) throw new Error(memErr.message);
+      return {
+        id: String(mem.id),
+        businessId: String(mem.business_id),
+        userId: String(mem.user_id),
+        displayName: mem.invited_email ? String(mem.invited_email).split('@')[0] : 'Member',
+        email: mem.invited_email ? String(mem.invited_email) : null,
+        roleKey: mem.role_key as RoleKey,
+        status: mem.status as MemberStatus,
+        joinedAt: mem.joined_at ? String(mem.joined_at) : null,
+        createdAt: String(mem.created_at),
+        updatedAt: String(mem.updated_at),
+      };
+    },
+
+    async updateMemberRoleStatus(
+      businessId: string,
+      membershipId: string,
+      roleKey: RoleKey,
+      status: MemberStatus,
+    ): Promise<BusinessMemberRecord> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_update_member_role_status', {
+        p_business_id: businessId,
+        p_membership_id: membershipId,
+        p_role_key: roleKey,
+        p_status: status,
+      });
+      if (error) throw new Error(error.message);
+      const { data: mem, error: memErr } = await sb
+        .from('business_memberships')
+        .select('*')
+        .eq('id', membershipId)
+        .eq('business_id', businessId)
+        .single();
+      if (memErr) throw new Error(memErr.message);
+      return {
+        id: String(mem.id),
+        businessId: String(mem.business_id),
+        userId: String(mem.user_id),
+        displayName: mem.invited_email ? String(mem.invited_email).split('@')[0] : `Member ${String(mem.user_id).slice(0, 8)}`,
+        email: mem.invited_email ? String(mem.invited_email) : null,
+        roleKey: mem.role_key as RoleKey,
+        status: mem.status as MemberStatus,
+        joinedAt: mem.joined_at ? String(mem.joined_at) : null,
+        createdAt: String(mem.created_at),
+        updatedAt: String(mem.updated_at),
+      };
+    },
+
+    async updateRolePermission(
+      businessId: string,
+      roleKey: RoleKey,
+      permissionKey: PermissionKey,
+      isAllowed: boolean,
+    ): Promise<RolePermissionRule> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_update_role_permission', {
+        p_business_id: businessId,
+        p_role_key: roleKey,
+        p_permission_key: permissionKey,
+        p_is_allowed: isAllowed,
+      });
+      if (error) throw new Error(error.message);
+      const { data: row, error: fetchErr } = await sb
+        .from('role_permissions')
+        .select('*')
+        .eq('business_id', businessId)
+        .eq('role_key', roleKey)
+        .eq('permission_key', permissionKey)
+        .single();
+      if (fetchErr) throw new Error(fetchErr.message);
+      return {
+        id: String(row.id),
+        businessId: String(row.business_id),
+        roleKey: row.role_key as RoleKey,
+        permissionKey: row.permission_key as PermissionKey,
+        isAllowed: Boolean(row.is_allowed),
+      };
+    },
+
+    async queryAuditLogs(businessId: string, params: AuditLogQueryParams = {}): Promise<PaginatedResult<AuditLogEntry>> {
+      const sb = requireSupabase();
+      const page = params.page ?? 1;
+      const pageSize = params.pageSize ?? 25;
+      const from = (page - 1) * pageSize;
+      const to = from + pageSize - 1;
+
+      let query = sb
+        .from('audit_logs')
+        .select('*', { count: 'exact' })
+        .eq('business_id', businessId);
+
+      if (params.action && params.action !== 'all') query = query.eq('action', params.action);
+      if (params.entityType && params.entityType !== 'all') query = query.eq('entity_type', params.entityType);
+      if (params.dateFrom) query = query.gte('created_at', `${params.dateFrom}T00:00:00.000Z`);
+      if (params.dateTo) query = query.lte('created_at', `${params.dateTo}T23:59:59.999Z`);
+      if (params.search?.trim()) {
+        const q = sanitizePostgrestSearch(params.search);
+        if (q) {
+          query = query.or(`action.ilike.%${q}%,entity_type.ilike.%${q}%`);
+        }
+      }
+
+      const { data, error, count } = await query
+        .order('created_at', { ascending: false })
+        .range(from, to);
+      if (error) throw new Error(error.message);
+
+      const items: AuditLogEntry[] = (data ?? []).map((l) => ({
+        id: String(l.id),
+        businessId: String(l.business_id),
+        actorLabel: l.actor_user_id ? `User ${String(l.actor_user_id).slice(0, 8)}` : 'System',
+        actorUserId: l.actor_user_id ? String(l.actor_user_id) : null,
+        action: String(l.action),
+        entityType: String(l.entity_type),
+        entityId: l.entity_id ? String(l.entity_id) : null,
+        summary: `${l.action} on ${l.entity_type}`,
+        beforeJson: (l.before_json as Record<string, unknown> | null) ?? null,
+        afterJson: (l.after_json as Record<string, unknown> | null) ?? null,
+        createdAt: String(l.created_at),
+      }));
+
+      const total = count ?? items.length;
+      return {
+        items,
+        total,
+        page,
+        pageSize,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      };
+    },
+
+    async exportBusinessBackup(businessId: string): Promise<BackupExportBundle> {
+      const sb = requireSupabase();
+      const { data: sess } = await sb.auth.getSession();
+      const token = sess.session?.access_token;
+      if (!token) throw new Error('Active Supabase session required to export business backup.');
+
+      const res = await fetch(`/api/businesses/${businessId}/backup-export`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({ error: 'Failed to export business backup.' }));
+        throw new Error(errBody.error || 'Failed to export business backup.');
+      }
+      return (await res.json()) as BackupExportBundle;
+    },
+
+    async verifyBusinessBackupBundle(bundle: BackupExportBundle): Promise<{
+      valid: boolean;
+      expectedSha256: string;
+      actualSha256: string;
+      recordCountsMatch: boolean;
+    }> {
+      const canonicalPayload = JSON.stringify({
+        formatVersion: bundle.formatVersion,
+        businessId: bundle.business.id,
+        datasets: bundle.datasets,
+        storageManifest: bundle.storageManifest,
+      });
+      const actualSha256 = await computeSha256Hex(canonicalPayload);
+      const recordCountsMatch = Object.entries(bundle.datasets).every(
+        ([k, rows]) => Array.isArray(rows) && bundle.verification.recordCounts[k] === rows.length,
+      );
+      return {
+        valid: actualSha256 === bundle.verification.checksumSha256 && recordCountsMatch,
+        expectedSha256: bundle.verification.checksumSha256,
+        actualSha256,
+        recordCountsMatch,
       };
     },
   };

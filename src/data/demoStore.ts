@@ -1,4 +1,10 @@
 import { roundToStorageString, getEffectiveDecimalPlaces } from '../lib/currency';
+import {
+  buildDefaultRolePermissions,
+  computeSha256Hex,
+  hasRolePermission,
+  ROLE_LABELS,
+} from '../lib/rbac';
 import Decimal from 'decimal.js';
 import {
   buildPurchaseBillLineItemsFromInputs,
@@ -20,7 +26,12 @@ import {
   MODULE_DEFINITIONS,
   type AppNotification,
   type AuditLogEntry,
+  type AuditLogQueryParams,
+  type BackupExportBundle,
+  type BackupStorageManifestEntry,
   type Business,
+  type BusinessInvitationRecord,
+  type BusinessMemberRecord,
   type BusinessModule,
   type BusinessSettings,
   type BusinessSnapshot,
@@ -48,6 +59,7 @@ import {
   type Invoice,
   type InvoiceInput,
   type InvoiceQueryParams,
+  type MemberStatus,
   type ModuleKey,
   type OneTimeRecipientSnapshot,
   type PaginatedResult,
@@ -60,6 +72,7 @@ import {
   type PaymentAllocationInput,
   type PaymentRefund,
   type PaymentRefundInput,
+  type PermissionKey,
   type Product,
   type ProductCategory,
   type ProductInput,
@@ -82,6 +95,8 @@ import {
   type QuotationInput,
   type QuotationQueryParams,
   type QuotationStatus,
+  type RoleKey,
+  type RolePermissionRule,
   type SalesDocumentType,
   type SalesLineItemInput,
   type Salesperson,
@@ -136,6 +151,10 @@ interface DemoDatabaseState {
   savedFilters: SavedFilter[];
   notifications: AppNotification[];
   auditLogs: AuditLogEntry[];
+  memberships: BusinessMemberRecord[];
+  invitations: BusinessInvitationRecord[];
+  rolePermissions: RolePermissionRule[];
+  demoActorRoleByBusiness: Record<string, RoleKey>;
 }
 
 function makeId(): string {
@@ -1405,6 +1424,50 @@ export function createSeedDemoState(): DemoDatabaseState {
     },
   ];
 
+  const memberships: BusinessMemberRecord[] = [
+    {
+      id: makeId(),
+      businessId: biz1Id,
+      userId: 'demo-owner-user',
+      displayName: 'Demo Owner',
+      email: 'owner@apextrading.example',
+      roleKey: 'owner',
+      status: 'active',
+      joinedAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    },
+    {
+      id: makeId(),
+      businessId: biz1Id,
+      userId: 'demo-accountant-user',
+      displayName: 'Ayesha Siddiqui',
+      email: 'accounts@apextrading.example',
+      roleKey: 'accountant',
+      status: 'active',
+      joinedAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    },
+    {
+      id: makeId(),
+      businessId: biz2Id,
+      userId: 'demo-owner-user',
+      displayName: 'Demo Owner',
+      email: 'owner@harborlight.example',
+      roleKey: 'owner',
+      status: 'active',
+      joinedAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    },
+  ];
+
+  const rolePermissions: RolePermissionRule[] = [
+    ...buildDefaultRolePermissions(biz1Id),
+    ...buildDefaultRolePermissions(biz2Id),
+  ];
+
   return {
     businesses,
     settings,
@@ -1437,6 +1500,13 @@ export function createSeedDemoState(): DemoDatabaseState {
     savedFilters: [],
     notifications,
     auditLogs,
+    memberships,
+    invitations: [],
+    rolePermissions,
+    demoActorRoleByBusiness: {
+      [biz1Id]: 'owner',
+      [biz2Id]: 'owner',
+    },
   };
 }
 
@@ -1565,6 +1635,45 @@ function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState {
     raw.projectDocuments = [];
     mutated = true;
   }
+  if (!Array.isArray(raw.memberships)) {
+    raw.memberships = [];
+    for (const biz of raw.businesses) {
+      raw.memberships.push({
+        id: makeId(),
+        businessId: biz.id,
+        userId: 'demo-owner-user',
+        displayName: 'Demo Owner',
+        email: biz.email || 'owner@example.com',
+        roleKey: 'owner',
+        status: 'active',
+        joinedAt: biz.createdAt,
+        createdAt: biz.createdAt,
+        updatedAt: biz.createdAt,
+      });
+    }
+    mutated = true;
+  }
+  if (!Array.isArray(raw.invitations)) {
+    raw.invitations = [];
+    mutated = true;
+  }
+  if (!Array.isArray(raw.rolePermissions)) {
+    raw.rolePermissions = [];
+    mutated = true;
+  }
+  for (const biz of raw.businesses) {
+    if (!raw.rolePermissions.some((r) => r.businessId === biz.id)) {
+      raw.rolePermissions.push(...buildDefaultRolePermissions(biz.id));
+      mutated = true;
+    }
+  }
+  if (!raw.demoActorRoleByBusiness || typeof raw.demoActorRoleByBusiness !== 'object') {
+    raw.demoActorRoleByBusiness = {};
+    for (const biz of raw.businesses) {
+      raw.demoActorRoleByBusiness[biz.id] = 'owner';
+    }
+    mutated = true;
+  }
   if (mutated && typeof window !== 'undefined' && window.localStorage) {
     window.localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(raw));
   }
@@ -1628,6 +1737,23 @@ function similarityScore(a: string, b: string): number {
   return (2 * overlap) / (ba.size + bb.size);
 }
 
+function getDemoActorRole(state: DemoDatabaseState, businessId: string): RoleKey {
+  return state.demoActorRoleByBusiness?.[businessId] ?? 'owner';
+}
+
+function isModuleEnabled(state: DemoDatabaseState, businessId: string, moduleKey: ModuleKey): boolean {
+  return Boolean(state.modules.find((m) => m.businessId === businessId && m.moduleKey === moduleKey)?.isEnabled);
+}
+
+function assertDemoPermission(state: DemoDatabaseState, businessId: string, permissionKey: PermissionKey): void {
+  const role = getDemoActorRole(state, businessId);
+  const rbacEnabled = isModuleEnabled(state, businessId, 'employee_rbac');
+  const rules = state.rolePermissions.filter((r) => r.businessId === businessId);
+  if (!hasRolePermission(role, permissionKey, rules, rbacEnabled)) {
+    throw new Error(`Permission denied: role "${ROLE_LABELS[role]}" lacks "${permissionKey}".`);
+  }
+}
+
 function assertModuleEnabled(state: DemoDatabaseState, businessId: string, moduleKey: ModuleKey): void {
   const mod = state.modules.find((m) => m.businessId === businessId && m.moduleKey === moduleKey);
   if (!mod || !mod.isEnabled) {
@@ -1643,10 +1769,12 @@ function appendAudit(
   entityId: string | null,
   summary: string,
 ): void {
+  const actorRole = getDemoActorRole(state, businessId);
   state.auditLogs.unshift({
     id: makeId(),
     businessId,
-    actorLabel: 'Demo Owner',
+    actorLabel: `Demo ${ROLE_LABELS[actorRole]}`,
+    actorUserId: `demo-${actorRole}-user`,
     action,
     entityType,
     entityId,
@@ -1781,6 +1909,11 @@ export const demoStore = {
     const settings = state.settings.find((s) => s.businessId === businessId);
     if (!settings) throw new Error('Business settings missing.');
 
+    const currentRole = getDemoActorRole(state, businessId);
+    const rbacEnabled = isModuleEnabled(state, businessId, 'employee_rbac');
+    const bizRules = state.rolePermissions.filter((r) => r.businessId === businessId);
+    const canReadAudit = hasRolePermission(currentRole, 'audit.read', bizRules, rbacEnabled);
+
     return {
       business,
       settings,
@@ -1793,7 +1926,9 @@ export const demoStore = {
       expenseCategories: state.expenseCategories.filter((c) => c.businessId === businessId),
       units: state.units.filter((u) => u.businessId === businessId),
       notifications: state.notifications.filter((n) => n.businessId === businessId),
-      auditLogs: state.auditLogs.filter((a) => a.businessId === businessId).slice(0, 50),
+      auditLogs: canReadAudit ? state.auditLogs.filter((a) => a.businessId === businessId).slice(0, 50) : [],
+      currentRole,
+      rolePermissions: bizRules,
     };
   },
 
@@ -1845,6 +1980,20 @@ export const demoStore = {
       { id: makeId(), businessId: id, name: 'Office & Utilities', description: 'Utilities, rent, and office supplies.', isActive: true },
       { id: makeId(), businessId: id, name: 'Travel & Operations', description: 'Transport, dispatch, and field costs.', isActive: true },
     );
+    state.memberships.push({
+      id: makeId(),
+      businessId: id,
+      userId: 'demo-owner-user',
+      displayName: 'Demo Owner',
+      email: 'owner@example.com',
+      roleKey: 'owner',
+      status: 'active',
+      joinedAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    state.rolePermissions.push(...buildDefaultRolePermissions(id));
+    state.demoActorRoleByBusiness[id] = 'owner';
     appendAudit(state, id, 'create_business', 'businesses', id, `Created business ${business.name} (${business.defaultCurrency})`);
     writeState(state);
     return business;
@@ -1856,6 +2005,7 @@ export const demoStore = {
     settingsPatch: Partial<Omit<BusinessSettings, 'businessId'>>,
   ): void {
     const state = readState();
+    assertDemoPermission(state, businessId, 'settings.manage');
     const biz = state.businesses.find((b) => b.id === businessId);
     const set = state.settings.find((s) => s.businessId === businessId);
     if (!biz || !set) throw new Error('Business not found.');
@@ -1872,6 +2022,7 @@ export const demoStore = {
       throw new Error(`Core module "${def.label}" cannot be disabled.`);
     }
     const state = readState();
+    assertDemoPermission(state, businessId, 'settings.manage');
     const mod = state.modules.find((m) => m.businessId === businessId && m.moduleKey === moduleKey);
     if (!mod) throw new Error('Module record not found.');
     if (enabled) {
@@ -1905,6 +2056,7 @@ export const demoStore = {
     input: { id?: string; name: string; code: string; ratePercent: string; taxType: TaxType; isDefault: boolean; isActive: boolean },
   ): TaxRate {
     const state = readState();
+    assertDemoPermission(state, businessId, 'settings.manage');
     if (input.isDefault) {
       state.taxRates
         .filter((t) => t.businessId === businessId)
@@ -1944,6 +2096,7 @@ export const demoStore = {
 
   updateSequence(businessId: string, sequenceId: string, patch: Pick<DocumentSequence, 'prefix' | 'nextNumber' | 'padding' | 'resetPolicy'>): void {
     const state = readState();
+    assertDemoPermission(state, businessId, 'settings.manage');
     const seq = state.sequences.find((s) => s.id === sequenceId && s.businessId === businessId);
     if (!seq) throw new Error('Document sequence not found.');
     seq.prefix = patch.prefix;
@@ -1959,6 +2112,7 @@ export const demoStore = {
     input: { assetType: DocumentAsset['assetType']; fileName: string; mimeType: string; fileSizeBytes: number; previewDataUrl: string },
   ): DocumentAsset {
     const state = readState();
+    assertDemoPermission(state, businessId, 'settings.manage');
     state.assets
       .filter((a) => a.businessId === businessId && a.assetType === input.assetType)
       .forEach((a) => {
@@ -1984,6 +2138,7 @@ export const demoStore = {
 
   removeAsset(businessId: string, assetId: string): void {
     const state = readState();
+    assertDemoPermission(state, businessId, 'settings.manage');
     const idx = state.assets.findIndex((a) => a.id === assetId && a.businessId === businessId);
     if (idx === -1) throw new Error('Asset not found.');
     const [removed] = state.assets.splice(idx, 1);
@@ -2041,6 +2196,7 @@ export const demoStore = {
   saveParty(businessId: string, input: PartyInput, partyId?: string): Party {
     const state = readState();
     assertModuleEnabled(state, businessId, 'core_crm_catalog');
+    assertDemoPermission(state, businessId, 'sales.write');
     const biz = state.businesses.find((b) => b.id === businessId);
     const set = state.settings.find((s) => s.businessId === businessId);
     if (!biz || !set) throw new Error('Business not found.');
@@ -2144,6 +2300,7 @@ export const demoStore = {
 
   deleteParty(businessId: string, partyId: string): void {
     const state = readState();
+    assertDemoPermission(state, businessId, 'sales.write');
     const party = state.parties.find((p) => p.id === partyId && p.businessId === businessId && p.deletedAt === null);
     if (!party) throw new Error('Party not found in active business.');
     party.deletedAt = nowIso();
@@ -2219,6 +2376,7 @@ export const demoStore = {
   saveProduct(businessId: string, input: ProductInput, productId?: string): Product {
     const state = readState();
     assertModuleEnabled(state, businessId, 'core_crm_catalog');
+    assertDemoPermission(state, businessId, 'sales.write');
     const biz = state.businesses.find((b) => b.id === businessId);
     const set = state.settings.find((s) => s.businessId === businessId);
     if (!biz || !set) throw new Error('Business not found.');
@@ -2271,6 +2429,7 @@ export const demoStore = {
 
   deleteProduct(businessId: string, productId: string): void {
     const state = readState();
+    assertDemoPermission(state, businessId, 'sales.write');
     const prod = state.products.find((p) => p.id === productId && p.businessId === businessId && p.deletedAt === null);
     if (!prod) throw new Error('Product/service not found in active business.');
     prod.deletedAt = nowIso();
@@ -2280,6 +2439,7 @@ export const demoStore = {
 
   createCategory(businessId: string, name: string, description?: string): ProductCategory {
     const state = readState();
+    assertDemoPermission(state, businessId, 'sales.write');
     const clean = name.trim();
     if (!clean) throw new Error('Category name is required.');
     const cat: ProductCategory = { id: makeId(), businessId, name: clean, description: description?.trim() || null };
@@ -2291,6 +2451,7 @@ export const demoStore = {
 
   createUnit(businessId: string, name: string, symbol: string, precisionScale: number): Unit {
     const state = readState();
+    assertDemoPermission(state, businessId, 'sales.write');
     const unit: Unit = {
       id: makeId(),
       businessId,
@@ -2342,6 +2503,7 @@ export const demoStore = {
   saveSalesperson(businessId: string, input: SalespersonInput, salespersonId?: string): Salesperson {
     const state = readState();
     assertModuleEnabled(state, businessId, 'salespeople');
+    assertDemoPermission(state, businessId, 'sales.write');
     const ts = nowIso();
     const rate = roundToStorageString(input.commissionRate || '0', 4, 'half_up');
 
@@ -2380,6 +2542,7 @@ export const demoStore = {
   deleteSalesperson(businessId: string, salespersonId: string): void {
     const state = readState();
     assertModuleEnabled(state, businessId, 'salespeople');
+    assertDemoPermission(state, businessId, 'sales.write');
     const sp = state.salespeople.find((s) => s.id === salespersonId && s.businessId === businessId && s.deletedAt === null);
     if (!sp) throw new Error('Salesperson not found.');
     sp.deletedAt = nowIso();
@@ -2443,6 +2606,7 @@ export const demoStore = {
     }>,
   ): DocumentTemplate {
     const state = readState();
+    assertDemoPermission(state, businessId, 'settings.manage');
     const tmpl = state.templates.find((t) => t.id === templateId && t.businessId === businessId);
     if (!tmpl) throw new Error('Document template not found in active business.');
     const clampMargin = (val: number | undefined, fallback: number) =>
@@ -2536,6 +2700,7 @@ export const demoStore = {
   saveQuotationDraft(businessId: string, input: QuotationInput, quotationId?: string): Quotation {
     const state = readState();
     assertModuleEnabled(state, businessId, 'sales_quotations');
+    assertDemoPermission(state, businessId, 'sales.write');
     const biz = state.businesses.find((b) => b.id === businessId);
     const set = state.settings.find((s) => s.businessId === businessId);
     if (!biz || !set) throw new Error('Business not found.');
@@ -2637,6 +2802,7 @@ export const demoStore = {
   issueQuotation(businessId: string, quotationId: string): Quotation {
     const state = readState();
     assertModuleEnabled(state, businessId, 'sales_quotations');
+    assertDemoPermission(state, businessId, 'sales.write');
     const q = state.quotations.find((item) => item.id === quotationId && item.businessId === businessId);
     if (!q) throw new Error('Quotation not found in active business.');
     if (q.status !== 'draft' || q.lockedAt !== null) {
@@ -2696,6 +2862,7 @@ export const demoStore = {
   updateQuotationStatus(businessId: string, quotationId: string, nextStatus: Exclude<QuotationStatus, 'draft'>): Quotation {
     const state = readState();
     assertModuleEnabled(state, businessId, 'sales_quotations');
+    assertDemoPermission(state, businessId, 'sales.write');
     const q = state.quotations.find((item) => item.id === quotationId && item.businessId === businessId);
     if (!q) throw new Error('Quotation not found in active business.');
     if (q.lockedAt === null || q.status === 'draft') {
@@ -2717,6 +2884,7 @@ export const demoStore = {
   deleteQuotationDraft(businessId: string, quotationId: string): void {
     const state = readState();
     assertModuleEnabled(state, businessId, 'sales_quotations');
+    assertDemoPermission(state, businessId, 'sales.write');
     const idx = state.quotations.findIndex((q) => q.id === quotationId && q.businessId === businessId);
     if (idx === -1) throw new Error('Quotation not found in active business.');
     const target = state.quotations[idx];
@@ -2731,6 +2899,7 @@ export const demoStore = {
   convertQuotationToInvoice(businessId: string, quotationId: string, issueImmediately = false): Invoice {
     const state = readState();
     assertModuleEnabled(state, businessId, 'sales_invoices');
+    assertDemoPermission(state, businessId, 'sales.write');
     const q = state.quotations.find((item) => item.id === quotationId && item.businessId === businessId);
     if (!q) throw new Error('Quotation not found in active business.');
     if (q.status === 'draft' || q.status === 'cancelled' || q.status === 'rejected') {
@@ -2883,6 +3052,7 @@ export const demoStore = {
   saveInvoiceDraft(businessId: string, input: InvoiceInput, invoiceId?: string): Invoice {
     const state = readState();
     assertModuleEnabled(state, businessId, 'sales_invoices');
+    assertDemoPermission(state, businessId, 'sales.write');
     const biz = state.businesses.find((b) => b.id === businessId);
     const set = state.settings.find((s) => s.businessId === businessId);
     if (!biz || !set) throw new Error('Business not found.');
@@ -2985,6 +3155,7 @@ export const demoStore = {
   issueInvoice(businessId: string, invoiceId: string): Invoice {
     const state = readState();
     assertModuleEnabled(state, businessId, 'sales_invoices');
+    assertDemoPermission(state, businessId, 'sales.write');
     const inv = state.invoices.find((item) => item.id === invoiceId && item.businessId === businessId);
     if (!inv) throw new Error('Invoice not found in active business.');
     if (inv.status !== 'draft' || inv.lockedAt !== null) {
@@ -3044,6 +3215,7 @@ export const demoStore = {
   saveRecipientAsCustomer(businessId: string, documentType: SalesDocumentType, documentId: string): Party {
     const state = readState();
     assertModuleEnabled(state, businessId, 'core_crm_catalog');
+    assertDemoPermission(state, businessId, 'sales.write');
     const biz = state.businesses.find((b) => b.id === businessId);
     if (!biz) throw new Error('Business not found.');
 
@@ -3130,6 +3302,7 @@ export const demoStore = {
   cancelInvoice(businessId: string, invoiceId: string, reason: string): Invoice {
     const state = readState();
     assertModuleEnabled(state, businessId, 'sales_invoices');
+    assertDemoPermission(state, businessId, 'sales.write');
     const cleanReason = reason.trim();
     if (!cleanReason) throw new Error('Cancellation reason is required.');
 
@@ -3170,6 +3343,7 @@ export const demoStore = {
   deleteInvoiceDraft(businessId: string, invoiceId: string): void {
     const state = readState();
     assertModuleEnabled(state, businessId, 'sales_invoices');
+    assertDemoPermission(state, businessId, 'sales.write');
     const idx = state.invoices.findIndex((inv) => inv.id === invoiceId && inv.businessId === businessId);
     if (idx === -1) throw new Error('Invoice not found in active business.');
     const target = state.invoices[idx];
@@ -3388,6 +3562,7 @@ export const demoStore = {
   recordCustomerPayment(businessId: string, input: CustomerPaymentInput): CustomerPayment {
     const state = readState();
     assertModuleEnabled(state, businessId, 'payments');
+    assertDemoPermission(state, businessId, 'payments.write');
     const biz = state.businesses.find((b) => b.id === businessId);
     const set = state.settings.find((s) => s.businessId === businessId);
     if (!biz || !set) throw new Error('Business not found.');
@@ -3514,6 +3689,7 @@ export const demoStore = {
   ): CustomerPayment {
     const state = readState();
     assertModuleEnabled(state, businessId, 'payments');
+    assertDemoPermission(state, businessId, 'payments.write');
     const set = state.settings.find((s) => s.businessId === businessId)!;
     const pay = state.payments.find((p) => p.id === paymentId && p.businessId === businessId);
     if (!pay) throw new Error('Customer payment not found in active business.');
@@ -3594,6 +3770,7 @@ export const demoStore = {
   recordPaymentRefund(businessId: string, input: PaymentRefundInput): PaymentRefund {
     const state = readState();
     assertModuleEnabled(state, businessId, 'payments');
+    assertDemoPermission(state, businessId, 'payments.write');
     const biz = state.businesses.find((b) => b.id === businessId)!;
     const set = state.settings.find((s) => s.businessId === businessId)!;
 
@@ -3716,6 +3893,7 @@ export const demoStore = {
   voidPaymentRefund(businessId: string, refundId: string, reason: string): PaymentRefund {
     const state = readState();
     assertModuleEnabled(state, businessId, 'payments');
+    assertDemoPermission(state, businessId, 'payments.write');
     const cleanReason = reason.trim();
     if (!cleanReason) throw new Error('Void reason is required.');
 
@@ -3769,6 +3947,7 @@ export const demoStore = {
   issueCreditNote(businessId: string, input: CreditNoteInput): CreditNote {
     const state = readState();
     assertModuleEnabled(state, businessId, 'payments');
+    assertDemoPermission(state, businessId, 'payments.write');
     const biz = state.businesses.find((b) => b.id === businessId)!;
     const set = state.settings.find((s) => s.businessId === businessId)!;
     const cleanReason = input.reason.trim();
@@ -3843,6 +4022,7 @@ export const demoStore = {
   voidCreditNote(businessId: string, creditNoteId: string, reason: string): CreditNote {
     const state = readState();
     assertModuleEnabled(state, businessId, 'payments');
+    assertDemoPermission(state, businessId, 'payments.write');
     const cleanReason = reason.trim();
     if (!cleanReason) throw new Error('Void reason is required.');
 
@@ -3925,6 +4105,7 @@ export const demoStore = {
   savePurchaseBillDraft(businessId: string, input: PurchaseBillInput, billId?: string): PurchaseBill {
     const state = readState();
     assertModuleEnabled(state, businessId, 'purchases');
+    assertDemoPermission(state, businessId, 'purchases.write');
     const biz = state.businesses.find((b) => b.id === businessId);
     const set = state.settings.find((s) => s.businessId === businessId);
     if (!biz || !set) throw new Error('Business not found.');
@@ -4010,6 +4191,7 @@ export const demoStore = {
   issuePurchaseBill(businessId: string, billId: string): PurchaseBill {
     const state = readState();
     assertModuleEnabled(state, businessId, 'purchases');
+    assertDemoPermission(state, businessId, 'purchases.write');
     const bill = state.purchaseBills.find((b) => b.id === billId && b.businessId === businessId);
     if (!bill) throw new Error('Purchase bill not found in active business.');
     if (bill.status !== 'draft' || bill.lockedAt !== null) {
@@ -4069,6 +4251,7 @@ export const demoStore = {
   cancelPurchaseBill(businessId: string, billId: string, reason: string): PurchaseBill {
     const state = readState();
     assertModuleEnabled(state, businessId, 'purchases');
+    assertDemoPermission(state, businessId, 'purchases.write');
     const cleanReason = reason.trim();
     if (!cleanReason) throw new Error('Cancellation reason is required.');
 
@@ -4104,6 +4287,7 @@ export const demoStore = {
   deletePurchaseBillDraft(businessId: string, billId: string): void {
     const state = readState();
     assertModuleEnabled(state, businessId, 'purchases');
+    assertDemoPermission(state, businessId, 'purchases.write');
     const idx = state.purchaseBills.findIndex((b) => b.id === billId && b.businessId === businessId);
     if (idx === -1) throw new Error('Purchase bill not found in active business.');
     const target = state.purchaseBills[idx];
@@ -4154,6 +4338,7 @@ export const demoStore = {
   recordVendorPayment(businessId: string, input: VendorPaymentInput): VendorPayment {
     const state = readState();
     assertModuleEnabled(state, businessId, 'purchases');
+    assertDemoPermission(state, businessId, 'purchases.write');
     const biz = state.businesses.find((b) => b.id === businessId)!;
     const set = state.settings.find((s) => s.businessId === businessId)!;
 
@@ -4262,6 +4447,7 @@ export const demoStore = {
   ): VendorPayment {
     const state = readState();
     assertModuleEnabled(state, businessId, 'purchases');
+    assertDemoPermission(state, businessId, 'purchases.write');
     const set = state.settings.find((s) => s.businessId === businessId)!;
     const vp = state.vendorPayments.find((p) => p.id === vendorPaymentId && p.businessId === businessId);
     if (!vp) throw new Error('Vendor payment not found in active business.');
@@ -4336,6 +4522,7 @@ export const demoStore = {
   recordVendorRefund(businessId: string, input: VendorPaymentRefundInput): VendorPaymentRefund {
     const state = readState();
     assertModuleEnabled(state, businessId, 'purchases');
+    assertDemoPermission(state, businessId, 'purchases.write');
     const biz = state.businesses.find((b) => b.id === businessId)!;
     const set = state.settings.find((s) => s.businessId === businessId)!;
 
@@ -4453,6 +4640,7 @@ export const demoStore = {
   voidVendorRefund(businessId: string, refundId: string, reason: string): VendorPaymentRefund {
     const state = readState();
     assertModuleEnabled(state, businessId, 'purchases');
+    assertDemoPermission(state, businessId, 'purchases.write');
     const cleanReason = reason.trim();
     if (!cleanReason) throw new Error('Void reason is required.');
 
@@ -4485,6 +4673,7 @@ export const demoStore = {
   createExpenseCategory(businessId: string, name: string, description?: string): ExpenseCategory {
     const state = readState();
     assertModuleEnabled(state, businessId, 'expenses');
+    assertDemoPermission(state, businessId, 'expenses.write');
     const clean = name.trim();
     if (!clean) throw new Error('Expense category name is required.');
     const existing = state.expenseCategories.find(
@@ -4533,6 +4722,7 @@ export const demoStore = {
   recordExpense(businessId: string, input: ExpenseInput): Expense {
     const state = readState();
     assertModuleEnabled(state, businessId, 'expenses');
+    assertDemoPermission(state, businessId, 'expenses.write');
     const biz = state.businesses.find((b) => b.id === businessId)!;
     const set = state.settings.find((s) => s.businessId === businessId)!;
 
@@ -4600,6 +4790,7 @@ export const demoStore = {
   voidExpense(businessId: string, expenseId: string, reason: string): Expense {
     const state = readState();
     assertModuleEnabled(state, businessId, 'expenses');
+    assertDemoPermission(state, businessId, 'expenses.write');
     const cleanReason = reason.trim();
     if (!cleanReason) throw new Error('Void reason is required.');
 
@@ -4690,6 +4881,7 @@ export const demoStore = {
   saveProject(businessId: string, input: ProjectInput, projectId?: string): Project {
     const state = readState();
     assertModuleEnabled(state, businessId, 'projects');
+    assertDemoPermission(state, businessId, 'projects.write');
     const biz = state.businesses.find((b) => b.id === businessId)!;
     const set = state.settings.find((s) => s.businessId === businessId)!;
 
@@ -4777,6 +4969,7 @@ export const demoStore = {
   deleteProject(businessId: string, projectId: string): void {
     const state = readState();
     assertModuleEnabled(state, businessId, 'projects');
+    assertDemoPermission(state, businessId, 'projects.write');
     const existing = state.projects.find((p) => p.id === projectId && p.businessId === businessId && p.deletedAt === null);
     if (!existing) throw new Error('Project not found in active business.');
     existing.deletedAt = nowIso();
@@ -4794,6 +4987,7 @@ export const demoStore = {
   linkProjectInvoice(businessId: string, projectId: string, invoiceId: string, notes?: string): ProjectInvoiceLink {
     const state = readState();
     assertModuleEnabled(state, businessId, 'projects');
+    assertDemoPermission(state, businessId, 'projects.write');
     const proj = state.projects.find((p) => p.id === projectId && p.businessId === businessId && p.deletedAt === null);
     if (!proj) throw new Error('Project not found in active business.');
     const inv = state.invoices.find((i) => i.id === invoiceId && i.businessId === businessId);
@@ -4826,6 +5020,7 @@ export const demoStore = {
   unlinkProjectInvoice(businessId: string, projectId: string, invoiceId: string): void {
     const state = readState();
     assertModuleEnabled(state, businessId, 'projects');
+    assertDemoPermission(state, businessId, 'projects.write');
     const idx = state.projectInvoices.findIndex(
       (l) => l.businessId === businessId && l.projectId === projectId && l.invoiceId === invoiceId,
     );
@@ -4851,6 +5046,7 @@ export const demoStore = {
   recordProjectCost(businessId: string, input: ProjectCostInput): ProjectCost {
     const state = readState();
     assertModuleEnabled(state, businessId, 'projects');
+    assertDemoPermission(state, businessId, 'projects.write');
     const biz = state.businesses.find((b) => b.id === businessId)!;
     const set = state.settings.find((s) => s.businessId === businessId)!;
 
@@ -4913,6 +5109,7 @@ export const demoStore = {
   voidProjectCost(businessId: string, projectCostId: string, reason: string): ProjectCost {
     const state = readState();
     assertModuleEnabled(state, businessId, 'projects');
+    assertDemoPermission(state, businessId, 'projects.write');
     const cleanReason = reason.trim();
     if (!cleanReason) throw new Error('Void reason is required.');
 
@@ -4939,6 +5136,7 @@ export const demoStore = {
   linkProjectExpense(businessId: string, projectId: string, expenseId: string, notes?: string): ProjectExpenseLink {
     const state = readState();
     assertModuleEnabled(state, businessId, 'projects');
+    assertDemoPermission(state, businessId, 'projects.write');
     const proj = state.projects.find((p) => p.id === projectId && p.businessId === businessId && p.deletedAt === null);
     if (!proj) throw new Error('Project not found in active business.');
     const exp = state.expenses.find((e) => e.id === expenseId && e.businessId === businessId && e.status === 'recorded');
@@ -4970,6 +5168,7 @@ export const demoStore = {
   unlinkProjectExpense(businessId: string, projectId: string, expenseId: string): void {
     const state = readState();
     assertModuleEnabled(state, businessId, 'projects');
+    assertDemoPermission(state, businessId, 'projects.write');
     const idx = state.projectExpenses.findIndex(
       (l) => l.businessId === businessId && l.projectId === projectId && l.expenseId === expenseId,
     );
@@ -4986,6 +5185,7 @@ export const demoStore = {
   addProjectDocument(businessId: string, input: ProjectDocumentInput): ProjectDocumentRecord {
     const state = readState();
     assertModuleEnabled(state, businessId, 'projects');
+    assertDemoPermission(state, businessId, 'projects.write');
     const proj = state.projects.find((p) => p.id === input.projectId && p.businessId === businessId && p.deletedAt === null);
     if (!proj) throw new Error('Project not found in active business.');
     const title = input.title.trim();
@@ -5013,6 +5213,7 @@ export const demoStore = {
   deleteProjectDocument(businessId: string, documentId: string): void {
     const state = readState();
     assertModuleEnabled(state, businessId, 'projects');
+    assertDemoPermission(state, businessId, 'projects.write');
     const idx = state.projectDocuments.findIndex((d) => d.id === documentId && d.businessId === businessId);
     if (idx === -1) throw new Error('Project document not found in active business.');
     const [removed] = state.projectDocuments.splice(idx, 1);
@@ -5149,6 +5350,373 @@ export const demoStore = {
       report,
       projectSummaries,
       filterOptions: { parties, products, salespeople },
+    };
+  },
+
+  // Stage 6 — Audit Log Viewer, Employee RBAC & Backup Export/Verification
+  getActiveDemoRole(businessId: string): RoleKey {
+    return getDemoActorRole(readState(), businessId);
+  },
+
+  setActiveDemoRole(businessId: string, roleKey: RoleKey): void {
+    const state = readState();
+    if (!state.businesses.some((b) => b.id === businessId)) {
+      throw new Error('Business not found in Demo Workspace.');
+    }
+    state.demoActorRoleByBusiness[businessId] = roleKey;
+    writeState(state);
+  },
+
+  listTeamMembers(businessId: string): BusinessMemberRecord[] {
+    return readState().memberships.filter((m) => m.businessId === businessId);
+  },
+
+  listTeamInvitations(businessId: string): BusinessInvitationRecord[] {
+    return readState()
+      .invitations.filter((inv) => inv.businessId === businessId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  },
+
+  listRolePermissions(businessId: string): RolePermissionRule[] {
+    return readState().rolePermissions.filter((r) => r.businessId === businessId);
+  },
+
+  inviteTeamMember(
+    businessId: string,
+    invitedEmail: string,
+    roleKey: Exclude<RoleKey, 'owner'>,
+  ): BusinessInvitationRecord {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'employee_rbac');
+    assertDemoPermission(state, businessId, 'rbac.manage');
+    const cleanEmail = invitedEmail.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new Error('A valid employee email address is required.');
+    }
+    if (
+      state.invitations.some(
+        (i) => i.businessId === businessId && i.status === 'pending' && i.invitedEmail.toLowerCase() === cleanEmail,
+      )
+    ) {
+      throw new Error('A pending invitation already exists for this email.');
+    }
+    const ts = nowIso();
+    const expires = new Date(Date.now() + 14 * 86400_000).toISOString();
+    const inv: BusinessInvitationRecord = {
+      id: makeId(),
+      businessId,
+      invitedEmail: cleanEmail,
+      roleKey,
+      status: 'pending',
+      invitedBy: 'demo-owner-user',
+      acceptedBy: null,
+      acceptedAt: null,
+      expiresAt: expires,
+      createdAt: ts,
+    };
+    state.invitations.unshift(inv);
+    appendAudit(state, businessId, 'invite_team_member', 'business_invitations', inv.id, `Invited ${cleanEmail} as ${roleKey}`);
+    writeState(state);
+    return inv;
+  },
+
+  revokeTeamInvitation(businessId: string, invitationId: string): void {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'employee_rbac');
+    assertDemoPermission(state, businessId, 'rbac.manage');
+    const inv = state.invitations.find((i) => i.id === invitationId && i.businessId === businessId);
+    if (!inv) throw new Error('Invitation not found in active business.');
+    if (inv.status !== 'pending') throw new Error('Only pending invitations can be revoked.');
+    inv.status = 'revoked';
+    appendAudit(state, businessId, 'revoke_team_invitation', 'business_invitations', inv.id, `Revoked invitation for ${inv.invitedEmail}`);
+    writeState(state);
+  },
+
+  acceptDemoInvitation(businessId: string, invitationId: string): BusinessMemberRecord {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'employee_rbac');
+    const inv = state.invitations.find((i) => i.id === invitationId && i.businessId === businessId);
+    if (!inv || inv.status !== 'pending') throw new Error('Active pending invitation not found.');
+    const ts = nowIso();
+    inv.status = 'accepted';
+    inv.acceptedBy = makeId();
+    inv.acceptedAt = ts;
+    const member: BusinessMemberRecord = {
+      id: makeId(),
+      businessId,
+      userId: inv.acceptedBy,
+      displayName: inv.invitedEmail.split('@')[0],
+      email: inv.invitedEmail,
+      roleKey: inv.roleKey,
+      status: 'active',
+      joinedAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    state.memberships.push(member);
+    appendAudit(state, businessId, 'accept_team_invitation', 'business_invitations', inv.id, `${inv.invitedEmail} joined as ${inv.roleKey}`);
+    writeState(state);
+    return member;
+  },
+
+  updateMemberRoleStatus(
+    businessId: string,
+    membershipId: string,
+    roleKey: RoleKey,
+    status: MemberStatus,
+  ): BusinessMemberRecord {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'employee_rbac');
+    assertDemoPermission(state, businessId, 'rbac.manage');
+    const member = state.memberships.find((m) => m.id === membershipId && m.businessId === businessId);
+    if (!member) throw new Error('Team member not found in active business.');
+    if (status === 'invited') throw new Error('Member status can only be set to active or suspended.');
+
+    if (member.roleKey === 'owner' && (roleKey !== 'owner' || status !== 'active')) {
+      const otherOwners = state.memberships.filter(
+        (m) => m.businessId === businessId && m.id !== member.id && m.roleKey === 'owner' && m.status === 'active',
+      );
+      if (otherOwners.length === 0) {
+        throw new Error('Cannot demote or suspend the last active business owner.');
+      }
+    }
+
+    member.roleKey = roleKey;
+    member.status = status;
+    member.updatedAt = nowIso();
+    appendAudit(
+      state,
+      businessId,
+      'update_member_role',
+      'business_memberships',
+      member.id,
+      `Updated ${member.displayName} role to ${roleKey} (${status})`,
+    );
+    writeState(state);
+    return member;
+  },
+
+  updateRolePermission(
+    businessId: string,
+    roleKey: RoleKey,
+    permissionKey: PermissionKey,
+    isAllowed: boolean,
+  ): RolePermissionRule {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'employee_rbac');
+    assertDemoPermission(state, businessId, 'rbac.manage');
+    if (roleKey === 'owner' && !isAllowed) {
+      throw new Error('Owner permissions cannot be revoked.');
+    }
+    let rule = state.rolePermissions.find(
+      (r) => r.businessId === businessId && r.roleKey === roleKey && r.permissionKey === permissionKey,
+    );
+    if (!rule) {
+      rule = {
+        id: `${businessId}:${roleKey}:${permissionKey}`,
+        businessId,
+        roleKey,
+        permissionKey,
+        isAllowed,
+      };
+      state.rolePermissions.push(rule);
+    } else {
+      rule.isAllowed = isAllowed;
+    }
+    appendAudit(
+      state,
+      businessId,
+      'update_role_permission',
+      'role_permissions',
+      businessId,
+      `Set ${roleKey} permission ${permissionKey} = ${isAllowed}`,
+    );
+    writeState(state);
+    return rule;
+  },
+
+  queryAuditLogs(businessId: string, params: AuditLogQueryParams = {}): PaginatedResult<AuditLogEntry> {
+    const state = readState();
+    assertDemoPermission(state, businessId, 'audit.read');
+    let list = state.auditLogs.filter((l) => l.businessId === businessId);
+
+    if (params.action && params.action !== 'all') {
+      list = list.filter((l) => l.action === params.action);
+    }
+    if (params.entityType && params.entityType !== 'all') {
+      list = list.filter((l) => l.entityType === params.entityType);
+    }
+    if (params.dateFrom) {
+      list = list.filter((l) => l.createdAt.slice(0, 10) >= params.dateFrom!);
+    }
+    if (params.dateTo) {
+      list = list.filter((l) => l.createdAt.slice(0, 10) <= params.dateTo!);
+    }
+    if (params.search?.trim()) {
+      const q = params.search.trim().toLowerCase();
+      list = list.filter(
+        (l) =>
+          l.action.toLowerCase().includes(q) ||
+          l.entityType.toLowerCase().includes(q) ||
+          l.actorLabel.toLowerCase().includes(q) ||
+          l.summary.toLowerCase().includes(q) ||
+          (l.entityId?.toLowerCase().includes(q) ?? false),
+      );
+    }
+
+    list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const pageSize = params.pageSize ?? 25;
+    const total = list.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const page = Math.min(Math.max(1, params.page ?? 1), totalPages);
+    const start = (page - 1) * pageSize;
+
+    return {
+      items: list.slice(start, start + pageSize),
+      total,
+      page,
+      pageSize,
+      totalPages,
+    };
+  },
+
+  async exportBusinessBackup(businessId: string): Promise<BackupExportBundle> {
+    const state = readState();
+    const role = getDemoActorRole(state, businessId);
+    if (role !== 'owner' && role !== 'admin') {
+      throw new Error('Only business Owners or Admins can export full business backups.');
+    }
+    const business = state.businesses.find((b) => b.id === businessId);
+    if (!business) throw new Error('Business not found in Demo Workspace.');
+
+    const datasets: Record<string, unknown[]> = {
+      businessSettings: state.settings.filter((s) => s.businessId === businessId),
+      businessModules: state.modules.filter((m) => m.businessId === businessId),
+      taxRates: state.taxRates.filter((t) => t.businessId === businessId),
+      documentSequences: state.sequences.filter((s) => s.businessId === businessId),
+      documentTemplates: state.templates.filter((t) => t.businessId === businessId),
+      documentAssets: state.assets.filter((a) => a.businessId === businessId),
+      productCategories: state.categories.filter((c) => c.businessId === businessId),
+      expenseCategories: state.expenseCategories.filter((c) => c.businessId === businessId),
+      units: state.units.filter((u) => u.businessId === businessId),
+      parties: state.parties.filter((p) => p.businessId === businessId),
+      products: state.products.filter((p) => p.businessId === businessId),
+      salespeople: state.salespeople.filter((s) => s.businessId === businessId),
+      quotations: state.quotations.filter((q) => q.businessId === businessId),
+      invoices: state.invoices.filter((i) => i.businessId === businessId),
+      documentFiles: state.documentFiles.filter((f) => f.businessId === businessId),
+      payments: state.payments.filter((p) => p.businessId === businessId),
+      paymentRefunds: state.paymentRefunds.filter((r) => r.businessId === businessId),
+      creditNotes: state.creditNotes.filter((c) => c.businessId === businessId),
+      purchaseBills: state.purchaseBills.filter((b) => b.businessId === businessId),
+      vendorPayments: state.vendorPayments.filter((vp) => vp.businessId === businessId),
+      vendorPaymentRefunds: state.vendorPaymentRefunds.filter((vr) => vr.businessId === businessId),
+      expenses: state.expenses.filter((e) => e.businessId === businessId),
+      projects: state.projects.filter((p) => p.businessId === businessId),
+      projectInvoices: state.projectInvoices.filter((pi) => pi.businessId === businessId),
+      projectCosts: state.projectCosts.filter((pc) => pc.businessId === businessId),
+      projectExpenses: state.projectExpenses.filter((pe) => pe.businessId === businessId),
+      projectDocuments: state.projectDocuments.filter((pd) => pd.businessId === businessId),
+      memberships: state.memberships.filter((m) => m.businessId === businessId),
+      invitations: state.invitations.filter((i) => i.businessId === businessId),
+      rolePermissions: state.rolePermissions.filter((r) => r.businessId === businessId),
+      auditLogs: state.auditLogs.filter((a) => a.businessId === businessId),
+    };
+
+    const storageManifest: BackupStorageManifestEntry[] = [
+      ...state.assets
+        .filter((a) => a.businessId === businessId)
+        .map((a) => ({
+          bucket: 'business-assets' as const,
+          storagePath: a.storagePath,
+          fileName: a.fileName,
+          mimeType: a.mimeType,
+          fileSizeBytes: a.fileSizeBytes,
+          sha256Hex: null,
+        })),
+      ...state.documentFiles
+        .filter((f) => f.businessId === businessId)
+        .map((f) => ({
+          bucket: 'document-pdfs' as const,
+          storagePath: f.storagePath,
+          fileName: f.fileName,
+          mimeType: f.mimeType,
+          fileSizeBytes: f.fileSizeBytes,
+          sha256Hex: f.sha256Hex,
+        })),
+      ...state.expenses
+        .filter((e) => e.businessId === businessId && e.receiptStoragePath)
+        .map((e) => ({
+          bucket: 'expense-receipts' as const,
+          storagePath: e.receiptStoragePath!,
+          fileName: e.receiptFileName || 'receipt',
+          mimeType: 'application/octet-stream',
+          fileSizeBytes: 0,
+          sha256Hex: null,
+        })),
+    ];
+
+    const recordCounts: Record<string, number> = {};
+    let totalRecords = 0;
+    for (const [key, rows] of Object.entries(datasets)) {
+      recordCounts[key] = rows.length;
+      totalRecords += rows.length;
+    }
+
+    const canonicalPayload = JSON.stringify({
+      formatVersion: 'openbiz-backup-v1',
+      businessId: business.id,
+      datasets,
+      storageManifest,
+    });
+    const checksumSha256 = await computeSha256Hex(canonicalPayload);
+
+    appendAudit(
+      state,
+      businessId,
+      'export_business_backup',
+      'businesses',
+      businessId,
+      `Exported full JSON backup (${totalRecords} records, SHA-256 ${checksumSha256.slice(0, 12)})`,
+    );
+    writeState(state);
+
+    return {
+      formatVersion: 'openbiz-backup-v1',
+      mode: 'demo',
+      exportedAt: nowIso(),
+      business,
+      datasets,
+      storageManifest,
+      verification: {
+        checksumSha256,
+        recordCounts,
+        totalRecords,
+      },
+    };
+  },
+
+  async verifyBusinessBackupBundle(bundle: BackupExportBundle): Promise<{
+    valid: boolean;
+    expectedSha256: string;
+    actualSha256: string;
+    recordCountsMatch: boolean;
+  }> {
+    const canonicalPayload = JSON.stringify({
+      formatVersion: bundle.formatVersion,
+      businessId: bundle.business.id,
+      datasets: bundle.datasets,
+      storageManifest: bundle.storageManifest,
+    });
+    const actualSha256 = await computeSha256Hex(canonicalPayload);
+    const recordCountsMatch = Object.entries(bundle.datasets).every(
+      ([k, rows]) => Array.isArray(rows) && bundle.verification.recordCounts[k] === rows.length,
+    );
+    return {
+      valid: actualSha256 === bundle.verification.checksumSha256 && recordCountsMatch,
+      expectedSha256: bundle.verification.checksumSha256,
+      actualSha256,
+      recordCountsMatch,
     };
   },
 };

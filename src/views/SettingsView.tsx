@@ -1,5 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Check, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { AuditBackupPanel } from '../components/AuditBackupPanel';
+import { TeamRbacPanel } from '../components/TeamRbacPanel';
 import type { OpenBizRepository } from '../data/repository';
 import { CURRENCIES, formatCurrency, getCurrencyInfo, getEffectiveDecimalPlaces } from '../lib/currency';
 import {
@@ -15,7 +17,7 @@ import {
   type WorkspaceMode,
 } from '../types/openbiz';
 
-export type SettingsTab = 'profile' | 'currency_taxes' | 'sequences_terms' | 'assets' | 'modules';
+export type SettingsTab = 'profile' | 'currency_taxes' | 'sequences_terms' | 'assets' | 'modules' | 'rbac' | 'audit_backup';
 
 interface SettingsViewProps {
   mode: WorkspaceMode;
@@ -99,15 +101,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setInvoiceTerms(snapshot.settings.defaultInvoiceTerms);
   }, [snapshot]);
 
-  const showSuccess = (msg: string) => {
+  const showSuccess = useCallback((msg: string) => {
     setErrorMsg(null);
     setStatusMsg(msg);
-  };
+  }, []);
 
-  const showError = (err: unknown) => {
+  const showError = useCallback((err: unknown) => {
     setStatusMsg(null);
     setErrorMsg(err instanceof Error ? err.message : 'Operation failed.');
-  };
+  }, []);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -302,6 +304,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             ['sequences_terms', 'Numbering & Terms'],
             ['assets', 'Branding & Identity'],
             ['modules', 'Modules'],
+            ['rbac', 'Team & RBAC'],
+            ['audit_backup', 'Audit Log & Backup'],
           ] as Array<[SettingsTab, string]>
         ).map(([id, label]) => (
           <button
@@ -894,6 +898,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             })}
           </div>
         </div>
+      ) : null}
+
+      {/* Tab 6: Team & RBAC */}
+      {tab === 'rbac' ? (
+        <TeamRbacPanel
+          mode={mode}
+          repo={repo}
+          snapshot={snapshot}
+          onRefresh={onRefresh}
+          onSuccess={showSuccess}
+          onError={showError}
+        />
+      ) : null}
+
+      {/* Tab 7: Audit Log & Backup */}
+      {tab === 'audit_backup' ? (
+        <AuditBackupPanel
+          mode={mode}
+          repo={repo}
+          snapshot={snapshot}
+          onRefresh={onRefresh}
+          onSuccess={showSuccess}
+          onError={showError}
+        />
       ) : null}
     </div>
   );

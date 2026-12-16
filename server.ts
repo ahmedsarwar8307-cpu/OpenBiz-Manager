@@ -66,7 +66,7 @@ export async function createServer() {
     res.json({
       ok: true,
       service: 'openbiz-manager',
-      stage: 5,
+      stage: 6,
       supabaseConfigured: Boolean(url && anonKey),
     });
   });
@@ -99,6 +99,220 @@ export async function createServer() {
       return res.status(403).json({ error: 'Access denied for the requested business.' });
     }
     return res.json({ authorized: true, membership: data });
+  });
+
+  // Protected manual business JSON backup export (caller JWT + RLS; owner/admin only; no service-role)
+  app.get('/api/businesses/:businessId/backup-export', requireAuthenticatedUser, async (req: AuthenticatedRequest, res: Response) => {
+    const businessId = String(req.params.businessId || '');
+    if (!UUID_RE.test(businessId)) {
+      return res.status(400).json({ error: 'Invalid business UUID format.' });
+    }
+
+    const { url: supabaseUrl, anonKey: supabaseAnonKey } = getSupabaseEnv();
+    const userClient = createClient(supabaseUrl, supabaseAnonKey, {
+      global: { headers: { Authorization: `Bearer ${req.userToken}` } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    const { data: membership, error: memErr } = await userClient
+      .from('business_memberships')
+      .select('role_key, status')
+      .eq('business_id', businessId)
+      .eq('user_id', req.userId!)
+      .eq('status', 'active')
+      .maybeSingle();
+
+    if (memErr || !membership || (membership.role_key !== 'owner' && membership.role_key !== 'admin')) {
+      return res.status(403).json({ error: 'Only active business Owners or Admins can export business backups.' });
+    }
+
+    const [
+      bizRes,
+      setRes,
+      modRes,
+      taxRes,
+      seqRes,
+      tmplRes,
+      assetRes,
+      catRes,
+      expCatRes,
+      unitRes,
+      partyRes,
+      prodRes,
+      spRes,
+      quotRes,
+      invRes,
+      docFileRes,
+      payRes,
+      refRes,
+      cnRes,
+      billRes,
+      vpRes,
+      vRefRes,
+      expRes,
+      projRes,
+      projInvRes,
+      projCostRes,
+      projExpRes,
+      projDocRes,
+      memRes,
+      invitRes,
+      permRes,
+      auditRes,
+    ] = await Promise.all([
+      userClient.from('businesses').select('*').eq('id', businessId).single(),
+      userClient.from('business_settings').select('*').eq('business_id', businessId).single(),
+      userClient.from('business_modules').select('*').eq('business_id', businessId),
+      userClient.from('tax_rates').select('*').eq('business_id', businessId),
+      userClient.from('document_sequences').select('*').eq('business_id', businessId),
+      userClient.from('document_templates').select('*').eq('business_id', businessId),
+      userClient.from('document_assets').select('*').eq('business_id', businessId),
+      userClient.from('product_categories').select('*').eq('business_id', businessId),
+      userClient.from('expense_categories').select('*').eq('business_id', businessId),
+      userClient.from('units').select('*').eq('business_id', businessId),
+      userClient.from('parties').select('*, party_roles(*), party_addresses(*)').eq('business_id', businessId).limit(5000),
+      userClient.from('products').select('*').eq('business_id', businessId).limit(5000),
+      userClient.from('salespeople').select('*').eq('business_id', businessId).limit(1000),
+      userClient.from('quotations').select('*, quotation_items(*)').eq('business_id', businessId).limit(5000),
+      userClient.from('invoices').select('*, invoice_items(*)').eq('business_id', businessId).limit(5000),
+      userClient.from('document_files').select('*').eq('business_id', businessId).limit(5000),
+      userClient.from('payments').select('*, payment_allocations(*)').eq('business_id', businessId).limit(5000),
+      userClient.from('payment_refunds').select('*, refund_allocations(*)').eq('business_id', businessId).limit(5000),
+      userClient.from('credit_notes').select('*').eq('business_id', businessId).limit(5000),
+      userClient.from('purchase_bills').select('*, purchase_bill_items(*)').eq('business_id', businessId).limit(5000),
+      userClient.from('vendor_payments').select('*, vendor_payment_allocations(*)').eq('business_id', businessId).limit(5000),
+      userClient.from('vendor_payment_refunds').select('*, vendor_refund_allocations(*)').eq('business_id', businessId).limit(5000),
+      userClient.from('expenses').select('*').eq('business_id', businessId).limit(5000),
+      userClient.from('projects').select('*').eq('business_id', businessId).limit(2000),
+      userClient.from('project_invoices').select('*').eq('business_id', businessId).limit(5000),
+      userClient.from('project_costs').select('*').eq('business_id', businessId).limit(5000),
+      userClient.from('project_expenses').select('*').eq('business_id', businessId).limit(5000),
+      userClient.from('project_documents').select('*').eq('business_id', businessId).limit(5000),
+      userClient.from('business_memberships').select('*').eq('business_id', businessId),
+      userClient.from('business_invitations').select('*').eq('business_id', businessId),
+      userClient.from('role_permissions').select('*').eq('business_id', businessId),
+      userClient.from('audit_logs').select('*').eq('business_id', businessId).order('created_at', { ascending: false }).limit(5000),
+    ]);
+
+    if (bizRes.error || setRes.error) {
+      return res.status(400).json({ error: 'Failed to read business record for backup export.' });
+    }
+
+    const datasets: Record<string, unknown[]> = {
+      businessSettings: setRes.data ? [setRes.data] : [],
+      businessModules: modRes.data ?? [],
+      taxRates: taxRes.data ?? [],
+      documentSequences: seqRes.data ?? [],
+      documentTemplates: tmplRes.data ?? [],
+      documentAssets: assetRes.data ?? [],
+      productCategories: catRes.data ?? [],
+      expenseCategories: expCatRes.data ?? [],
+      units: unitRes.data ?? [],
+      parties: partyRes.data ?? [],
+      products: prodRes.data ?? [],
+      salespeople: spRes.data ?? [],
+      quotations: quotRes.data ?? [],
+      invoices: invRes.data ?? [],
+      documentFiles: docFileRes.data ?? [],
+      payments: payRes.data ?? [],
+      paymentRefunds: refRes.data ?? [],
+      creditNotes: cnRes.data ?? [],
+      purchaseBills: billRes.data ?? [],
+      vendorPayments: vpRes.data ?? [],
+      vendorPaymentRefunds: vRefRes.data ?? [],
+      expenses: expRes.data ?? [],
+      projects: projRes.data ?? [],
+      projectInvoices: projInvRes.data ?? [],
+      projectCosts: projCostRes.data ?? [],
+      projectExpenses: projExpRes.data ?? [],
+      projectDocuments: projDocRes.data ?? [],
+      memberships: memRes.data ?? [],
+      invitations: invitRes.data ?? [],
+      rolePermissions: permRes.data ?? [],
+      auditLogs: auditRes.data ?? [],
+    };
+
+    const storageManifest = [
+      ...(assetRes.data ?? []).map((a) => ({
+        bucket: 'business-assets',
+        storagePath: a.storage_path,
+        fileName: a.file_name,
+        mimeType: a.mime_type,
+        fileSizeBytes: Number(a.file_size_bytes || 0),
+        sha256Hex: null,
+      })),
+      ...(docFileRes.data ?? []).map((f) => ({
+        bucket: 'document-pdfs',
+        storagePath: f.storage_path,
+        fileName: f.file_name,
+        mimeType: f.mime_type,
+        fileSizeBytes: Number(f.file_size_bytes || 0),
+        sha256Hex: f.sha256_hex ?? null,
+      })),
+      ...(expRes.data ?? [])
+        .filter((e) => Boolean(e.receipt_storage_path))
+        .map((e) => ({
+          bucket: 'expense-receipts',
+          storagePath: e.receipt_storage_path,
+          fileName: e.receipt_file_name || 'receipt',
+          mimeType: 'application/octet-stream',
+          fileSizeBytes: 0,
+          sha256Hex: null,
+        })),
+    ];
+
+    const recordCounts: Record<string, number> = {};
+    let totalRecords = 0;
+    for (const [key, rows] of Object.entries(datasets)) {
+      recordCounts[key] = rows.length;
+      totalRecords += rows.length;
+    }
+
+    const canonicalPayload = JSON.stringify({
+      formatVersion: 'openbiz-backup-v1',
+      businessId,
+      datasets,
+      storageManifest,
+    });
+    const checksumSha256 = crypto.createHash('sha256').update(canonicalPayload).digest('hex');
+
+    await userClient.from('audit_logs').insert({
+      business_id: businessId,
+      actor_user_id: req.userId,
+      action: 'export_business_backup',
+      entity_type: 'businesses',
+      entity_id: businessId,
+      after_json: { totalRecords, checksumSha256 },
+    });
+
+    return res.json({
+      formatVersion: 'openbiz-backup-v1',
+      mode: 'live',
+      exportedAt: new Date().toISOString(),
+      business: {
+        id: bizRes.data.id,
+        name: bizRes.data.name,
+        legalName: bizRes.data.legal_name,
+        businessType: bizRes.data.business_type,
+        email: bizRes.data.email,
+        phone: bizRes.data.phone,
+        website: bizRes.data.website,
+        taxRegistrationNo: bizRes.data.tax_registration_no,
+        countryCode: bizRes.data.country_code,
+        timezone: bizRes.data.timezone,
+        defaultCurrency: bizRes.data.default_currency,
+        status: bizRes.data.status,
+        createdAt: bizRes.data.created_at,
+        updatedAt: bizRes.data.updated_at,
+      },
+      datasets,
+      storageManifest,
+      verification: {
+        checksumSha256,
+        recordCounts,
+        totalRecords,
+      },
+    });
   });
 
   // Explicit Demo Workspace PDF rendering endpoint (isolated from Supabase; validates payload & uses pdfkit)

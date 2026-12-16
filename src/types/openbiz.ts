@@ -349,10 +349,13 @@ export interface AuditLogEntry {
   id: string;
   businessId: string;
   actorLabel: string;
+  actorUserId?: string | null;
   action: string;
   entityType: string;
   entityId: string | null;
   summary: string;
+  beforeJson?: Record<string, unknown> | null;
+  afterJson?: Record<string, unknown> | null;
   createdAt: string;
 }
 
@@ -1324,6 +1327,89 @@ export interface Stage5ReportFilters {
   maxAmount?: string;
 }
 
+// Stage 6 — Audit Log, Employee RBAC & Backup Types
+export type PermissionKey =
+  | 'documents.read'
+  | 'sales.write'
+  | 'payments.write'
+  | 'purchases.write'
+  | 'expenses.write'
+  | 'projects.write'
+  | 'reports.export'
+  | 'audit.read'
+  | 'settings.manage'
+  | 'rbac.manage';
+
+export type MemberStatus = 'active' | 'invited' | 'suspended';
+export type InvitationStatus = 'pending' | 'accepted' | 'revoked' | 'expired';
+
+export interface RolePermissionRule {
+  id: string;
+  businessId: string;
+  roleKey: RoleKey;
+  permissionKey: PermissionKey;
+  isAllowed: boolean;
+}
+
+export interface BusinessMemberRecord {
+  id: string;
+  businessId: string;
+  userId: string;
+  displayName: string;
+  email: string | null;
+  roleKey: RoleKey;
+  status: MemberStatus;
+  joinedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BusinessInvitationRecord {
+  id: string;
+  businessId: string;
+  invitedEmail: string;
+  roleKey: Exclude<RoleKey, 'owner'>;
+  status: InvitationStatus;
+  invitedBy: string;
+  acceptedBy: string | null;
+  acceptedAt: string | null;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface AuditLogQueryParams {
+  action?: string;
+  entityType?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  search?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface BackupStorageManifestEntry {
+  bucket: 'business-assets' | 'document-pdfs' | 'expense-receipts';
+  storagePath: string;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  sha256Hex?: string | null;
+}
+
+export interface BackupExportBundle {
+  formatVersion: 'openbiz-backup-v1';
+  mode: WorkspaceMode;
+  exportedAt: string;
+  business: Business;
+  datasets: Record<string, unknown[]>;
+  storageManifest: BackupStorageManifestEntry[];
+  verification: {
+    checksumSha256: string;
+    recordCounts: Record<string, number>;
+    totalRecords: number;
+  };
+}
+
 export interface BusinessWorkspaceSnapshot {
   business: Business;
   settings: BusinessSettings;
@@ -1337,4 +1423,6 @@ export interface BusinessWorkspaceSnapshot {
   units: Unit[];
   notifications: AppNotification[];
   auditLogs: AuditLogEntry[];
+  currentRole?: RoleKey;
+  rolePermissions?: RolePermissionRule[];
 }
