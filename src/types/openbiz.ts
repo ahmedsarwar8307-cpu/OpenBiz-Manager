@@ -1515,3 +1515,52 @@ export interface BusinessWorkspaceSnapshot {
   currentRole?: RoleKey;
   rolePermissions?: RolePermissionRule[];
 }
+
+export type DashboardPeriodPreset = 'all_time' | 'this_month' | 'last_30_days' | 'this_year' | 'custom';
+
+export interface DashboardSummaryFilter {
+  dateFrom?: string;
+  dateTo?: string;
+}
+
+export interface DashboardSummary {
+  baseCurrency: string;
+  dateFrom: string | null;
+  dateTo: string | null;
+  customers: number;
+  vendors: number;
+  dualRole: number;
+  products: number;
+  services: number;
+  quotationsTotal: number;
+  quotationsOpen: number;
+  invoicesTotal: number;
+  invoicesDraft: number;
+  invoicesOverdue: number;
+  salesExTaxBaseTotal: string;
+  issuedBaseTotal: string;
+  cashReceivedBaseTotal: string;
+  receivablesBaseDue: string;
+  billsTotal: number;
+  billsDraft: number;
+  billsOverdue: number;
+  payablesBaseDue: string;
+  purchasesExTaxBaseTotal: string;
+  purchasesBaseTotal: string;
+  expensesCount: number;
+  expensesExTaxBaseTotal: string;
+  expensesBaseTotal: string;
+  netOperatingProfitBase: string;
+  projectsTotal: number;
+  projectsActive: number;
+  recentAuditLogs: AuditLogEntry[];
+}
+
+export interface NavigationIntent {
+  action?: 'create';
+  recordId?: string;
+  recordKind?: string;
+  searchHint?: string;
+  subTab?: string;
+  token: number;
+}

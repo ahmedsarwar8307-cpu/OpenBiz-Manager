@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppShell, type NavRoute } from './components/AppShell';
 import { NewBusinessModal } from './components/NewBusinessModal';
+import type { DemoStorageHealth } from './data/demoIdb';
 import { demoStore } from './data/demoStore';
 import { createRepository } from './data/repository';
 import { getSupabaseClient } from './lib/supabase';
-import type { Business, BusinessWorkspaceSnapshot, Invoice, WorkspaceMode } from './types/openbiz';
+import type { Business, BusinessWorkspaceSnapshot, Invoice, NavigationIntent, WorkspaceMode } from './types/openbiz';
 import { AuthEntryView } from './views/AuthEntryView';
 import { DashboardView } from './views/DashboardView';
 import { DocumentsView } from './views/DocumentsView';
@@ -33,16 +34,30 @@ export const App: React.FC = () => {
   const [activeBusinessId, setActiveBusinessId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<BusinessWorkspaceSnapshot | null>(null);
   const [activeRoute, setActiveRoute] = useState<NavRoute>('dashboard');
+  const [navigationIntent, setNavigationIntent] = useState<NavigationIntent | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('profile');
   const [preselectedInvoiceForPayment, setPreselectedInvoiceForPayment] = useState<Invoice | null>(null);
   const [newBusinessOpen, setNewBusinessOpen] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [demoCorruptedError, setDemoCorruptedError] = useState<string | null>(null);
+  const [demoStorageHealth, setDemoStorageHealth] = useState<DemoStorageHealth>(() =>
+    demoStore.getStorageHealth(),
+  );
+  const [syncingStorage, setSyncingStorage] = useState(false);
+  const [confirmResetFallback, setConfirmResetFallback] = useState(false);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
     window.localStorage.setItem('openbiz_theme', darkMode ? 'dark' : 'light');
   }, [darkMode]);
+
+  useEffect(() => {
+    if (mode !== 'demo') return;
+    setDemoStorageHealth(demoStore.getStorageHealth());
+    return demoStore.subscribeStorageHealth((nextHealth) => {
+      setDemoStorageHealth(nextHealth);
+    });
+  }, [mode]);
 
   // Check if a live Supabase session already exists; never auto-enter demo silently
   useEffect(() => {
@@ -70,6 +85,11 @@ export const App: React.FC = () => {
 
   const repo = useMemo(() => (mode ? createRepository(mode) : null), [mode]);
 
+  const navigateTo = useCallback((route: NavRoute, intent?: NavigationIntent) => {
+    setActiveRoute(route);
+    setNavigationIntent(intent ?? null);
+  }, []);
+
   const loadWorkspace = useCallback(async (preferredBusinessId?: string) => {
     if (!repo) return;
     setWorkspaceError(null);
@@ -77,6 +97,7 @@ export const App: React.FC = () => {
     try {
       if (mode === 'demo') {
         const health = await demoStore.init();
+        setDemoStorageHealth(health);
         if (health.status === 'corrupted') {
           setDemoCorruptedError(health.corruptionError || 'Demo IndexedDB data could not be verified.');
           return;
@@ -111,6 +132,7 @@ export const App: React.FC = () => {
       setActiveBusinessId(null);
       setSnapshot(null);
       setDemoCorruptedError(null);
+      setNavigationIntent(null);
     }
   }, [mode, loadWorkspace]);
 
@@ -121,6 +143,29 @@ export const App: React.FC = () => {
     }
     setMode(null);
     setActiveRoute('dashboard');
+    setNavigationIntent(null);
+  };
+
+  const handleDownloadDemoBackup = () => {
+    const raw = demoStore.exportActiveBackupJson();
+    if (!raw) return;
+    const blob = new Blob([raw], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `openbiz-demo-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleRetryIdbSync = async () => {
+    setSyncingStorage(true);
+    try {
+      const health = await demoStore.retryIdbSync();
+      setDemoStorageHealth(health);
+    } finally {
+      setSyncingStorage(false);
+    }
   };
 
   if (checkingAuth) {
@@ -261,13 +306,29 @@ export const App: React.FC = () => {
             mode={mode}
             repo={repo}
             snapshot={snapshot}
-            onNavigate={setActiveRoute}
+            onNavigate={navigateTo}
           />
         );
       case 'customers':
-        return <PartiesView key={`${bizKey}-customer`} defaultRole="customer" repo={repo} snapshot={snapshot} />;
+        return (
+          <PartiesView
+            key={`${bizKey}-customer`}
+            defaultRole="customer"
+            repo={repo}
+            snapshot={snapshot}
+            navigationIntent={navigationIntent}
+          />
+        );
       case 'vendors':
-        return <PartiesView key={`${bizKey}-vendor`} defaultRole="vendor" repo={repo} snapshot={snapshot} />;
+        return (
+          <PartiesView
+            key={`${bizKey}-vendor`}
+            defaultRole="vendor"
+            repo={repo}
+            snapshot={snapshot}
+            navigationIntent={navigationIntent}
+          />
+        );
       case 'products':
         return (
           <ProductsView
@@ -275,10 +336,18 @@ export const App: React.FC = () => {
             repo={repo}
             snapshot={snapshot}
             onRefreshSnapshot={refreshSnapshot}
+            navigationIntent={navigationIntent}
           />
         );
       case 'salespeople':
-        return <SalespeopleView key={bizKey} repo={repo} snapshot={snapshot} />;
+        return (
+          <SalespeopleView
+            key={bizKey}
+            repo={repo}
+            snapshot={snapshot}
+            navigationIntent={navigationIntent}
+          />
+        );
       case 'quotations':
         return (
           <QuotationsView
@@ -286,7 +355,8 @@ export const App: React.FC = () => {
             repo={repo}
             snapshot={snapshot}
             onRefreshSnapshot={refreshSnapshot}
-            onNavigate={setActiveRoute}
+            onNavigate={navigateTo}
+            navigationIntent={navigationIntent}
           />
         );
       case 'invoices':
@@ -296,9 +366,10 @@ export const App: React.FC = () => {
             repo={repo}
             snapshot={snapshot}
             onRefreshSnapshot={refreshSnapshot}
+            navigationIntent={navigationIntent}
             onRecordPayment={(inv) => {
               setPreselectedInvoiceForPayment(inv);
-              setActiveRoute('payments');
+              navigateTo('payments');
             }}
           />
         );
@@ -311,6 +382,7 @@ export const App: React.FC = () => {
             onRefreshSnapshot={refreshSnapshot}
             preselectedInvoice={preselectedInvoiceForPayment}
             onClearPreselectedInvoice={() => setPreselectedInvoiceForPayment(null)}
+            navigationIntent={navigationIntent}
           />
         );
       case 'purchases':
@@ -320,6 +392,7 @@ export const App: React.FC = () => {
             repo={repo}
             snapshot={snapshot}
             onRefreshSnapshot={refreshSnapshot}
+            navigationIntent={navigationIntent}
           />
         );
       case 'expenses':
@@ -329,6 +402,7 @@ export const App: React.FC = () => {
             repo={repo}
             snapshot={snapshot}
             onRefreshSnapshot={refreshSnapshot}
+            navigationIntent={navigationIntent}
           />
         );
       case 'projects':
@@ -338,6 +412,7 @@ export const App: React.FC = () => {
             repo={repo}
             snapshot={snapshot}
             onRefreshSnapshot={refreshSnapshot}
+            navigationIntent={navigationIntent}
           />
         );
       case 'reports':
@@ -355,10 +430,10 @@ export const App: React.FC = () => {
             repo={repo}
             snapshot={snapshot}
             onRefreshSnapshot={refreshSnapshot}
-            onNavigate={setActiveRoute}
+            onNavigate={navigateTo}
             onOpenBrandingSettings={() => {
               setSettingsTab('assets');
-              setActiveRoute('settings');
+              navigateTo('settings');
             }}
           />
         );
@@ -385,7 +460,7 @@ export const App: React.FC = () => {
         return (
           <StageRoadmapView
             route={activeRoute}
-            onBackToDashboard={() => setActiveRoute('dashboard')}
+            onBackToDashboard={() => navigateTo('dashboard')}
           />
         );
     }
@@ -401,12 +476,78 @@ export const App: React.FC = () => {
         activeRoute={activeRoute}
         darkMode={darkMode}
         onToggleDarkMode={() => setDarkMode((d) => !d)}
-        onNavigate={setActiveRoute}
-        onSelectBusiness={(id) => loadWorkspace(id)}
+        onNavigate={navigateTo}
+        onSelectBusiness={(id) => {
+          setNavigationIntent(null);
+          loadWorkspace(id);
+        }}
         onOpenNewBusinessModal={() => setNewBusinessOpen(true)}
         onExitWorkspace={handleExitWorkspace}
         onRefreshSnapshot={refreshSnapshot}
       >
+        {mode === 'demo' && (demoStorageHealth.status === 'fallback' || demoStorageHealth.pendingIdbSync) ? (
+          <div
+            role="status"
+            className="mb-4 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 p-4 text-xs text-amber-900 dark:text-amber-100 flex flex-col md:flex-row md:items-center md:justify-between gap-3 no-print"
+          >
+            <div className="space-y-1">
+              <div className="font-semibold">
+                Demo Storage Fallback Active ({demoStorageHealth.backend === 'memory' ? 'Memory Only' : 'Browser localStorage Fallback'})
+              </div>
+              <p className="text-amber-800 dark:text-amber-200">
+                IndexedDB persistence encountered a write issue{demoStorageHealth.lastWriteError ? `: ${demoStorageHealth.lastWriteError}` : '.'} Your latest changes are preserved in fallback storage and queued for IndexedDB sync.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={syncingStorage}
+                onClick={handleRetryIdbSync}
+                className="px-3 py-1.5 rounded-lg bg-amber-900 dark:bg-amber-200 text-white dark:text-amber-950 font-medium hover:opacity-90 disabled:opacity-50"
+              >
+                {syncingStorage ? 'Syncing...' : 'Retry IndexedDB Sync'}
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadDemoBackup}
+                className="px-3 py-1.5 rounded-lg border border-amber-400 dark:border-amber-700 font-medium hover:bg-amber-100 dark:hover:bg-amber-900/50"
+              >
+                Download Raw JSON Backup
+              </button>
+              {!confirmResetFallback ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetFallback(true)}
+                  className="px-3 py-1.5 rounded-lg border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 font-medium hover:bg-red-50 dark:hover:bg-red-950/60"
+                >
+                  Reset Demo Workspace
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmResetFallback(false);
+                      demoStore.reset();
+                      loadWorkspace();
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-red-600 text-white font-medium"
+                  >
+                    Confirm Reset
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetFallback(false)}
+                    className="px-2 py-1.5 text-amber-800 dark:text-amber-200 underline"
+                  >
+                    Cancel
+                  </button>
+                </span>
+              )}
+            </div>
+          </div>
+        ) : null}
+
         {renderMainContent()}
       </AppShell>
 

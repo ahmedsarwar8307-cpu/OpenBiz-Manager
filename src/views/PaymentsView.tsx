@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Decimal from 'decimal.js';
 import {
   ArrowRightLeft,
@@ -23,6 +23,7 @@ import type {
   CustomerPayment,
   DerivedInvoiceBalanceDetails,
   Invoice,
+  NavigationIntent,
   PaginatedResult,
   Party,
   PaymentLifecycleStatus,
@@ -37,6 +38,7 @@ interface PaymentsViewProps {
   onRefreshSnapshot: () => Promise<void>;
   preselectedInvoice?: Invoice | null;
   onClearPreselectedInvoice?: () => void;
+  navigationIntent?: NavigationIntent | null;
 }
 
 const ONE_TIME_PARTY_OPTION = '__one_time__';
@@ -65,6 +67,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
   onRefreshSnapshot,
   preselectedInvoice,
   onClearPreselectedInvoice,
+  navigationIntent,
 }) => {
   const paymentsEnabled = snapshot.modules.some((m) => m.moduleKey === 'payments' && m.isEnabled);
   const today = new Date().toISOString().slice(0, 10);
@@ -231,6 +234,42 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
     setRecordPayOpen(true);
     onClearPreselectedInvoice?.();
   }, [preselectedInvoice, loading, invoiceBalances, today, onClearPreselectedInvoice]);
+
+  const handledIntentRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!navigationIntent || handledIntentRef.current === navigationIntent.token) return;
+    if (navigationIntent.action === 'create' && loading) return;
+    handledIntentRef.current = navigationIntent.token;
+    if (navigationIntent.action === 'create') {
+      const firstCust = customers.find((c) => c.isActive);
+      setActiveTab('payments');
+      setPayFormPartyId(firstCust?.id ?? ONE_TIME_PARTY_OPTION);
+      setPayFormDate(today);
+      setPayFormMethod('bank_transfer');
+      setPayFormRef('');
+      setPayFormNotes('');
+      setPayFormCurrency(firstCust?.defaultCurrency || snapshot.business.defaultCurrency);
+      setPayFormRate('1');
+      setPayFormAmount('0');
+      setPayFormAllocMap({});
+      setError(null);
+      setRecordPayOpen(true);
+    } else if (navigationIntent.recordId) {
+      if (navigationIntent.recordKind === 'Credit Note') {
+        setActiveTab('credit_notes');
+        if (navigationIntent.searchHint) {
+          setCnSearch(navigationIntent.searchHint);
+          setCnPage(1);
+        }
+      } else {
+        setActiveTab('payments');
+        if (navigationIntent.searchHint) {
+          setPaySearch(navigationIntent.searchHint);
+          setPayPage(1);
+        }
+      }
+    }
+  }, [navigationIntent, loading, customers, today, snapshot.business.defaultCurrency]);
 
   const activeCustomers = useMemo(() => customers.filter((c) => c.isActive), [customers]);
 

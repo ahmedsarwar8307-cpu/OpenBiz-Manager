@@ -25,6 +25,8 @@ import type {
   CustomerPayment,
   CustomerPaymentInput,
   CustomerPaymentQueryParams,
+  DashboardSummary,
+  DashboardSummaryFilter,
   DerivedInvoiceBalanceDetails,
   DerivedPaymentStatus,
   DerivedPurchaseBillBalance,
@@ -956,6 +958,8 @@ export function createRepository(mode: WorkspaceMode) {
         demoStore.getProjectProfitability(businessId, projectId),
       getBusinessReport: async (businessId: string, params: Stage5ReportFilters = {}) =>
         demoStore.getBusinessReport(businessId, params),
+      getDashboardSummary: async (businessId: string, filter: DashboardSummaryFilter = {}) =>
+        demoStore.getDashboardSummary(businessId, filter),
       // Stage 6 Demo Adapter
       getActiveDemoRole: async (businessId: string) => demoStore.getActiveDemoRole(businessId),
       setActiveDemoRole: async (businessId: string, roleKey: RoleKey) =>
@@ -3967,6 +3971,61 @@ export function createRepository(mode: WorkspaceMode) {
         report,
         projectSummaries,
         filterOptions: { parties, products, salespeople },
+      };
+    },
+
+    async getDashboardSummary(businessId: string, filter: DashboardSummaryFilter = {}): Promise<DashboardSummary> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_get_dashboard_summary', {
+        p_business_id: businessId,
+        p_date_from: filter.dateFrom?.trim() || null,
+        p_date_to: filter.dateTo?.trim() || null,
+      });
+      if (error) throw new Error(error.message);
+      const raw = (data ?? {}) as Record<string, unknown>;
+      const rawLogs = Array.isArray(raw.recentAuditLogs) ? (raw.recentAuditLogs as Record<string, unknown>[]) : [];
+      return {
+        baseCurrency: String(raw.baseCurrency ?? ''),
+        dateFrom: raw.dateFrom ? String(raw.dateFrom) : null,
+        dateTo: raw.dateTo ? String(raw.dateTo) : null,
+        customers: Number(raw.customers ?? 0),
+        vendors: Number(raw.vendors ?? 0),
+        dualRole: Number(raw.dualRole ?? 0),
+        products: Number(raw.products ?? 0),
+        services: Number(raw.services ?? 0),
+        quotationsTotal: Number(raw.quotationsTotal ?? 0),
+        quotationsOpen: Number(raw.quotationsOpen ?? 0),
+        invoicesTotal: Number(raw.invoicesTotal ?? 0),
+        invoicesDraft: Number(raw.invoicesDraft ?? 0),
+        invoicesOverdue: Number(raw.invoicesOverdue ?? 0),
+        salesExTaxBaseTotal: String(raw.salesExTaxBaseTotal ?? '0'),
+        issuedBaseTotal: String(raw.issuedBaseTotal ?? '0'),
+        cashReceivedBaseTotal: String(raw.cashReceivedBaseTotal ?? '0'),
+        receivablesBaseDue: String(raw.receivablesBaseDue ?? '0'),
+        billsTotal: Number(raw.billsTotal ?? 0),
+        billsDraft: Number(raw.billsDraft ?? 0),
+        billsOverdue: Number(raw.billsOverdue ?? 0),
+        payablesBaseDue: String(raw.payablesBaseDue ?? '0'),
+        purchasesExTaxBaseTotal: String(raw.purchasesExTaxBaseTotal ?? '0'),
+        purchasesBaseTotal: String(raw.purchasesBaseTotal ?? '0'),
+        expensesCount: Number(raw.expensesCount ?? 0),
+        expensesExTaxBaseTotal: String(raw.expensesExTaxBaseTotal ?? '0'),
+        expensesBaseTotal: String(raw.expensesBaseTotal ?? '0'),
+        netOperatingProfitBase: String(raw.netOperatingProfitBase ?? '0'),
+        projectsTotal: Number(raw.projectsTotal ?? 0),
+        projectsActive: Number(raw.projectsActive ?? 0),
+        recentAuditLogs: rawLogs.map((l) => ({
+          id: String(l.id),
+          businessId: String(l.businessId ?? businessId),
+          actorLabel: String(l.actorLabel ?? 'User'),
+          actorUserId: l.actorUserId ? String(l.actorUserId) : null,
+          action: String(l.action ?? ''),
+          entityType: String(l.entityType ?? ''),
+          entityId: l.entityId ? String(l.entityId) : null,
+          summary: String(l.summary ?? ''),
+          afterJson: (l.afterJson as Record<string, unknown> | null) ?? null,
+          createdAt: String(l.createdAt ?? ''),
+        })),
       };
     },
 

@@ -39,38 +39,40 @@ It is engineered for small-to-medium businesses running on modest hardware (incl
 
 - **Frontend**: React 19 SPA with Vite 8 and Tailwind CSS v4 (no heavy runtime bundles or browser Chromium processes).
 - **Backend API**: Express 5 server (`server.ts`) providing `/api/health`, server-side PDF generation (`PDFKit`), and authenticated caller-JWT backup export.
-- **Database**: 13 portable forward-only PostgreSQL migrations (`supabase/migrations/001` through `013`) using `NUMERIC` / `BIGINT` arithmetic, composite `(business_id, id)` tenant foreign keys, `ENABLE` + `FORCE ROW LEVEL SECURITY`, and `SECURITY DEFINER` helpers locked down with `SET search_path = ''`.
-- **Toolchain Note**: **Node.js 22+ and `npm`** are the primary supported runtime and package manager (`npm install`, `npm run lint`, `npm test`, `npm run build`, `NODE_ENV=production npm start`). `bun.lock` is kept only as a supplemental lockfile from initial bootstrapping; CI and production run on Node.js + `npm`.
+- **Database**: 14 portable forward-only PostgreSQL migrations (`supabase/migrations/001` through `014`) using `NUMERIC` / `BIGINT` arithmetic, composite `(business_id, id)` tenant foreign keys, `ENABLE` + `FORCE ROW LEVEL SECURITY`, `SECURITY DEFINER` helpers locked down with `SET search_path = ''`, authoritative full-dataset dashboard aggregation (`rpc_get_dashboard_summary`), and aligned multi-tax validation.
+- **Toolchain**: **Node.js 22+ and `npm`** are the exclusive package manager and runtime (`npm ci`, `npm run lint`, `npm test`, `npm run build`, `npm run test:e2e`, `NODE_ENV=production npm start`). Legacy `bun.lock` has been removed so dependency installation is reproducible via `package-lock.json`.
 
 ## Quick Start
 
 ### Demo Mode (No Supabase Required)
 
 ```bash
-npm install
+npm ci
 cp .env.example .env
 npm run dev
 ```
 
-Open `http://localhost:3000` and click **Enter Demo Workspace** to evaluate all features locally with isolated `PKR` and `USD` sample businesses persisted in IndexedDB.
+Open `http://localhost:3000` and click **Enter Demo Workspace** to evaluate all features locally with isolated `PKR` and `USD` sample businesses persisted in IndexedDB (with automatic local fallback recovery if browser IndexedDB is blocked).
 
 ### Live Supabase Mode
 
 1. Copy `.env.example` to `.env` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (standard app routes authenticate solely with the user's caller JWT—never expose service-role keys).
-2. Apply migrations `001_stage1_extensions_and_helpers.sql` through `013_final_upgrade_multitax_and_onetime_payments.sql` in exact order (see `docs/DATABASE_MIGRATIONS.md`).
+2. Apply migrations `001_stage1_extensions_and_helpers.sql` through `014_sandbox_financial_consistency_and_dashboard.sql` in exact order (see `docs/DATABASE_MIGRATIONS.md`).
 3. Start the server (`npm run dev` for development, or `npm run build && NODE_ENV=production npm start` for production).
 
 ## Verification Commands
 
 ```bash
-npm run lint    # TypeScript type-checking (tsc --noEmit) + ESLint (eslint .)
-npm test        # Automated Vitest Stage 1–6 & Final Upgrade suites
-npm run build   # Production Vite bundle & PWA service worker build
+npm run lint      # TypeScript type-checking (tsc --noEmit) + ESLint (eslint .)
+npm test          # Automated Vitest Stage 1–6, Final Upgrade & Sandbox Reliability suites
+npm run build     # Production Vite bundle & PWA service worker build
+npm run test:e2e  # Headless Playwright Chromium smoke tests (run `npx playwright install chromium` first)
 ```
 
 ## Documentation
 
-- `docs/DATABASE_MIGRATIONS.md` — Migration order and schema overview (`001`–`013`)
+- `SANDBOX_TESTING.md` — Isolated local setup, Demo seed verification, Playwright E2E, and production smoke runbook
+- `docs/DATABASE_MIGRATIONS.md` — Migration order and schema overview (`001`–`014`)
 - `BACKUP_AND_RECOVERY.md` — Free-tier caveats, manual JSON export verification, `pg_dump`/`pg_restore`, and storage mirroring
 - `SECURITY.md` — Tenant isolation, RBAC enforcement, immutable ledger rules, and vulnerability reporting
 - `CONTRIBUTING.md` — Engineering standards and PR verification checklist

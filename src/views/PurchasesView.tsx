@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Decimal from 'decimal.js';
 import {
   ArrowRightLeft,
@@ -24,6 +24,7 @@ import type {
   BusinessWorkspaceSnapshot,
   DerivedPaymentStatus,
   DerivedPurchaseBillBalance,
+  NavigationIntent,
   PaginatedResult,
   Party,
   PaymentLifecycleStatus,
@@ -40,6 +41,7 @@ interface PurchasesViewProps {
   repo: OpenBizRepository;
   snapshot: BusinessWorkspaceSnapshot;
   onRefreshSnapshot: () => Promise<void>;
+  navigationIntent?: NavigationIntent | null;
 }
 
 const DERIVED_STATUS_STYLE: Record<DerivedPaymentStatus, string> = {
@@ -64,6 +66,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
   repo,
   snapshot,
   onRefreshSnapshot,
+  navigationIntent,
 }) => {
   const purchasesEnabled = snapshot.modules.some((m) => m.moduleKey === 'purchases' && m.isEnabled);
   const today = new Date().toISOString().slice(0, 10);
@@ -213,6 +216,55 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  const handledIntentRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!navigationIntent || handledIntentRef.current === navigationIntent.token) return;
+    if (navigationIntent.action === 'create') {
+      handledIntentRef.current = navigationIntent.token;
+      setActiveTab('bills');
+      setEditingBill(null);
+      setBillEditorOpen(true);
+    } else if (navigationIntent.recordId) {
+      if (navigationIntent.recordKind === 'Vendor Payment') {
+        handledIntentRef.current = navigationIntent.token;
+        setActiveTab('vendor_payments');
+        if (navigationIntent.searchHint) {
+          setVpSearch(navigationIntent.searchHint);
+          setVpPage(1);
+        }
+      } else {
+        let cancelled = false;
+        const intentToken = navigationIntent.token;
+        const searchHint = navigationIntent.searchHint;
+        setActiveTab('bills');
+        repo
+          .getPurchaseBill(snapshot.business.id, navigationIntent.recordId)
+          .then((bill) => {
+            if (cancelled) return;
+            handledIntentRef.current = intentToken;
+            if (bill.status === 'draft') {
+              setEditingBill(bill);
+              setBillEditorOpen(true);
+            } else {
+              setViewingBill(bill);
+            }
+          })
+          .catch(() => {
+            if (!cancelled) {
+              handledIntentRef.current = intentToken;
+              if (searchHint) {
+                setBillSearch(searchHint);
+                setBillPage(1);
+              }
+            }
+          });
+        return () => {
+          cancelled = true;
+        };
+      }
+    }
+  }, [navigationIntent, repo, snapshot.business.id]);
 
   const activeVendors = useMemo(() => vendors.filter((v) => v.isActive), [vendors]);
 

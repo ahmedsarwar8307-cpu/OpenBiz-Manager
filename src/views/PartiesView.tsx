@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Bookmark, Download, Edit2, Plus, Search, Trash2, X } from 'lucide-react';
 import type { OpenBizRepository } from '../data/repository';
 import { exportRowsToCsv } from '../lib/csvExport';
@@ -6,6 +6,7 @@ import { CURRENCIES, formatCurrency } from '../lib/currency';
 import { validatePartyInput } from '../lib/validation';
 import type {
   BusinessWorkspaceSnapshot,
+  NavigationIntent,
   PaginatedResult,
   Party,
   PartyInput,
@@ -19,12 +20,14 @@ interface PartiesViewProps {
   defaultRole: PartyRoleType;
   repo: OpenBizRepository;
   snapshot: BusinessWorkspaceSnapshot;
+  navigationIntent?: NavigationIntent | null;
 }
 
 export const PartiesView: React.FC<PartiesViewProps> = ({
   defaultRole,
   repo,
   snapshot,
+  navigationIntent,
 }) => {
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<PartyRoleType | 'all'>(defaultRole);
@@ -80,6 +83,37 @@ export const PartiesView: React.FC<PartiesViewProps> = ({
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  const handledIntentRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!navigationIntent || handledIntentRef.current === navigationIntent.token) return;
+    if (navigationIntent.action === 'create') {
+      handledIntentRef.current = navigationIntent.token;
+      setEditingParty(null);
+      setModalOpen(true);
+    } else if (navigationIntent.recordId) {
+      let cancelled = false;
+      const intentToken = navigationIntent.token;
+      const targetId = navigationIntent.recordId;
+      repo
+        .queryParties(snapshot.business.id, { role: 'all', status: 'all', pageSize: 500 })
+        .then((res) => {
+          if (cancelled) return;
+          handledIntentRef.current = intentToken;
+          const match = res.items.find((p) => p.id === targetId);
+          if (match) {
+            setEditingParty(match);
+            setModalOpen(true);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) handledIntentRef.current = intentToken;
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [navigationIntent, repo, snapshot.business.id]);
 
   const handleSavePreset = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -129,10 +129,41 @@ export function calculateSalesLine(
   }
 
   const effectiveTaxes = resolveEffectiveLineTaxes(item);
+  const byTaxRateId = new Map<string, SalesLineItemTaxInput>();
+  for (const t of effectiveTaxes) {
+    if (t.taxRateId) byTaxRateId.set(t.taxRateId, t);
+  }
   for (const t of effectiveTaxes) {
     const pct = new Decimal(t.ratePercent || 0);
     if (pct.lt(0) || pct.gt(100)) {
       throw new Error(`Invalid tax rate (${t.ratePercent}%) on "${item.description}".`);
+    }
+    const isWht = Boolean(t.isWithholding || t.taxType === 'withholding' || t.taxCategory === 'withholding');
+    const base = t.taxableBase ?? (t.isCompound ? 'gross_with_preceding' : 'line_net');
+    const isCompound = Boolean(t.isCompound || base === 'gross_with_preceding');
+    if (t.taxType === 'inclusive' && (isCompound || base !== 'line_net')) {
+      throw new Error(`Inclusive tax "${t.taxName}" on "${item.description}" cannot be compound or use preceding taxes.`);
+    }
+    if (isWht && t.taxType === 'inclusive') {
+      throw new Error(`Withholding tax "${t.taxName}" on "${item.description}" cannot be inclusive.`);
+    }
+    if (base === 'preceding_specific') {
+      const currentOrder = t.calculationOrder ?? 10;
+      for (const pid of t.precedingTaxIds ?? []) {
+        if (t.taxRateId && pid === t.taxRateId) {
+          throw new Error(`Tax "${t.taxName}" cannot reference itself as a preceding tax.`);
+        }
+        const ref = byTaxRateId.get(pid);
+        if (ref) {
+          const refWht = Boolean(ref.isWithholding || ref.taxType === 'withholding' || ref.taxCategory === 'withholding');
+          if (refWht) {
+            throw new Error(`Tax "${t.taxName}" cannot reference withholding tax "${ref.taxName}" in preceding_specific base.`);
+          }
+          if ((ref.calculationOrder ?? 10) >= currentOrder) {
+            throw new Error(`Tax "${t.taxName}" must run at a higher calculation order than preceding tax "${ref.taxName}".`);
+          }
+        }
+      }
     }
   }
 
@@ -214,13 +245,12 @@ export function calculateSalesLine(
     } else {
       addTaxLine = addTaxLine.plus(taxAmtAbs);
       runningExcl = runningExcl.plus(taxAmtAbs);
-    }
-
-    if (t.taxRateId) {
-      computedByTaxRateId.set(
-        t.taxRateId,
-        (computedByTaxRateId.get(t.taxRateId) ?? new Decimal(0)).plus(taxAmtSigned),
-      );
+      if (t.taxRateId) {
+        computedByTaxRateId.set(
+          t.taxRateId,
+          (computedByTaxRateId.get(t.taxRateId) ?? new Decimal(0)).plus(taxAmtAbs),
+        );
+      }
     }
 
     computedTaxes.push({

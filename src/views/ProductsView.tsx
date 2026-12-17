@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Bookmark, Download, Edit2, Plus, Search, Trash2, X } from 'lucide-react';
 import type { OpenBizRepository } from '../data/repository';
 import { exportRowsToCsv } from '../lib/csvExport';
 import { formatCurrency } from '../lib/currency';
 import type {
   BusinessWorkspaceSnapshot,
+  NavigationIntent,
   PaginatedResult,
   Product,
   ProductInput,
@@ -17,12 +18,14 @@ interface ProductsViewProps {
   repo: OpenBizRepository;
   snapshot: BusinessWorkspaceSnapshot;
   onRefreshSnapshot: () => Promise<void>;
+  navigationIntent?: NavigationIntent | null;
 }
 
 export const ProductsView: React.FC<ProductsViewProps> = ({
   repo,
   snapshot,
   onRefreshSnapshot,
+  navigationIntent,
 }) => {
   const [search, setSearch] = useState('');
   const [itemType, setItemType] = useState<ProductItemType | 'all'>('all');
@@ -76,6 +79,37 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   useEffect(() => {
     loadProducts();
   }, [loadProducts]);
+
+  const handledIntentRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!navigationIntent || handledIntentRef.current === navigationIntent.token) return;
+    if (navigationIntent.action === 'create') {
+      handledIntentRef.current = navigationIntent.token;
+      setEditingProduct(null);
+      setModalOpen(true);
+    } else if (navigationIntent.recordId) {
+      let cancelled = false;
+      const intentToken = navigationIntent.token;
+      const targetId = navigationIntent.recordId;
+      repo
+        .queryProducts(snapshot.business.id, { status: 'all', pageSize: 500 })
+        .then((res) => {
+          if (cancelled) return;
+          handledIntentRef.current = intentToken;
+          const match = res.items.find((p) => p.id === targetId);
+          if (match) {
+            setEditingProduct(match);
+            setModalOpen(true);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) handledIntentRef.current = intentToken;
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [navigationIntent, repo, snapshot.business.id]);
 
   const handleSavePreset = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -25,3 +25,5 @@ backups/
 # Test & coverage caches
 coverage/
 .vitest/
+playwright-report/
+test-results/

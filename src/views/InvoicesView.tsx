@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Decimal from 'decimal.js';
 import {
   Ban,
@@ -25,6 +25,7 @@ import type {
   Invoice,
   InvoiceLifecycleStatus,
   InvoiceQueryParams,
+  NavigationIntent,
   PaginatedResult,
   Party,
 } from '../types/openbiz';
@@ -34,6 +35,7 @@ interface InvoicesViewProps {
   snapshot: BusinessWorkspaceSnapshot;
   onRefreshSnapshot: () => Promise<void>;
   onRecordPayment?: (invoice: Invoice) => void;
+  navigationIntent?: NavigationIntent | null;
 }
 
 const DERIVED_STATUS_STYLE: Record<DerivedPaymentStatus, string> = {
@@ -50,6 +52,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
   snapshot,
   onRefreshSnapshot,
   onRecordPayment,
+  navigationIntent,
 }) => {
   const paymentsEnabled = snapshot.modules.some((m) => m.moduleKey === 'payments' && m.isEnabled);
   const [search, setSearch] = useState('');
@@ -117,6 +120,37 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
   useEffect(() => {
     loadInvoices();
   }, [loadInvoices]);
+
+  const handledIntentRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!navigationIntent || handledIntentRef.current === navigationIntent.token) return;
+    if (navigationIntent.action === 'create') {
+      handledIntentRef.current = navigationIntent.token;
+      setEditingInvoice(null);
+      setEditorOpen(true);
+    } else if (navigationIntent.recordId) {
+      let cancelled = false;
+      const intentToken = navigationIntent.token;
+      repo
+        .getInvoice(snapshot.business.id, navigationIntent.recordId)
+        .then((inv) => {
+          if (cancelled) return;
+          handledIntentRef.current = intentToken;
+          if (inv.status === 'draft') {
+            setEditingInvoice(inv);
+            setEditorOpen(true);
+          } else {
+            setPreviewInvoice(inv);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) handledIntentRef.current = intentToken;
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [navigationIntent, repo, snapshot.business.id]);
 
   const handleIssue = async (inv: Invoice) => {
     setBusyId(inv.id);

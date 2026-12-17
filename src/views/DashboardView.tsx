@@ -1,48 +1,63 @@
-import React, { useEffect, useState } from 'react';
-import Decimal from 'decimal.js';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   BarChart3,
   Briefcase,
+  Calendar,
   CreditCard,
   FileSpreadsheet,
   FileText,
   FolderOpen,
   Package,
+  Plus,
   Receipt,
   Settings,
   ShoppingBag,
+  TrendingUp,
   Users,
 } from 'lucide-react';
 import type { NavRoute } from '../components/AppShell';
 import type { OpenBizRepository } from '../data/repository';
 import { formatCurrency, getEffectiveDecimalPlaces } from '../lib/currency';
-import type { BusinessWorkspaceSnapshot, WorkspaceMode } from '../types/openbiz';
+import { hasRolePermission } from '../lib/rbac';
+import type {
+  BusinessWorkspaceSnapshot,
+  DashboardPeriodPreset,
+  DashboardSummary,
+  DashboardSummaryFilter,
+  NavigationIntent,
+  PermissionKey,
+  WorkspaceMode,
+} from '../types/openbiz';
 
 interface DashboardViewProps {
   mode: WorkspaceMode;
   repo: OpenBizRepository;
   snapshot: BusinessWorkspaceSnapshot;
-  onNavigate: (route: NavRoute) => void;
+  onNavigate: (route: NavRoute, intent?: NavigationIntent) => void;
 }
 
-interface WorkspaceSummaryCounts {
-  customers: number;
-  vendors: number;
-  dualRole: number;
-  products: number;
-  services: number;
-  quotationsTotal: number;
-  quotationsOpen: number;
-  invoicesTotal: number;
-  invoicesOverdue: number;
-  issuedBaseTotal: string;
-  receivablesBaseDue: string;
-  billsTotal: number;
-  billsOverdue: number;
-  payablesBaseDue: string;
-  expensesCount: number;
-  expensesBaseTotal: string;
+function resolvePresetDates(preset: DashboardPeriodPreset): DashboardSummaryFilter {
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  const today = `${yyyy}-${mm}-${dd}`;
+
+  if (preset === 'this_month') {
+    return { dateFrom: `${yyyy}-${mm}-01`, dateTo: today };
+  }
+  if (preset === 'last_30_days') {
+    const start = new Date(now.getTime() - 29 * 86_400_000);
+    const sy = start.getFullYear();
+    const sm = String(start.getMonth() + 1).padStart(2, '0');
+    const sd = String(start.getDate()).padStart(2, '0');
+    return { dateFrom: `${sy}-${sm}-${sd}`, dateTo: today };
+  }
+  if (preset === 'this_year') {
+    return { dateFrom: `${yyyy}-01-01`, dateTo: today };
+  }
+  return {};
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -51,142 +66,181 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   snapshot,
   onNavigate,
 }) => {
-  const [counts, setCounts] = useState<WorkspaceSummaryCounts | null>(null);
+  const [periodPreset, setPeriodPreset] = useState<DashboardPeriodPreset>('all_time');
+  const [customFrom, setCustomFrom] = useState('');
+  const [customTo, setCustomTo] = useState('');
+  const [summary, setSummary] = useState<DashboardSummary | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const activeFilter: DashboardSummaryFilter = useMemo(() => {
+    if (periodPreset === 'custom') {
+      return {
+        dateFrom: customFrom.trim() || undefined,
+        dateTo: customTo.trim() || undefined,
+      };
+    }
+    return resolvePresetDates(periodPreset);
+  }, [periodPreset, customFrom, customTo]);
 
   useEffect(() => {
     let cancelled = false;
     async function load() {
+      setLoading(true);
       setError(null);
       try {
-        const [partiesRes, productsRes, quotesRes, invoicesRes, billsRes, expensesRes] = await Promise.all([
-          repo.queryParties(snapshot.business.id, { pageSize: 500 }),
-          repo.queryProducts(snapshot.business.id, { pageSize: 500 }),
-          repo.queryQuotations(snapshot.business.id, { pageSize: 500 }),
-          repo.queryInvoices(snapshot.business.id, { pageSize: 500 }),
-          repo.queryPurchaseBills(snapshot.business.id, { pageSize: 500 }),
-          repo.queryExpenses(snapshot.business.id, { status: 'recorded', pageSize: 500 }),
-        ]);
-        const [invBalances, billBalances] = await Promise.all([
-          repo.getInvoiceBalances(
-            snapshot.business.id,
-            invoicesRes.items.map((i) => i.id),
-          ),
-          repo.getPurchaseBillBalances(
-            snapshot.business.id,
-            billsRes.items.map((b) => b.id),
-          ),
-        ]);
-        if (cancelled) return;
-
-        let customers = 0;
-        let vendors = 0;
-        let dualRole = 0;
-        partiesRes.items.forEach((p) => {
-          const isCust = p.roles.some((r) => r.role === 'customer');
-          const isVend = p.roles.some((r) => r.role === 'vendor');
-          if (isCust) customers++;
-          if (isVend) vendors++;
-          if (isCust && isVend) dualRole++;
-        });
-        const products = productsRes.items.filter((i) => i.itemType === 'product').length;
-        const services = productsRes.items.filter((i) => i.itemType === 'service').length;
-
-        const quotationsOpen = quotesRes.items.filter(
-          (q) => q.status === 'draft' || q.status === 'issued' || q.status === 'sent',
-        ).length;
-
-        let invoicesOverdue = 0;
-        let issuedSum = new Decimal(0);
-        let receivablesDueSum = new Decimal(0);
-        invoicesRes.items.forEach((inv) => {
-          if (inv.status === 'issued') {
-            issuedSum = issuedSum.plus(inv.baseGrandTotal || 0);
-            const bal = invBalances[inv.id];
-            if (bal?.paymentStatus === 'overdue') {
-              invoicesOverdue++;
-            }
-            const txDue = new Decimal(bal?.balanceDue ?? inv.grandTotal);
-            receivablesDueSum = receivablesDueSum.plus(txDue.times(inv.exchangeRate || 1));
-          }
-        });
-
-        let billsOverdue = 0;
-        let payablesDueSum = new Decimal(0);
-        billsRes.items.forEach((bill) => {
-          if (bill.status === 'issued') {
-            const bal = billBalances[bill.id];
-            if (bal?.paymentStatus === 'overdue') {
-              billsOverdue++;
-            }
-            const txDue = new Decimal(bal?.balanceDue ?? bill.grandTotal);
-            payablesDueSum = payablesDueSum.plus(txDue.times(bill.exchangeRate || 1));
-          }
-        });
-
-        let expensesSum = new Decimal(0);
-        expensesRes.items.forEach((exp) => {
-          expensesSum = expensesSum.plus(exp.baseTotalAmount || 0);
-        });
-
-        setCounts({
-          customers,
-          vendors,
-          dualRole,
-          products,
-          services,
-          quotationsTotal: quotesRes.total,
-          quotationsOpen,
-          invoicesTotal: invoicesRes.total,
-          invoicesOverdue,
-          issuedBaseTotal: issuedSum.toString(),
-          receivablesBaseDue: receivablesDueSum.toString(),
-          billsTotal: billsRes.total,
-          billsOverdue,
-          payablesBaseDue: payablesDueSum.toString(),
-          expensesCount: expensesRes.total,
-          expensesBaseTotal: expensesSum.toString(),
-        });
+        const res = await repo.getDashboardSummary(snapshot.business.id, activeFilter);
+        if (!cancelled) setSummary(res);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load workspace summary.');
+      } finally {
+        if (!cancelled) setLoading(false);
       }
     }
     load();
     return () => {
       cancelled = true;
     };
-  }, [repo, snapshot.business.id]);
+  }, [repo, snapshot.business.id, activeFilter]);
 
   const effectiveDecimals = getEffectiveDecimalPlaces(
     snapshot.business.defaultCurrency,
     snapshot.settings.decimalPlacesOverride,
   );
-  const quotationsEnabled = snapshot.modules.some((m) => m.moduleKey === 'sales_quotations' && m.isEnabled);
-  const paymentsEnabled = snapshot.modules.some((m) => m.moduleKey === 'payments' && m.isEnabled);
-  const purchasesEnabled = snapshot.modules.some((m) => m.moduleKey === 'purchases' && m.isEnabled);
-  const expensesEnabled = snapshot.modules.some((m) => m.moduleKey === 'expenses' && m.isEnabled);
-  const projectsEnabled = snapshot.modules.some((m) => m.moduleKey === 'projects' && m.isEnabled);
+  const fmt = (val: string) =>
+    formatCurrency(val, snapshot.business.defaultCurrency, {
+      decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+      roundingMode: snapshot.settings.roundingMode,
+    });
+
+  const isModEnabled = (key: string) => snapshot.modules.some((m) => m.moduleKey === key && m.isEnabled);
+  const quotationsEnabled = isModEnabled('sales_quotations');
+  const invoicesEnabled = isModEnabled('sales_invoices');
+  const paymentsEnabled = isModEnabled('payments');
+  const purchasesEnabled = isModEnabled('purchases');
+  const expensesEnabled = isModEnabled('expenses');
+  const projectsEnabled = isModEnabled('projects');
+  const rbacEnabled = isModEnabled('employee_rbac');
+
+  const canDo = (perm: PermissionKey) =>
+    hasRolePermission(snapshot.currentRole ?? 'owner', perm, snapshot.rolePermissions ?? [], rbacEnabled);
+
+  const quickActions = [
+    {
+      label: 'Create Invoice',
+      route: 'invoices' as NavRoute,
+      visible: invoicesEnabled && canDo('sales.write'),
+    },
+    {
+      label: 'Create Quotation',
+      route: 'quotations' as NavRoute,
+      visible: quotationsEnabled && canDo('sales.write'),
+    },
+    {
+      label: 'Add Customer',
+      route: 'customers' as NavRoute,
+      visible: canDo('sales.write'),
+    },
+    {
+      label: 'Record Payment',
+      route: 'payments' as NavRoute,
+      visible: paymentsEnabled && canDo('payments.write'),
+    },
+    {
+      label: 'Add Expense',
+      route: 'expenses' as NavRoute,
+      visible: expensesEnabled && canDo('expenses.write'),
+    },
+    {
+      label: 'Create Project',
+      route: 'projects' as NavRoute,
+      visible: projectsEnabled && canDo('projects.write'),
+    },
+  ].filter((a) => a.visible);
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
             {snapshot.business.name}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Stage 4 Operations &amp; Financial Ledgers · {mode === 'demo' ? 'Isolated Demo Workspace' : 'Authenticated Live Workspace'} · Base Currency {snapshot.business.defaultCurrency} ({effectiveDecimals} decimals, {snapshot.settings.roundingMode})
+            Business Operations &amp; Financial Ledgers · {mode === 'demo' ? 'Isolated Demo Workspace' : 'Authenticated Live Workspace'} · Base Currency {snapshot.business.defaultCurrency} ({effectiveDecimals} decimals, {snapshot.settings.roundingMode})
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => onNavigate('settings')}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
-        >
-          <Settings className="h-3.5 w-3.5" />
-          Business Settings
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5">
+            <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+            <label htmlFor="dashboard-period-select" className="sr-only">
+              Dashboard Period
+            </label>
+            <select
+              id="dashboard-period-select"
+              value={periodPreset}
+              onChange={(e) => setPeriodPreset(e.target.value as DashboardPeriodPreset)}
+              className="bg-transparent text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none"
+            >
+              <option value="all_time">All Time</option>
+              <option value="this_month">This Month</option>
+              <option value="last_30_days">Last 30 Days</option>
+              <option value="this_year">This Year</option>
+              <option value="custom">Custom Range</option>
+            </select>
+          </div>
+
+          {periodPreset === 'custom' ? (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="date"
+                aria-label="Period start date"
+                value={customFrom}
+                onChange={(e) => setCustomFrom(e.target.value)}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-200"
+              />
+              <span className="text-xs text-slate-400">to</span>
+              <input
+                type="date"
+                aria-label="Period end date"
+                value={customTo}
+                onChange={(e) => setCustomTo(e.target.value)}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-200"
+              />
+            </div>
+          ) : null}
+
+          {canDo('settings.manage') ? (
+            <button
+              type="button"
+              onClick={() => onNavigate('settings')}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              Business Settings
+            </button>
+          ) : null}
+        </div>
       </div>
+
+      {quickActions.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400 mr-1">
+            Quick Actions
+          </span>
+          {quickActions.map((act) => (
+            <button
+              key={act.label}
+              type="button"
+              onClick={() => onNavigate(act.route, { action: 'create', token: Date.now() })}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+            >
+              <Plus className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+              {act.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
 
       {error ? (
         <div role="alert" className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/60 p-4 text-xs text-red-700 dark:text-red-300">
@@ -194,7 +248,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       ) : null}
 
-      {/* Financial Ledger KPI Cards */}
+      {/* Primary Financial KPIs */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <button
           type="button"
@@ -206,15 +260,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <CreditCard className="h-4 w-4" />
           </div>
           <div className="mt-2 text-2xl font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
-            {counts
-              ? formatCurrency(counts.receivablesBaseDue, snapshot.business.defaultCurrency, {
-                  decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
-                  roundingMode: snapshot.settings.roundingMode,
-                })
-              : '—'}
+            {summary && !loading ? fmt(summary.receivablesBaseDue) : '—'}
           </div>
           <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-            {counts ? `${counts.invoicesTotal} invoices · ${counts.invoicesOverdue} overdue` : 'Loading...'}
+            {summary ? `${summary.invoicesTotal} invoices (${summary.invoicesDraft} draft) · ${summary.invoicesOverdue} overdue` : 'Loading...'}
           </div>
         </button>
 
@@ -228,65 +277,75 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <ShoppingBag className="h-4 w-4" />
           </div>
           <div className="mt-2 text-2xl font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
-            {counts
-              ? formatCurrency(counts.payablesBaseDue, snapshot.business.defaultCurrency, {
-                  decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
-                  roundingMode: snapshot.settings.roundingMode,
-                })
-              : '—'}
+            {summary && !loading ? fmt(summary.payablesBaseDue) : '—'}
           </div>
           <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-            {counts ? `${counts.billsTotal} purchase bills · ${counts.billsOverdue} overdue` : 'Loading...'}
+            {summary ? `${summary.billsTotal} purchase bills (${summary.billsDraft} draft) · ${summary.billsOverdue} overdue` : 'Loading...'}
           </div>
         </button>
 
         <button
           type="button"
-          onClick={() => onNavigate(expensesEnabled ? 'expenses' : 'dashboard')}
+          onClick={() => onNavigate(paymentsEnabled ? 'payments' : 'invoices')}
           className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
         >
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
-            <span className="text-xs font-medium">Operating Expenses ({snapshot.business.defaultCurrency})</span>
-            <Receipt className="h-4 w-4" />
-          </div>
-          <div className="mt-2 text-2xl font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
-            {counts
-              ? formatCurrency(counts.expensesBaseTotal, snapshot.business.defaultCurrency, {
-                  decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
-                  roundingMode: snapshot.settings.roundingMode,
-                })
-              : '—'}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-            {counts ? `${counts.expensesCount} recorded entries` : 'Loading...'}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('invoices')}
-          className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
-        >
-          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
-            <span className="text-xs font-medium">Issued Sales ({snapshot.business.defaultCurrency})</span>
+            <span className="text-xs font-medium">Cash Received (Net of Refunds)</span>
             <FileSpreadsheet className="h-4 w-4" />
           </div>
           <div className="mt-2 text-2xl font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
-            {counts
-              ? formatCurrency(counts.issuedBaseTotal, snapshot.business.defaultCurrency, {
-                  decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
-                  roundingMode: snapshot.settings.roundingMode,
-                })
-              : '—'}
+            {summary && !loading ? fmt(summary.cashReceivedBaseTotal) : '—'}
           </div>
           <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-            {quotationsEnabled && counts ? `${counts.quotationsOpen} open quotations` : 'Authoritative invoice snapshots'}
+            {summary ? `Gross billed ${fmt(summary.issuedBaseTotal)} · Ex-tax ${fmt(summary.salesExTaxBaseTotal)}` : 'Loading...'}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('reports')}
+          className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
+        >
+          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
+            <span className="text-xs font-medium">Net Operating Profit (Ex-Tax)</span>
+            <TrendingUp className="h-4 w-4" />
+          </div>
+          <div
+            className={`mt-2 text-2xl font-semibold tabular-nums-mono ${
+              summary && Number(summary.netOperatingProfitBase) < 0
+                ? 'text-red-600 dark:text-red-400'
+                : 'text-emerald-700 dark:text-emerald-400'
+            }`}
+          >
+            {summary && !loading ? fmt(summary.netOperatingProfitBase) : '—'}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+            {summary
+              ? `Ex-tax sales minus ${fmt(summary.purchasesExTaxBaseTotal)} bills & ${fmt(summary.expensesExTaxBaseTotal)} expenses`
+              : 'Loading...'}
           </div>
         </button>
       </div>
 
-      {/* Master Directory Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      {/* Operational & Master Directory Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <button
+          type="button"
+          onClick={() => onNavigate(expensesEnabled ? 'expenses' : 'reports')}
+          className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 hover:border-slate-300 dark:hover:border-slate-700 transition-colors flex items-center justify-between"
+        >
+          <div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">Operating Expenses</div>
+            <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
+              {summary && !loading ? fmt(summary.expensesBaseTotal) : '—'}
+            </div>
+            <div className="text-[11px] text-slate-400">
+              {summary ? `${summary.expensesCount} recorded entries · Bills ${fmt(summary.purchasesBaseTotal)}` : ''}
+            </div>
+          </div>
+          <Receipt className="h-4 w-4 text-slate-400" />
+        </button>
+
         <button
           type="button"
           onClick={() => onNavigate('customers')}
@@ -295,10 +354,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div>
             <div className="text-xs text-slate-500 dark:text-slate-400">Customers &amp; Vendors</div>
             <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
-              {counts ? `${counts.customers} customers · ${counts.vendors} vendors` : '—'}
+              {summary ? `${summary.customers} customers · ${summary.vendors} vendors` : '—'}
             </div>
             <div className="text-[11px] text-slate-400">
-              {counts ? `${counts.dualRole} dual-role (separate AR/AP)` : ''}
+              {summary ? `${summary.dualRole} dual-role (separate AR/AP)` : ''}
             </div>
           </div>
           <Users className="h-4 w-4 text-slate-400" />
@@ -312,10 +371,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div>
             <div className="text-xs text-slate-500 dark:text-slate-400">Products &amp; Services</div>
             <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
-              {counts ? counts.products + counts.services : '—'}
+              {summary ? summary.products + summary.services : '—'}
             </div>
             <div className="text-[11px] text-slate-400">
-              {counts ? `${counts.products} products · ${counts.services} services` : ''}
+              {summary ? `${summary.products} products · ${summary.services} services` : ''}
             </div>
           </div>
           <Package className="h-4 w-4 text-slate-400" />
@@ -323,23 +382,35 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         <button
           type="button"
-          onClick={() => onNavigate('quotations')}
+          onClick={() => onNavigate(projectsEnabled ? 'projects' : 'quotations')}
           className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 hover:border-slate-300 dark:hover:border-slate-700 transition-colors flex items-center justify-between"
         >
           <div>
-            <div className="text-xs text-slate-500 dark:text-slate-400">Sales Quotations</div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              {projectsEnabled ? 'Projects & Quotations' : 'Sales Quotations'}
+            </div>
             <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
-              {counts ? counts.quotationsTotal : '—'}
+              {summary
+                ? projectsEnabled
+                  ? `${summary.projectsActive} active / ${summary.projectsTotal} projects`
+                  : summary.quotationsTotal
+                : '—'}
             </div>
             <div className="text-[11px] text-slate-400">
-              {counts ? `${counts.quotationsOpen} awaiting conversion` : ''}
+              {summary && quotationsEnabled
+                ? `${summary.quotationsOpen} open of ${summary.quotationsTotal} quotations`
+                : 'Track deliverables & quotes'}
             </div>
           </div>
-          <FileText className="h-4 w-4 text-slate-400" />
+          {projectsEnabled ? (
+            <Briefcase className="h-4 w-4 text-slate-400" />
+          ) : (
+            <FileText className="h-4 w-4 text-slate-400" />
+          )}
         </button>
       </div>
 
-      {/* Audit Activity & Stage 3 Actions */}
+      {/* Audit Activity & Core Workflows */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <section className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
           <div className="flex items-center justify-between">
@@ -350,23 +421,31 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Append-only audit trail
             </span>
           </div>
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {snapshot.auditLogs.slice(0, 6).map((log) => (
-              <div key={log.id} className="py-2.5 flex items-start justify-between gap-4 text-xs">
-                <div className="min-w-0">
-                  <div className="font-medium text-slate-800 dark:text-slate-200 truncate">
-                    {log.summary}
+          {summary && summary.recentAuditLogs.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-slate-200 dark:border-slate-800 p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+              {canDo('audit.read')
+                ? 'No audit activity recorded yet for this business.'
+                : 'Audit trail details are restricted to roles with audit log permission.'}
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {(summary?.recentAuditLogs ?? []).map((log) => (
+                <div key={log.id} className="py-2.5 flex items-start justify-between gap-4 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                      {log.summary}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {log.actorLabel} · {log.action}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    {log.actorLabel} · {log.action}
-                  </div>
+                  <span className="text-[11px] text-slate-400 tabular-nums-mono shrink-0">
+                    {log.createdAt.slice(0, 10)}
+                  </span>
                 </div>
-                <span className="text-[11px] text-slate-400 tabular-nums-mono shrink-0">
-                  {log.createdAt.slice(0, 10)}
-                </span>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
 
         <section className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">

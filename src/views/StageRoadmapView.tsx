@@ -100,18 +100,18 @@ export const StageRoadmapView: React.FC<StageRoadmapViewProps> = ({
           <div>
             <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">{info.title}</h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Scheduled for Stage {info.stage} · Currently in Stage 4 (Projects &amp; Reports)
+              Module overview &amp; workspace configuration
             </p>
           </div>
         </div>
 
         <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-          Per the approved staged build plan, this capability is scheduled for a later authorized stage. No placeholder balances or simulated transactions are shown here.
+          This module can be enabled or configured from Business Settings. No placeholder balances or simulated transactions are shown here.
         </p>
 
         <div className="border-t border-slate-100 dark:border-slate-800 pt-4 space-y-2">
           <h2 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-            Planned Stage {info.stage} Capabilities
+            Included Capabilities
           </h2>
           <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400 list-disc pl-5">
             {info.scope.map((line) => (

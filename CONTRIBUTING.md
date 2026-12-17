@@ -5,12 +5,12 @@ Thank you for contributing to OpenBiz Manager. Every pull request must preserve 
 ## Development Setup (Node.js 22+ & npm)
 
 ```bash
-npm install
+npm ci
 cp .env.example .env
 npm run dev
 ```
 
-Node.js 22+ and `npm` are the primary supported toolchain (`npm run lint`, `npm test`, `npm run build`).
+Node.js 22+ and `npm` are the exclusive supported toolchain (`npm run lint`, `npm test`, `npm run build`, `npm run test:e2e`).
 
 ## Non-Negotiable Engineering Rules
 
@@ -27,7 +27,7 @@ Node.js 22+ and `npm` are the primary supported toolchain (`npm run lint`, `npm 
    - Never silently fall back from Live Mode to Demo Mode on network/auth errors.
    - Never use `SUPABASE_SERVICE_ROLE_KEY` in client code or standard API routes, and never introduce `window.alert`/`window.confirm`/`window.prompt`/`window.open`.
 5. **Low-Spec Windows Compatibility**:
-   - Avoid heavy dependencies (no headless Chromium/Puppeteer) and avoid keeping large unpaginated result sets in memory.
+   - Keep runtime bundles lightweight (no Chromium bundled in app runtime; `@playwright/test` is a dev-only test runner) and avoid keeping large unpaginated result sets in browser memory.
 
 ## Required Verification Before Opening a PR
 
@@ -35,6 +35,7 @@ Node.js 22+ and `npm` are the primary supported toolchain (`npm run lint`, `npm 
 npm run lint
 npm test
 npm run build
+npm run test:e2e
 ```
 
-All TypeScript checks, Vitest tests (Stages 1–6), and production Vite build must pass before review.
+All TypeScript checks, Vitest tests, production Vite build, and Playwright browser smoke checks must pass before review.

@@ -36,6 +36,10 @@ This project keeps all PostgreSQL schema definitions, currency rounding function
 
 13. `supabase/migrations/013_final_upgrade_multitax_and_onetime_payments.sql` — Forward-only upgrade adding configurable multi-tax columns (`tax_category`, `taxable_base`, `calculation_order`, `preceding_tax_ids`, `is_withholding` on `tax_rates` & `document_tax_lines`; `taxable_amount`, `additional_tax_total`, `withholding_total`, `gross_total` on quotations, invoices, and purchase bills), 4 forced-RLS tables (`product_default_taxes`, `quotation_item_taxes`, `invoice_item_taxes`, `purchase_bill_item_taxes`), nullable `party_id` + `recipient_label` on `payments` and `credit_notes`, updated atomic multi-tax `rpc_issue_quotation`, `rpc_issue_invoice`, `rpc_convert_quotation_to_invoice`, `rpc_issue_purchase_bill`, `rpc_record_customer_payment`, `rpc_allocate_customer_payment`, `rpc_issue_credit_note`, and `rpc_save_one_time_recipient_as_customer`.
 
+## Sandbox Reliability, Tax Consistency & Full-Dataset Dashboard
+
+14. `supabase/migrations/014_sandbox_financial_consistency_and_dashboard.sql` — Forward-only upgrade enforcing consistent multi-tax definitions (`trg_validate_tax_rate_rules`, rejecting `inclusive` outside `line_net` and invalid/cyclic/withholding `preceding_tax_ids` references), upgrading `_compute_sales_document_taxes` (signed accumulation in `v_computed_taxes`, authoritative lookup from `tax_rates`, inclusive residual distribution, and negative/credit-note sign preservation), and adding `SET search_path = ''` `SECURITY DEFINER` `rpc_get_dashboard_summary` for exact full-dataset dashboard aggregation across optional date ranges.
+
 ## Applying Migrations via Supabase CLI
 
 ```bash

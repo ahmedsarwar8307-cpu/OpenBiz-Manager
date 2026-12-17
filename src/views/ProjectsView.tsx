@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Decimal from 'decimal.js';
 import {
   Archive,
@@ -25,6 +25,7 @@ import type {
   DerivedInvoiceBalanceDetails,
   Expense,
   Invoice,
+  NavigationIntent,
   PaginatedResult,
   Party,
   Project,
@@ -43,6 +44,7 @@ interface ProjectsViewProps {
   repo: OpenBizRepository;
   snapshot: BusinessWorkspaceSnapshot;
   onRefreshSnapshot: () => Promise<void>;
+  navigationIntent?: NavigationIntent | null;
 }
 
 const PROJECT_STATUSES: Array<{ value: ProjectStatus; label: string }> = [
@@ -86,6 +88,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   repo,
   snapshot,
   onRefreshSnapshot,
+  navigationIntent,
 }) => {
   const projectsEnabled = snapshot.modules.some((m) => m.moduleKey === 'projects' && m.isEnabled);
   const baseCurrency = snapshot.business.defaultCurrency;
@@ -246,6 +249,33 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   useEffect(() => {
     loadWorkspaceData();
   }, [loadWorkspaceData]);
+
+  const handledIntentRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!navigationIntent || handledIntentRef.current === navigationIntent.token) return;
+    if (navigationIntent.action === 'create' && loading) return;
+    handledIntentRef.current = navigationIntent.token;
+    if (navigationIntent.action === 'create') {
+      setEditingProject(null);
+      setProjCode('');
+      setProjName('');
+      setProjPartyId(customerParties[0]?.id ?? '');
+      setProjStatus('active');
+      setProjStartDate(today);
+      setProjTargetEndDate('');
+      setProjActualEndDate('');
+      setProjCurrency(baseCurrency);
+      setProjRate('1');
+      setProjEstRev('0');
+      setProjEstCost('0');
+      setProjDesc('');
+      setProjNotes('');
+      setProjectModalOpen(true);
+    } else if (navigationIntent.recordId) {
+      setSelectedProjectId(navigationIntent.recordId);
+      setDetailTab('overview');
+    }
+  }, [navigationIntent, loading, customerParties, today, baseCurrency]);
 
   const loadSelectedProjectDetails = useCallback(async () => {
     if (!selectedProjectId) {

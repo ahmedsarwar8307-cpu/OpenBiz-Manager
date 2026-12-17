@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRightCircle,
   Download,
@@ -19,6 +19,7 @@ import { formatCurrency } from '../lib/currency';
 import { triggerBlobDownload } from '../lib/pdfDownload';
 import type {
   BusinessWorkspaceSnapshot,
+  NavigationIntent,
   PaginatedResult,
   Party,
   Quotation,
@@ -30,7 +31,8 @@ interface QuotationsViewProps {
   repo: OpenBizRepository;
   snapshot: BusinessWorkspaceSnapshot;
   onRefreshSnapshot: () => Promise<void>;
-  onNavigate: (route: NavRoute) => void;
+  onNavigate: (route: NavRoute, intent?: NavigationIntent) => void;
+  navigationIntent?: NavigationIntent | null;
 }
 
 const STATUS_STYLE: Record<QuotationStatus, string> = {
@@ -48,6 +50,7 @@ export const QuotationsView: React.FC<QuotationsViewProps> = ({
   snapshot,
   onRefreshSnapshot,
   onNavigate,
+  navigationIntent,
 }) => {
   const moduleEnabled = snapshot.modules.some((m) => m.moduleKey === 'sales_quotations' && m.isEnabled);
 
@@ -109,6 +112,37 @@ export const QuotationsView: React.FC<QuotationsViewProps> = ({
   useEffect(() => {
     loadQuotations();
   }, [loadQuotations]);
+
+  const handledIntentRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!navigationIntent || handledIntentRef.current === navigationIntent.token) return;
+    if (navigationIntent.action === 'create') {
+      handledIntentRef.current = navigationIntent.token;
+      setEditingQuotation(null);
+      setEditorOpen(true);
+    } else if (navigationIntent.recordId) {
+      let cancelled = false;
+      const intentToken = navigationIntent.token;
+      repo
+        .getQuotation(snapshot.business.id, navigationIntent.recordId)
+        .then((q) => {
+          if (cancelled) return;
+          handledIntentRef.current = intentToken;
+          if (q.status === 'draft') {
+            setEditingQuotation(q);
+            setEditorOpen(true);
+          } else {
+            setPreviewQuotation(q);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) handledIntentRef.current = intentToken;
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [navigationIntent, repo, snapshot.business.id]);
 
   const handleIssue = async (q: Quotation) => {
     setBusyId(q.id);

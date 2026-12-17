@@ -1,15 +1,16 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Edit2, Plus, Search, Trash2, X } from 'lucide-react';
 import type { OpenBizRepository } from '../data/repository';
 import { exportRowsToCsv } from '../lib/csvExport';
-import type { BusinessWorkspaceSnapshot, PaginatedResult, Salesperson, SalespersonInput } from '../types/openbiz';
+import type { BusinessWorkspaceSnapshot, NavigationIntent, PaginatedResult, Salesperson, SalespersonInput } from '../types/openbiz';
 
 interface SalespeopleViewProps {
   repo: OpenBizRepository;
   snapshot: BusinessWorkspaceSnapshot;
+  navigationIntent?: NavigationIntent | null;
 }
 
-export const SalespeopleView: React.FC<SalespeopleViewProps> = ({ repo, snapshot }) => {
+export const SalespeopleView: React.FC<SalespeopleViewProps> = ({ repo, snapshot, navigationIntent }) => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'active' | 'inactive' | 'all'>('active');
   const [page, setPage] = useState(1);
@@ -42,6 +43,37 @@ export const SalespeopleView: React.FC<SalespeopleViewProps> = ({ repo, snapshot
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  const handledIntentRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!navigationIntent || handledIntentRef.current === navigationIntent.token) return;
+    if (navigationIntent.action === 'create') {
+      handledIntentRef.current = navigationIntent.token;
+      setEditing(null);
+      setModalOpen(true);
+    } else if (navigationIntent.recordId) {
+      let cancelled = false;
+      const intentToken = navigationIntent.token;
+      const targetId = navigationIntent.recordId;
+      repo
+        .querySalespeople(snapshot.business.id, { status: 'all', pageSize: 500 })
+        .then((res) => {
+          if (cancelled) return;
+          handledIntentRef.current = intentToken;
+          const match = res.items.find((s) => s.id === targetId);
+          if (match) {
+            setEditing(match);
+            setModalOpen(true);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) handledIntentRef.current = intentToken;
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [navigationIntent, repo, snapshot.business.id]);
 
   const handleExport = async () => {
     const all = await repo.querySalespeople(snapshot.business.id, { search, status: statusFilter, page: 1, pageSize: 1000 });

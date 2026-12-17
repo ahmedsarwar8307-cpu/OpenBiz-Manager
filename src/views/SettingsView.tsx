@@ -222,7 +222,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       isDefault: taxDefault,
       isActive: taxActive,
     };
-    const validation = validateTaxRateInput(payload);
+    const validation = validateTaxRateInput(payload, snapshot.taxRates);
     setTaxFieldErrors(validation.fieldErrors);
     if (!validation.isValid) {
       showError(new Error(validation.summaryErrors.join(' ')));
@@ -883,7 +883,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={(e) => {
                       const next = e.target.value as TaxType;
                       setTaxType(next);
-                      if (next === 'withholding') setTaxCategory('withholding');
+                      if (next === 'withholding') {
+                        setTaxCategory('withholding');
+                      } else if (next === 'inclusive') {
+                        setTaxableBase('line_net');
+                        setPrecedingTaxIds([]);
+                      }
                     }}
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs disabled:opacity-60"
                   >
@@ -891,6 +896,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <option value="inclusive">Inclusive (Backed Out)</option>
                     <option value="withholding">Withholding (Deducted)</option>
                   </select>
+                  {taxFieldErrors.taxType ? (
+                    <p className="mt-1 text-[11px] text-red-600">{taxFieldErrors.taxType}</p>
+                  ) : null}
                 </div>
               </div>
 
@@ -898,14 +906,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Taxable Base</label>
                   <select
-                    value={taxableBase}
+                    value={taxType === 'inclusive' ? 'line_net' : taxableBase}
+                    disabled={taxType === 'inclusive'}
                     onChange={(e) => setTaxableBase(e.target.value as TaxableBase)}
-                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs disabled:opacity-60"
                   >
                     <option value="line_net">Line Net Subtotal</option>
                     <option value="gross_with_preceding">Compound (Subtotal + Preceding Taxes)</option>
                     <option value="preceding_specific">Specific Preceding Taxes + Net</option>
                   </select>
+                  {taxType === 'inclusive' ? (
+                    <p className="mt-1 text-[11px] text-slate-500">Inclusive taxes apply only on Line Net Subtotal.</p>
+                  ) : null}
+                  {taxFieldErrors.taxableBase ? (
+                    <p className="mt-1 text-[11px] text-red-600">{taxFieldErrors.taxableBase}</p>
+                  ) : null}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Calculation Order</label>
@@ -940,15 +955,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              {taxableBase === 'preceding_specific' ? (
+              {taxableBase === 'preceding_specific' && taxType !== 'inclusive' ? (
                 <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-2">
                   <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Select Preceding Taxes Included in Base *
+                    Select Preceding Non-Withholding Taxes (Order &lt; {Math.max(1, Math.round(Number(taxOrder) || 10))}) *
                   </div>
                   <div className="flex flex-wrap gap-3 text-xs">
-                    {snapshot.taxRates
-                      .filter((t) => t.id !== editingTaxId)
-                      .map((t) => {
+                    {(() => {
+                      const currentOrder = Math.max(1, Math.round(Number(taxOrder) || 10));
+                      const eligible = snapshot.taxRates.filter(
+                        (t) =>
+                          t.id !== editingTaxId &&
+                          !t.isWithholding &&
+                          t.taxType !== 'withholding' &&
+                          t.taxCategory !== 'withholding' &&
+                          t.calculationOrder < currentOrder,
+                      );
+                      if (eligible.length === 0) {
+                        return (
+                          <span className="text-slate-500">
+                            No earlier non-withholding taxes exist. Raise Calculation Order above an existing tax.
+                          </span>
+                        );
+                      }
+                      return eligible.map((t) => {
                         const checked = precedingTaxIds.includes(t.id);
                         return (
                           <label key={t.id} className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -962,11 +992,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               }
                             />
                             <span>
-                              {t.code} ({Number(t.ratePercent)}%)
+                              #{t.calculationOrder} {t.code} ({Number(t.ratePercent)}%)
                             </span>
                           </label>
                         );
-                      })}
+                      });
+                    })()}
                   </div>
                   {taxFieldErrors.precedingTaxIds ? (
                     <p className="text-[11px] text-red-600">{taxFieldErrors.precedingTaxIds}</p>
@@ -1208,7 +1239,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       {def.description}
                     </div>
                     <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
-                      {def.isCore ? 'Core (Always On)' : `Optional · Default ${def.defaultEnabled ? 'Enabled' : 'Disabled'}`} · Stage {def.stage}
+                      {def.isCore ? 'Core (Always On)' : `Optional · Default ${def.defaultEnabled ? 'Enabled' : 'Disabled'}`}
                       {def.dependsOn.length > 0 ? ` · Depends on ${def.dependsOn.join(', ')}` : ''}
                     </div>
                   </div>

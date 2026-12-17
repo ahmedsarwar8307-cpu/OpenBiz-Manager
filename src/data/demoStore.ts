@@ -1,8 +1,10 @@
 import { roundToStorageString, getEffectiveDecimalPlaces } from '../lib/currency';
 import {
+  clearDemoFallbackLocalStorage,
   clearDemoIdbStorage,
   loadOrMigrateDemoState,
   saveDemoStateToIdb,
+  writeDemoFallbackLocalStorage,
   type DemoStorageHealth,
 } from './demoIdb';
 import { validateTaxRateInput } from '../lib/validation';
@@ -50,6 +52,8 @@ import {
   type CustomerPayment,
   type CustomerPaymentInput,
   type CustomerPaymentQueryParams,
+  type DashboardSummary,
+  type DashboardSummaryFilter,
   type DerivedInvoiceBalanceDetails,
   type DerivedPurchaseBillBalance,
   type DocumentAsset,
@@ -283,6 +287,7 @@ export function createSeedDemoState(): DemoDatabaseState {
 
   const taxGstId = makeId();
   const taxZeroId = makeId();
+  const taxWhtId = makeId();
   const taxUsId = makeId();
 
   const unitPcsId = makeId();
@@ -406,6 +411,22 @@ export function createSeedDemoState(): DemoDatabaseState {
       precedingTaxIds: [],
       isCompound: false,
       isWithholding: false,
+      isDefault: false,
+      isActive: true,
+    },
+    {
+      id: taxWhtId,
+      businessId: biz1Id,
+      name: 'Withholding Tax 5.5%',
+      code: 'WHT-55',
+      ratePercent: '5.5000',
+      taxCategory: 'withholding',
+      taxType: 'withholding',
+      taxableBase: 'line_net',
+      calculationOrder: 30,
+      precedingTaxIds: [],
+      isCompound: false,
+      isWithholding: true,
       isDefault: false,
       isActive: true,
     },
@@ -1051,6 +1072,97 @@ export function createSeedDemoState(): DemoDatabaseState {
     taxLines: inv3Calc.taxLines,
   });
 
+  // Seed multi-tax + withholding invoice (INV-2026-0003: 64,000 + 18% GST - 5.5% WHT = 72,000.00 paid in full)
+  const inv4Inputs: SalesLineItemInput[] = [
+    {
+      productId: products[2].id,
+      itemType: 'product',
+      sku: products[2].sku,
+      description: products[2].name,
+      quantity: '5',
+      unitId: unitPcsId,
+      unitSymbol: 'pcs',
+      unitPrice: '12800.0000',
+      discountType: 'none',
+      discountValue: '0',
+      taxRateId: taxGstId,
+      taxRateName: 'General Sales Tax + WHT',
+      taxType: 'exclusive',
+      taxRatePercent: '18.0000',
+      taxes: [
+        {
+          taxRateId: taxGstId,
+          taxName: 'General Sales Tax',
+          taxCode: 'GST-18',
+          taxCategory: 'vat_gst',
+          taxType: 'exclusive',
+          taxableBase: 'line_net',
+          ratePercent: '18.0000',
+          calculationOrder: 10,
+          precedingTaxIds: [],
+          isCompound: false,
+          isWithholding: false,
+        },
+        {
+          taxRateId: taxWhtId,
+          taxName: 'Withholding Tax 5.5%',
+          taxCode: 'WHT-55',
+          taxCategory: 'withholding',
+          taxType: 'withholding',
+          taxableBase: 'line_net',
+          ratePercent: '5.5000',
+          calculationOrder: 30,
+          precedingTaxIds: [],
+          isCompound: false,
+          isWithholding: true,
+        },
+      ],
+    },
+  ];
+  const inv4Calc = calculateDocumentTotals({
+    items: inv4Inputs,
+    transactionCurrency: 'PKR',
+    baseCurrency: 'PKR',
+    exchangeRate: '1',
+    roundingMode: 'half_up',
+  });
+  invoices.push({
+    id: '44444444-4444-4444-8444-444444444404',
+    businessId: biz1Id,
+    documentNumber: 'INV-2026-0003',
+    status: 'issued',
+    partyId: party3Id,
+    recipientSnapshot: null,
+    salespersonId: salespeople[0].id,
+    sourceQuotationId: null,
+    templateId: templates.find((t) => t.businessId === biz1Id && t.documentType === 'invoice')?.id ?? null,
+    issueDate: '2026-12-09',
+    dueDate: '2026-12-29',
+    transactionCurrency: 'PKR',
+    baseCurrency: 'PKR',
+    exchangeRate: '1.00000000',
+    subtotal: inv4Calc.subtotal,
+    discountTotal: inv4Calc.discountTotal,
+    taxableAmount: inv4Calc.taxableAmount,
+    additionalTaxTotal: inv4Calc.additionalTaxTotal,
+    grossTotal: inv4Calc.grossTotal,
+    withholdingTotal: inv4Calc.withholdingTotal,
+    taxTotal: inv4Calc.taxTotal,
+    grandTotal: inv4Calc.grandTotal,
+    baseGrandTotal: inv4Calc.baseGrandTotal,
+    notes: 'Multi-tax & withholding supply order settled in full.',
+    terms: settings[0].defaultInvoiceTerms,
+    businessSnapshot: makeSnapBiz(businesses[0], settings[0]),
+    partySnapshot: makeSnapParty(parties[2]),
+    lockedAt: '2026-12-09T11:00:00.000Z',
+    cancelledAt: null,
+    cancelReason: null,
+    createdAt: '2026-12-09T11:00:00.000Z',
+    updatedAt: '2026-12-09T11:00:00.000Z',
+    items: buildSalesLineItemsFromInputs(biz1Id, inv4Calc, makeId),
+    taxLines: inv4Calc.taxLines,
+  });
+
   const expCatOfficeId = makeId();
   const expCatLogisticsId = makeId();
   const expCatOpsUsId = makeId();
@@ -1061,7 +1173,7 @@ export function createSeedDemoState(): DemoDatabaseState {
     { id: expCatOpsUsId, businessId: biz2Id, name: 'Software & Cloud Subscriptions', description: 'Business tools and SaaS subscriptions.', isActive: true },
   ];
 
-  // Seed Stage 3 partial payment against INV-2026-0001 (PKR 42,480.00 -> PKR 20,000.00 paid)
+  // Seed partial payment (PAY-2026-0001) + completed payment (PAY-2026-0002 -> INV-2026-0003 paid)
   const payments: CustomerPayment[] = [
     {
       id: '55555555-5555-4555-8555-555555555501',
@@ -1088,6 +1200,34 @@ export function createSeedDemoState(): DemoDatabaseState {
           invoiceId: invoices[0].id,
           allocatedAmount: '20000.00',
           createdAt: '2026-11-25T10:00:00.000Z',
+        },
+      ],
+    },
+    {
+      id: '55555555-5555-4555-8555-555555555502',
+      businessId: biz1Id,
+      documentNumber: 'PAY-2026-0002',
+      partyId: party3Id,
+      paymentDate: '2026-12-11',
+      transactionCurrency: 'PKR',
+      baseCurrency: 'PKR',
+      exchangeRate: '1.00000000',
+      amount: inv4Calc.grandTotal,
+      baseAmount: inv4Calc.baseGrandTotal,
+      paymentMethod: 'bank_transfer',
+      referenceNo: 'FT-904118',
+      notes: 'Full settlement of INV-2026-0003 after withholding deduction',
+      status: 'recorded',
+      createdAt: '2026-12-11T10:15:00.000Z',
+      updatedAt: '2026-12-11T10:15:00.000Z',
+      allocations: [
+        {
+          id: '55555555-5555-4555-8555-555555555602',
+          businessId: biz1Id,
+          paymentId: '55555555-5555-4555-8555-555555555502',
+          invoiceId: invoices[3].id,
+          allocatedAmount: inv4Calc.grandTotal,
+          createdAt: '2026-12-11T10:15:00.000Z',
         },
       ],
     },
@@ -1404,12 +1544,15 @@ export function createSeedDemoState(): DemoDatabaseState {
   sequences.forEach((seq) => {
     if (seq.businessId === biz1Id) {
       if (seq.documentType === 'invoice') {
+        seq.nextNumber = 4;
+        seq.lastResetPeriod = '2026';
+      } else if (seq.documentType === 'payment') {
         seq.nextNumber = 3;
         seq.lastResetPeriod = '2026';
       } else if (seq.documentType === 'project') {
         seq.nextNumber = 2;
       } else if (
-        (['quotation', 'payment', 'purchase_bill', 'vendor_payment', 'expense'] as DocumentType[]).includes(
+        (['quotation', 'purchase_bill', 'vendor_payment', 'expense'] as DocumentType[]).includes(
           seq.documentType,
         )
       ) {
@@ -1424,6 +1567,26 @@ export function createSeedDemoState(): DemoDatabaseState {
   });
 
   const auditLogs: AuditLogEntry[] = [
+    {
+      id: makeId(),
+      businessId: biz1Id,
+      actorLabel: 'Demo Seed',
+      action: 'record_customer_payment',
+      entityType: 'payments',
+      entityId: payments[1].id,
+      summary: `Recorded full payment ${payments[1].documentNumber} (PKR ${payments[1].amount}) for ${invoices[3].documentNumber}`,
+      createdAt: '2026-12-11T10:15:00.000Z',
+    },
+    {
+      id: makeId(),
+      businessId: biz1Id,
+      actorLabel: 'Demo Seed',
+      action: 'issue_invoice',
+      entityType: 'invoices',
+      entityId: invoices[3].id,
+      summary: `Issued multi-tax & withholding invoice ${invoices[3].documentNumber} (${invoices[3].transactionCurrency} ${invoices[3].grandTotal})`,
+      createdAt: '2026-12-09T11:00:00.000Z',
+    },
     {
       id: makeId(),
       businessId: biz1Id,
@@ -1567,10 +1730,21 @@ let storageHealth: DemoStorageHealth = {
   backend: typeof globalThis !== 'undefined' && 'indexedDB' in globalThis && Boolean(globalThis.indexedDB) ? 'indexeddb' : 'memory',
   status: 'ok',
   migratedFromLocalStorage: false,
+  pendingIdbSync: false,
   corruptionError: null,
   corruptedRawPayload: null,
+  lastWriteError: null,
+  idbUpdatedAt: null,
+  fallbackUpdatedAt: null,
 };
+const healthListeners = new Set<(health: DemoStorageHealth) => void>();
+function notifyStorageHealth(): void {
+  const snapshot: DemoStorageHealth = { ...storageHealth };
+  healthListeners.forEach((cb) => cb(snapshot));
+}
 let pendingWriteChain: Promise<void> = Promise.resolve();
+let writeFlushScheduled = false;
+let pendingFlushSnapshot: { state: DemoDatabaseState; updatedAt: string } | null = null;
 let initPromise: Promise<DemoStorageHealth> | null = null;
 
 function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState {
@@ -1779,22 +1953,62 @@ function readState(): DemoDatabaseState {
 
 function writeState(next: DemoDatabaseState): void {
   activeDemoState = next;
+  const updatedAt = new Date().toISOString();
   const hasIdb = typeof globalThis !== 'undefined' && 'indexedDB' in globalThis && Boolean(globalThis.indexedDB);
   if (hasIdb) {
-    pendingWriteChain = pendingWriteChain
-      .then(() => saveDemoStateToIdb(next))
-      .catch(() => {
-        // Fallback to localStorage only if IDB write fails unexpectedly
-        if (typeof window !== 'undefined' && window.localStorage) {
-          try {
-            window.localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(next));
-          } catch {
-            // Ignore quota exhaustion in emergency fallback
+    pendingFlushSnapshot = { state: next, updatedAt };
+    if (!writeFlushScheduled) {
+      writeFlushScheduled = true;
+      pendingWriteChain = pendingWriteChain.then(async () => {
+        try {
+          while (pendingFlushSnapshot) {
+            const current = pendingFlushSnapshot;
+            pendingFlushSnapshot = null;
+            try {
+              await saveDemoStateToIdb(current.state, current.updatedAt);
+              clearDemoFallbackLocalStorage();
+              storageHealth = {
+                ...storageHealth,
+                backend: 'indexeddb',
+                status: 'ok',
+                pendingIdbSync: false,
+                corruptionError: null,
+                corruptedRawPayload: null,
+                lastWriteError: null,
+                idbUpdatedAt: current.updatedAt,
+                fallbackUpdatedAt: null,
+              };
+              notifyStorageHealth();
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'IndexedDB write failed.';
+              const wroteFallback = writeDemoFallbackLocalStorage(current.state, current.updatedAt);
+              storageHealth = {
+                ...storageHealth,
+                backend: wroteFallback ? 'localStorage_fallback' : 'memory',
+                status: 'fallback',
+                pendingIdbSync: true,
+                lastWriteError: msg,
+                fallbackUpdatedAt: wroteFallback ? current.updatedAt : storageHealth.fallbackUpdatedAt,
+              };
+              notifyStorageHealth();
+            }
           }
+        } finally {
+          writeFlushScheduled = false;
         }
       });
-  } else if (typeof window !== 'undefined' && window.localStorage) {
-    window.localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(next));
+    }
+  } else {
+    const wroteFallback = writeDemoFallbackLocalStorage(next, updatedAt);
+    storageHealth = {
+      ...storageHealth,
+      backend: wroteFallback ? 'localStorage_fallback' : 'memory',
+      status: wroteFallback ? 'ok' : 'fallback',
+      pendingIdbSync: false,
+      lastWriteError: wroteFallback ? null : 'IndexedDB and localStorage are unavailable in this runtime; changes remain in memory only.',
+      fallbackUpdatedAt: wroteFallback ? updatedAt : null,
+    };
+    notifyStorageHealth();
   }
 }
 
@@ -1998,6 +2212,7 @@ export const demoStore = {
       } else {
         activeDemoState = null;
       }
+      notifyStorageHealth();
       return storageHealth;
     })();
     return initPromise;
@@ -2008,7 +2223,63 @@ export const demoStore = {
   },
 
   getStorageHealth(): DemoStorageHealth {
-    return storageHealth;
+    return { ...storageHealth };
+  },
+
+  subscribeStorageHealth(listener: (health: DemoStorageHealth) => void): () => void {
+    healthListeners.add(listener);
+    return () => {
+      healthListeners.delete(listener);
+    };
+  },
+
+  async retryIdbSync(): Promise<DemoStorageHealth> {
+    if (storageHealth.status === 'corrupted') {
+      throw new Error('Cannot sync corrupted Demo storage. Download raw backup or reset Demo Workspace.');
+    }
+    if (!activeDemoState) {
+      return this.init(true);
+    }
+    await pendingWriteChain;
+    const syncedAt = new Date().toISOString();
+    try {
+      await saveDemoStateToIdb(activeDemoState, syncedAt);
+      clearDemoFallbackLocalStorage();
+      storageHealth = {
+        ...storageHealth,
+        backend: 'indexeddb',
+        status: 'ok',
+        pendingIdbSync: false,
+        lastWriteError: null,
+        idbUpdatedAt: syncedAt,
+        fallbackUpdatedAt: null,
+      };
+      notifyStorageHealth();
+      return storageHealth;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'IndexedDB sync retry failed.';
+      const wroteFallback = writeDemoFallbackLocalStorage(activeDemoState, syncedAt);
+      storageHealth = {
+        ...storageHealth,
+        backend: wroteFallback ? 'localStorage_fallback' : 'memory',
+        status: 'fallback',
+        pendingIdbSync: true,
+        lastWriteError: msg,
+        fallbackUpdatedAt: wroteFallback ? syncedAt : storageHealth.fallbackUpdatedAt,
+      };
+      notifyStorageHealth();
+      return storageHealth;
+    }
+  },
+
+  exportActiveBackupJson(): string | null {
+    if (storageHealth.corruptedRawPayload) {
+      return storageHealth.corruptedRawPayload;
+    }
+    if (!activeDemoState) {
+      return null;
+    }
+    return JSON.stringify(activeDemoState, null, 2);
   },
 
   exportCorruptedBackup(): string | null {
@@ -2021,37 +2292,75 @@ export const demoStore = {
     }
     await clearDemoIdbStorage(DEMO_STORAGE_KEY);
     const seeded = createSeedDemoState();
+    const ts = new Date().toISOString();
     activeDemoState = seeded;
     storageHealth = {
       backend: typeof globalThis !== 'undefined' && 'indexedDB' in globalThis && Boolean(globalThis.indexedDB) ? 'indexeddb' : 'memory',
       status: 'ok',
       migratedFromLocalStorage: false,
+      pendingIdbSync: false,
       corruptionError: null,
       corruptedRawPayload: null,
+      lastWriteError: null,
+      idbUpdatedAt: ts,
+      fallbackUpdatedAt: null,
     };
     initPromise = Promise.resolve(storageHealth);
-    await saveDemoStateToIdb(seeded);
+    await saveDemoStateToIdb(seeded, ts);
+    notifyStorageHealth();
     return storageHealth;
   },
 
   reset(): DemoDatabaseState {
     const seeded = createSeedDemoState();
+    const ts = new Date().toISOString();
     activeDemoState = seeded;
     storageHealth = {
       backend: typeof globalThis !== 'undefined' && 'indexedDB' in globalThis && Boolean(globalThis.indexedDB) ? 'indexeddb' : 'memory',
       status: 'ok',
       migratedFromLocalStorage: false,
+      pendingIdbSync: false,
       corruptionError: null,
       corruptedRawPayload: null,
+      lastWriteError: null,
+      idbUpdatedAt: null,
+      fallbackUpdatedAt: null,
     };
     initPromise = Promise.resolve(storageHealth);
-    pendingWriteChain = pendingWriteChain
-      .then(() => clearDemoIdbStorage(DEMO_STORAGE_KEY))
-      .then(() => saveDemoStateToIdb(seeded))
-      .catch(() => {});
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.removeItem(DEMO_STORAGE_KEY);
     }
+    clearDemoFallbackLocalStorage();
+    pendingFlushSnapshot = null;
+    notifyStorageHealth();
+    pendingWriteChain = pendingWriteChain
+      .then(async () => {
+        await clearDemoIdbStorage(DEMO_STORAGE_KEY);
+        await saveDemoStateToIdb(seeded, ts);
+        storageHealth = {
+          ...storageHealth,
+          backend: typeof globalThis !== 'undefined' && 'indexedDB' in globalThis && Boolean(globalThis.indexedDB) ? 'indexeddb' : 'memory',
+          status: 'ok',
+          pendingIdbSync: false,
+          lastWriteError: null,
+          idbUpdatedAt: ts,
+          fallbackUpdatedAt: null,
+        };
+        notifyStorageHealth();
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : 'Failed persisting reset Demo state to IndexedDB.';
+        const wroteFallback = writeDemoFallbackLocalStorage(seeded, ts);
+        storageHealth = {
+          ...storageHealth,
+          backend: wroteFallback ? 'localStorage_fallback' : 'memory',
+          status: 'fallback',
+          pendingIdbSync: true,
+          lastWriteError: msg,
+          fallbackUpdatedAt: wroteFallback ? ts : null,
+        };
+        notifyStorageHealth();
+      });
     return seeded;
   },
 
@@ -2215,7 +2524,10 @@ export const demoStore = {
     const state = readState();
     assertDemoPermission(state, businessId, 'settings.manage');
 
-    const val = validateTaxRateInput(input);
+    const val = validateTaxRateInput(
+      input,
+      state.taxRates.filter((t) => t.businessId === businessId),
+    );
     if (!val.isValid) {
       throw new Error(val.summaryErrors[0] || 'Invalid tax rate configuration.');
     }
@@ -5678,6 +5990,166 @@ export const demoStore = {
       report,
       projectSummaries,
       filterOptions: { parties, products, salespeople },
+    };
+  },
+
+  getDashboardSummary(
+    businessId: string,
+    filter: DashboardSummaryFilter = {},
+  ): DashboardSummary {
+    const state = readState();
+    const biz = state.businesses.find((b) => b.id === businessId);
+    const set = state.settings.find((s) => s.businessId === businessId);
+    if (!biz || !set) throw new Error('Business not found in Demo Workspace.');
+
+    const dec = getEffectiveDecimalPlaces(biz.defaultCurrency, set.decimalPlacesOverride);
+    const rm = set.roundingMode;
+    const roundDec = (v: Decimal.Value): Decimal =>
+      new Decimal(roundToStorageString(v, dec, rm));
+
+    const dateFrom = filter.dateFrom?.trim() || null;
+    const dateTo = filter.dateTo?.trim() || null;
+    const inPeriod = (dateStr: string) =>
+      (!dateFrom || dateStr >= dateFrom) && (!dateTo || dateStr <= dateTo);
+
+    const parties = state.parties.filter((p) => p.businessId === businessId && p.deletedAt === null);
+    let customers = 0;
+    let vendors = 0;
+    let dualRole = 0;
+    parties.forEach((p) => {
+      const isCust = p.roles.some((r) => r.role === 'customer');
+      const isVend = p.roles.some((r) => r.role === 'vendor');
+      if (isCust) customers++;
+      if (isVend) vendors++;
+      if (isCust && isVend) dualRole++;
+    });
+
+    const prods = state.products.filter((p) => p.businessId === businessId && p.deletedAt === null);
+    const products = prods.filter((p) => p.itemType === 'product').length;
+    const services = prods.filter((p) => p.itemType === 'service').length;
+
+    const quotations = state.quotations.filter(
+      (q) => q.businessId === businessId && inPeriod(q.issueDate),
+    );
+    const quotationsOpen = quotations.filter(
+      (q) => q.status === 'draft' || q.status === 'issued' || q.status === 'sent',
+    ).length;
+
+    const invoices = state.invoices.filter(
+      (i) => i.businessId === businessId && inPeriod(i.issueDate),
+    );
+    const invBalances = this.getInvoiceBalances(
+      businessId,
+      invoices.map((i) => i.id),
+    );
+    let invoicesDraft = 0;
+    let invoicesOverdue = 0;
+    let salesExTax = new Decimal(0);
+    let issuedGross = new Decimal(0);
+    let receivablesDue = new Decimal(0);
+    invoices.forEach((inv) => {
+      if (inv.status === 'draft') invoicesDraft++;
+      if (inv.status === 'issued') {
+        const bal = invBalances[inv.id];
+        if (bal?.paymentStatus === 'overdue') invoicesOverdue++;
+        salesExTax = salesExTax.plus(roundDec(new Decimal(inv.subtotal || 0).times(inv.exchangeRate || 1)));
+        issuedGross = issuedGross.plus(inv.baseGrandTotal || 0);
+        const txDue = new Decimal(bal?.balanceDue ?? inv.grandTotal);
+        receivablesDue = receivablesDue.plus(roundDec(txDue.times(inv.exchangeRate || 1)));
+      }
+    });
+
+    let paymentsIn = new Decimal(0);
+    state.payments.forEach((p) => {
+      if (p.businessId === businessId && p.status === 'recorded' && inPeriod(p.paymentDate)) {
+        paymentsIn = paymentsIn.plus(p.baseAmount || 0);
+      }
+    });
+    let refundsOut = new Decimal(0);
+    state.paymentRefunds.forEach((r) => {
+      if (r.businessId === businessId && r.status === 'recorded' && inPeriod(r.refundDate)) {
+        refundsOut = refundsOut.plus(r.baseAmount || 0);
+      }
+    });
+    const cashReceived = Decimal.max(0, paymentsIn.minus(refundsOut));
+
+    const bills = state.purchaseBills.filter(
+      (b) => b.businessId === businessId && inPeriod(b.issueDate),
+    );
+    const billBalances = this.getPurchaseBillBalances(
+      businessId,
+      bills.map((b) => b.id),
+    );
+    let billsDraft = 0;
+    let billsOverdue = 0;
+    let payablesDue = new Decimal(0);
+    let purchasesExTax = new Decimal(0);
+    let purchasesGross = new Decimal(0);
+    bills.forEach((bill) => {
+      if (bill.status === 'draft') billsDraft++;
+      if (bill.status === 'issued') {
+        const bal = billBalances[bill.id];
+        if (bal?.paymentStatus === 'overdue') billsOverdue++;
+        const txDue = new Decimal(bal?.balanceDue ?? bill.grandTotal);
+        payablesDue = payablesDue.plus(roundDec(txDue.times(bill.exchangeRate || 1)));
+        purchasesExTax = purchasesExTax.plus(roundDec(new Decimal(bill.subtotal || 0).times(bill.exchangeRate || 1)));
+        purchasesGross = purchasesGross.plus(bill.baseGrandTotal || 0);
+      }
+    });
+
+    const expenses = state.expenses.filter(
+      (e) => e.businessId === businessId && e.status === 'recorded' && inPeriod(e.expenseDate),
+    );
+    let expensesExTax = new Decimal(0);
+    let expensesGross = new Decimal(0);
+    expenses.forEach((exp) => {
+      expensesExTax = expensesExTax.plus(roundDec(new Decimal(exp.subtotal || 0).times(exp.exchangeRate || 1)));
+      expensesGross = expensesGross.plus(exp.baseTotalAmount || 0);
+    });
+
+    const netOperatingProfit = salesExTax.minus(purchasesExTax).minus(expensesExTax);
+
+    const projects = state.projects.filter((p) => p.businessId === businessId && p.deletedAt === null);
+    const projectsActive = projects.filter((p) => p.status === 'active').length;
+
+    const currentRole = getDemoActorRole(state, businessId);
+    const rbacEnabled = isModuleEnabled(state, businessId, 'employee_rbac');
+    const bizRules = state.rolePermissions.filter((r) => r.businessId === businessId);
+    const canReadAudit = hasRolePermission(currentRole, 'audit.read', bizRules, rbacEnabled);
+
+    return {
+      baseCurrency: biz.defaultCurrency,
+      dateFrom,
+      dateTo,
+      customers,
+      vendors,
+      dualRole,
+      products,
+      services,
+      quotationsTotal: quotations.length,
+      quotationsOpen,
+      invoicesTotal: invoices.length,
+      invoicesDraft,
+      invoicesOverdue,
+      salesExTaxBaseTotal: roundToStorageString(salesExTax, dec, rm),
+      issuedBaseTotal: roundToStorageString(issuedGross, dec, rm),
+      cashReceivedBaseTotal: roundToStorageString(cashReceived, dec, rm),
+      receivablesBaseDue: roundToStorageString(receivablesDue, dec, rm),
+      billsTotal: bills.length,
+      billsDraft,
+      billsOverdue,
+      payablesBaseDue: roundToStorageString(payablesDue, dec, rm),
+      purchasesExTaxBaseTotal: roundToStorageString(purchasesExTax, dec, rm),
+      purchasesBaseTotal: roundToStorageString(purchasesGross, dec, rm),
+      expensesCount: expenses.length,
+      expensesExTaxBaseTotal: roundToStorageString(expensesExTax, dec, rm),
+      expensesBaseTotal: roundToStorageString(expensesGross, dec, rm),
+      netOperatingProfitBase: roundToStorageString(netOperatingProfit, dec, rm),
+      projectsTotal: projects.length,
+      projectsActive,
+      recentAuditLogs: canReadAudit
+        ? state.auditLogs.filter((a) => a.businessId === businessId).slice(0, 6)
+        : [],
     };
   },
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Decimal from 'decimal.js';
 import { Ban, Download, FolderPlus, Lock, Paperclip, Plus, Search, X } from 'lucide-react';
 import type { OpenBizRepository } from '../data/repository';
@@ -9,6 +9,7 @@ import type {
   Expense,
   ExpenseCategory,
   ExpenseStatus,
+  NavigationIntent,
   PaginatedResult,
   Party,
   PaymentMethod,
@@ -18,6 +19,7 @@ interface ExpensesViewProps {
   repo: OpenBizRepository;
   snapshot: BusinessWorkspaceSnapshot;
   onRefreshSnapshot: () => Promise<void>;
+  navigationIntent?: NavigationIntent | null;
 }
 
 const PAYMENT_METHODS: Array<{ value: PaymentMethod; label: string }> = [
@@ -33,6 +35,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   repo,
   snapshot,
   onRefreshSnapshot,
+  navigationIntent,
 }) => {
   const expensesEnabled = snapshot.modules.some((m) => m.moduleKey === 'expenses' && m.isEnabled);
   const today = new Date().toISOString().slice(0, 10);
@@ -120,6 +123,19 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  const handledIntentRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!navigationIntent || handledIntentRef.current === navigationIntent.token) return;
+    handledIntentRef.current = navigationIntent.token;
+    if (navigationIntent.action === 'create') {
+      setError(null);
+      setRecordOpen(true);
+    } else if (navigationIntent.recordId && navigationIntent.searchHint) {
+      setSearch(navigationIntent.searchHint);
+      setPage(1);
+    }
+  }, [navigationIntent]);
 
   const recordedTotals = useMemo(() => {
     const byCurrency: Record<string, Decimal> = {};

@@ -6,11 +6,13 @@ import {
   Building2,
   Check,
   ChevronDown,
+  ChevronRight,
   CreditCard,
   FileSpreadsheet,
   FileText,
   FolderOpen,
   LayoutDashboard,
+  Loader2,
   LogOut,
   Menu,
   Moon,
@@ -26,8 +28,18 @@ import {
   X,
 } from 'lucide-react';
 import type { OpenBizRepository } from '../data/repository';
-import { ROLE_LABELS } from '../lib/rbac';
-import type { Business, BusinessWorkspaceSnapshot, ModuleKey, Party, Product, Salesperson, WorkspaceMode } from '../types/openbiz';
+import { hasRolePermission, ROLE_LABELS } from '../lib/rbac';
+import type {
+  Business,
+  BusinessWorkspaceSnapshot,
+  ModuleKey,
+  NavigationIntent,
+  Party,
+  PermissionKey,
+  Product,
+  Salesperson,
+  WorkspaceMode,
+} from '../types/openbiz';
 import { OfflineIndicator, PWAInstallButton } from './PWAControls';
 
 export type NavRoute =
@@ -46,29 +58,39 @@ export type NavRoute =
   | 'documents'
   | 'settings';
 
+export type NavSectionKey = 'overview' | 'sales' | 'purchases' | 'operations' | 'insights';
+
 interface NavItemConfig {
   id: NavRoute;
   label: string;
   icon: React.FC<{ className?: string }>;
   moduleKey?: ModuleKey;
-  stage: 1 | 2 | 3 | 4 | 5;
+  section: NavSectionKey;
 }
 
+const NAV_SECTIONS: Array<{ key: NavSectionKey; label: string }> = [
+  { key: 'overview', label: 'Overview' },
+  { key: 'sales', label: 'Sales & Receivables' },
+  { key: 'purchases', label: 'Purchases & Expenses' },
+  { key: 'operations', label: 'Catalog & Operations' },
+  { key: 'insights', label: 'Insights & Admin' },
+];
+
 export const NAV_ITEMS: NavItemConfig[] = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, stage: 1 },
-  { id: 'customers', label: 'Customers', icon: Users, moduleKey: 'core_crm_catalog', stage: 1 },
-  { id: 'vendors', label: 'Vendors', icon: Building2, moduleKey: 'core_crm_catalog', stage: 1 },
-  { id: 'products', label: 'Products & Services', icon: Package, moduleKey: 'core_crm_catalog', stage: 1 },
-  { id: 'quotations', label: 'Quotations', icon: FileText, moduleKey: 'sales_quotations', stage: 2 },
-  { id: 'invoices', label: 'Invoices', icon: FileSpreadsheet, moduleKey: 'sales_invoices', stage: 2 },
-  { id: 'payments', label: 'Payments', icon: CreditCard, moduleKey: 'payments', stage: 3 },
-  { id: 'projects', label: 'Projects', icon: Briefcase, moduleKey: 'projects', stage: 4 },
-  { id: 'purchases', label: 'Purchases', icon: ShoppingBag, moduleKey: 'purchases', stage: 3 },
-  { id: 'expenses', label: 'Expenses', icon: Receipt, moduleKey: 'expenses', stage: 3 },
-  { id: 'salespeople', label: 'Salespeople', icon: UserCheck, moduleKey: 'salespeople', stage: 1 },
-  { id: 'reports', label: 'Reports', icon: BarChart3, stage: 4 },
-  { id: 'documents', label: 'Documents', icon: FolderOpen, stage: 2 },
-  { id: 'settings', label: 'Settings', icon: Settings, stage: 1 },
+  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, section: 'overview' },
+  { id: 'customers', label: 'Customers', icon: Users, moduleKey: 'core_crm_catalog', section: 'sales' },
+  { id: 'quotations', label: 'Quotations', icon: FileText, moduleKey: 'sales_quotations', section: 'sales' },
+  { id: 'invoices', label: 'Invoices', icon: FileSpreadsheet, moduleKey: 'sales_invoices', section: 'sales' },
+  { id: 'payments', label: 'Payments', icon: CreditCard, moduleKey: 'payments', section: 'sales' },
+  { id: 'vendors', label: 'Vendors', icon: Building2, moduleKey: 'core_crm_catalog', section: 'purchases' },
+  { id: 'purchases', label: 'Purchases', icon: ShoppingBag, moduleKey: 'purchases', section: 'purchases' },
+  { id: 'expenses', label: 'Expenses', icon: Receipt, moduleKey: 'expenses', section: 'purchases' },
+  { id: 'products', label: 'Products & Services', icon: Package, moduleKey: 'core_crm_catalog', section: 'operations' },
+  { id: 'projects', label: 'Projects', icon: Briefcase, moduleKey: 'projects', section: 'operations' },
+  { id: 'salespeople', label: 'Salespeople', icon: UserCheck, moduleKey: 'salespeople', section: 'operations' },
+  { id: 'reports', label: 'Reports', icon: BarChart3, section: 'insights' },
+  { id: 'documents', label: 'Documents', icon: FolderOpen, section: 'insights' },
+  { id: 'settings', label: 'Settings', icon: Settings, section: 'insights' },
 ];
 
 interface AppShellProps {
@@ -79,7 +101,7 @@ interface AppShellProps {
   activeRoute: NavRoute;
   darkMode: boolean;
   onToggleDarkMode: () => void;
-  onNavigate: (route: NavRoute) => void;
+  onNavigate: (route: NavRoute, intent?: NavigationIntent) => void;
   onSelectBusiness: (businessId: string) => void;
   onOpenNewBusinessModal: () => void;
   onExitWorkspace: () => void;
@@ -106,6 +128,7 @@ interface GlobalSearchResult {
   label: string;
   sublabel: string;
   route: NavRoute;
+  searchHint?: string;
 }
 
 export const AppShell: React.FC<AppShellProps> = ({
@@ -124,12 +147,24 @@ export const AppShell: React.FC<AppShellProps> = ({
   children,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [bizMenuOpen, setBizMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [collapsedSections, setCollapsedSections] = useState<Record<NavSectionKey, boolean>>({
+    overview: false,
+    sales: false,
+    purchases: false,
+    operations: false,
+    insights: false,
+  });
+
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<GlobalSearchResult[]>([]);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement>(null);
+  const desktopSearchRef = useRef<HTMLInputElement>(null);
+  const mobileSearchRef = useRef<HTMLInputElement>(null);
 
   const enabledModuleKeys = useMemo(() => {
     const set = new Set<ModuleKey>();
@@ -139,10 +174,25 @@ export const AppShell: React.FC<AppShellProps> = ({
     return set;
   }, [snapshot.modules]);
 
+  const rbacEnabled = enabledModuleKeys.has('employee_rbac');
+  const canDo = useMemo(() => {
+    const role = snapshot.currentRole ?? 'owner';
+    const rules = snapshot.rolePermissions ?? [];
+    return (perm: PermissionKey) => hasRolePermission(role, perm, rules, rbacEnabled);
+  }, [snapshot.currentRole, snapshot.rolePermissions, rbacEnabled]);
+
   const visibleNavItems = useMemo(
     () => NAV_ITEMS.filter((item) => !item.moduleKey || enabledModuleKeys.has(item.moduleKey)),
     [enabledModuleKeys],
   );
+
+  // Auto-expand the sidebar section containing the active route
+  useEffect(() => {
+    const activeItem = NAV_ITEMS.find((i) => i.id === activeRoute);
+    if (activeItem) {
+      setCollapsedSections((prev) => (prev[activeItem.section] ? { ...prev, [activeItem.section]: false } : prev));
+    }
+  }, [activeRoute]);
 
   const unreadCount = useMemo(
     () => snapshot.notifications.filter((n) => !n.readAt).length,
@@ -153,7 +203,12 @@ export const AppShell: React.FC<AppShellProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        searchInputRef.current?.focus();
+        if (window.innerWidth < 768) {
+          setMobileSearchOpen(true);
+          setTimeout(() => mobileSearchRef.current?.focus(), 20);
+        } else {
+          desktopSearchRef.current?.focus();
+        }
       }
       if (e.key === 'Escape') {
         setSearchOpen(false);
@@ -169,11 +224,17 @@ export const AppShell: React.FC<AppShellProps> = ({
     const q = searchQuery.trim();
     if (!q) {
       setSearchResults([]);
+      setSearchLoading(false);
+      setSearchError(null);
       return;
     }
     let cancelled = false;
+    setSearchLoading(true);
+    setSearchError(null);
     const timer = setTimeout(async () => {
       try {
+        const emptyPage = { items: [], total: 0, page: 1, pageSize: 3, totalPages: 1 };
+        const canReadWorkspace = canDo('documents.read');
         const [
           partiesRes,
           productsRes,
@@ -187,31 +248,39 @@ export const AppShell: React.FC<AppShellProps> = ({
           expRes,
           projRes,
         ] = await Promise.all([
-          repo.queryParties(snapshot.business.id, { search: q, pageSize: 4 }),
-          repo.queryProducts(snapshot.business.id, { search: q, pageSize: 4 }),
-          enabledModuleKeys.has('salespeople')
+          canReadWorkspace
+            ? repo.queryParties(snapshot.business.id, { search: q, pageSize: 4 })
+            : Promise.resolve(emptyPage as { items: Party[] }),
+          canReadWorkspace
+            ? repo.queryProducts(snapshot.business.id, { search: q, pageSize: 4 })
+            : Promise.resolve(emptyPage as { items: Product[] }),
+          canReadWorkspace && enabledModuleKeys.has('salespeople')
             ? repo.querySalespeople(snapshot.business.id, { search: q, pageSize: 3 })
-            : Promise.resolve({ items: [] as Salesperson[], total: 0, page: 1, pageSize: 3, totalPages: 1 }),
-          repo.queryQuotations(snapshot.business.id, { search: q, pageSize: 4 }),
-          repo.queryInvoices(snapshot.business.id, { search: q, pageSize: 4 }),
-          enabledModuleKeys.has('payments')
+            : Promise.resolve(emptyPage as { items: Salesperson[] }),
+          canReadWorkspace && enabledModuleKeys.has('sales_quotations')
+            ? repo.queryQuotations(snapshot.business.id, { search: q, pageSize: 4 })
+            : Promise.resolve(emptyPage),
+          canReadWorkspace && enabledModuleKeys.has('sales_invoices')
+            ? repo.queryInvoices(snapshot.business.id, { search: q, pageSize: 4 })
+            : Promise.resolve(emptyPage),
+          canReadWorkspace && enabledModuleKeys.has('payments')
             ? repo.queryCustomerPayments(snapshot.business.id, { search: q, pageSize: 3 })
-            : Promise.resolve({ items: [], total: 0, page: 1, pageSize: 3, totalPages: 1 }),
-          enabledModuleKeys.has('payments')
+            : Promise.resolve(emptyPage),
+          canReadWorkspace && enabledModuleKeys.has('payments')
             ? repo.queryCreditNotes(snapshot.business.id, { search: q, pageSize: 3 })
-            : Promise.resolve({ items: [], total: 0, page: 1, pageSize: 3, totalPages: 1 }),
-          enabledModuleKeys.has('purchases')
+            : Promise.resolve(emptyPage),
+          canReadWorkspace && enabledModuleKeys.has('purchases')
             ? repo.queryPurchaseBills(snapshot.business.id, { search: q, pageSize: 3 })
-            : Promise.resolve({ items: [], total: 0, page: 1, pageSize: 3, totalPages: 1 }),
-          enabledModuleKeys.has('purchases')
+            : Promise.resolve(emptyPage),
+          canReadWorkspace && enabledModuleKeys.has('purchases')
             ? repo.queryVendorPayments(snapshot.business.id, { search: q, pageSize: 3 })
-            : Promise.resolve({ items: [], total: 0, page: 1, pageSize: 3, totalPages: 1 }),
-          enabledModuleKeys.has('expenses')
+            : Promise.resolve(emptyPage),
+          canReadWorkspace && enabledModuleKeys.has('expenses')
             ? repo.queryExpenses(snapshot.business.id, { search: q, pageSize: 3 })
-            : Promise.resolve({ items: [], total: 0, page: 1, pageSize: 3, totalPages: 1 }),
-          enabledModuleKeys.has('projects')
+            : Promise.resolve(emptyPage),
+          canReadWorkspace && enabledModuleKeys.has('projects')
             ? repo.queryProjects(snapshot.business.id, { search: q, pageSize: 3 })
-            : Promise.resolve({ items: [], total: 0, page: 1, pageSize: 3, totalPages: 1 }),
+            : Promise.resolve(emptyPage),
         ]);
 
         if (cancelled) return;
@@ -241,6 +310,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             label: p.documentNumber,
             sublabel: `${p.paymentDate} · ${p.transactionCurrency} ${p.amount}`,
             route: 'payments',
+            searchHint: p.documentNumber,
           });
         });
         cnRes.items.forEach((cn) => {
@@ -250,6 +320,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             label: cn.documentNumber,
             sublabel: `${cn.issueDate} · ${cn.transactionCurrency} ${cn.totalAmount}`,
             route: 'payments',
+            searchHint: cn.documentNumber,
           });
         });
         billsRes.items.forEach((b) => {
@@ -268,6 +339,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             label: vp.documentNumber,
             sublabel: `${vp.paymentDate} · ${vp.transactionCurrency} ${vp.amount}`,
             route: 'purchases',
+            searchHint: vp.documentNumber,
           });
         });
         expRes.items.forEach((exp) => {
@@ -277,6 +349,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             label: `${exp.documentNumber} · ${exp.description}`,
             sublabel: `${exp.expenseDate} · ${exp.transactionCurrency} ${exp.totalAmount}`,
             route: 'expenses',
+            searchHint: exp.documentNumber,
           });
         });
         quotesRes.items.forEach((qt) => {
@@ -294,7 +367,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             kind: isCust ? 'Customer' : 'Vendor',
             id: p.id,
             label: p.displayName,
-            sublabel: p.email || p.phone || p.taxId || 'Party',
+            sublabel: p.email || p.phone || p.taxId || 'Business Partner',
             route: isCust ? 'customers' : 'vendors',
           });
         });
@@ -317,8 +390,13 @@ export const AppShell: React.FC<AppShellProps> = ({
           });
         });
         setSearchResults(results);
-      } catch {
-        if (!cancelled) setSearchResults([]);
+        setSearchLoading(false);
+      } catch (err) {
+        if (!cancelled) {
+          setSearchResults([]);
+          setSearchError(err instanceof Error ? err.message : 'Global search failed.');
+          setSearchLoading(false);
+        }
       }
     }, 150);
 
@@ -326,13 +404,68 @@ export const AppShell: React.FC<AppShellProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [searchQuery, repo, snapshot.business.id, enabledModuleKeys]);
+  }, [searchQuery, repo, snapshot.business.id, enabledModuleKeys, canDo]);
 
   const activeNavItem = NAV_ITEMS.find((i) => i.id === activeRoute) ?? NAV_ITEMS[0];
 
   const handleMarkNotificationRead = async (id: string) => {
     await repo.markNotificationRead(snapshot.business.id, id);
     onRefreshSnapshot();
+  };
+
+  const handleSelectSearchResult = (res: GlobalSearchResult) => {
+    onNavigate(res.route, {
+      recordId: res.id,
+      recordKind: res.kind,
+      searchHint: res.searchHint,
+      token: Date.now(),
+    });
+    setSearchOpen(false);
+    setMobileSearchOpen(false);
+    setSearchQuery('');
+  };
+
+  const renderSearchDropdown = () => {
+    if (!searchOpen || !searchQuery.trim()) return null;
+    return (
+      <div className="absolute left-0 right-0 top-full mt-1 z-30 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg max-h-72 overflow-y-auto">
+        {searchLoading ? (
+          <div className="px-3 py-3 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            Searching {snapshot.business.name}...
+          </div>
+        ) : searchError ? (
+          <div role="alert" className="px-3 py-3 text-xs text-red-600 dark:text-red-400">
+            {searchError}
+          </div>
+        ) : searchResults.length === 0 ? (
+          <div className="px-3 py-3 text-xs text-slate-500 dark:text-slate-400">
+            No matching records in {snapshot.business.name}.
+          </div>
+        ) : (
+          searchResults.map((res) => (
+            <button
+              key={`${res.kind}-${res.id}`}
+              type="button"
+              onClick={() => handleSelectSearchResult(res)}
+              className="w-full flex items-center justify-between px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 border-b last:border-b-0 border-slate-100 dark:border-slate-800"
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                  {res.label}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {res.sublabel}
+                </div>
+              </div>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0 ml-2">
+                {res.kind}
+              </span>
+            </button>
+          ))
+        )}
+      </div>
+    );
   };
 
   const renderSidebarContent = () => (
@@ -417,39 +550,48 @@ export const AppShell: React.FC<AppShellProps> = ({
         ) : null}
       </div>
 
-      {/* Navigation Links */}
-      <nav aria-label="Primary navigation" className="flex-1 overflow-y-auto px-2.5 py-3 space-y-0.5">
-        {visibleNavItems.map((item) => {
-          const Icon = item.icon;
-          const active = activeRoute === item.id;
+      {/* Grouped Collapsible Navigation Links */}
+      <nav aria-label="Primary navigation" className="flex-1 overflow-y-auto px-2.5 py-3 space-y-3">
+        {NAV_SECTIONS.map((sec) => {
+          const items = visibleNavItems.filter((i) => i.section === sec.key);
+          if (items.length === 0) return null;
+          const isCollapsed = collapsedSections[sec.key];
           return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                onNavigate(item.id);
-                setMobileMenuOpen(false);
-              }}
-              className={`w-full flex items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
-                active
-                  ? 'bg-slate-900 dark:bg-blue-600 text-white'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
-              }`}
-            >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </span>
-              {item.stage > 4 ? (
-                <span
-                  className={`text-[10px] tabular-nums-mono ${
-                    active ? 'text-slate-300 dark:text-blue-100' : 'text-slate-400 dark:text-slate-500'
-                  }`}
-                >
-                  S{item.stage}
-                </span>
-              ) : null}
-            </button>
+            <div key={sec.key} className="space-y-0.5">
+              <button
+                type="button"
+                aria-expanded={!isCollapsed}
+                onClick={() => setCollapsedSections((prev) => ({ ...prev, [sec.key]: !prev[sec.key] }))}
+                className="w-full flex items-center justify-between px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300"
+              >
+                <span>{sec.label}</span>
+                {isCollapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+              </button>
+              {!isCollapsed
+                ? items.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeRoute === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          onNavigate(item.id);
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
+                          active
+                            ? 'bg-slate-900 dark:bg-blue-600 text-white'
+                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })
+                : null}
+            </div>
           );
         })}
       </nav>
@@ -499,147 +641,162 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar */}
-        <header className="sticky top-0 z-20 h-14 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm px-4 lg:px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              aria-label="Open navigation menu"
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
-            >
-              <Menu className="h-4 w-4" />
-            </button>
-            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 truncate">
-              <span className="hidden sm:inline truncate max-w-[180px]">{snapshot.business.name}</span>
-              <span className="hidden sm:inline" aria-hidden="true">/</span>
-              <span className="font-semibold text-sm text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                {activeNavItem.label}
-              </span>
-            </div>
-          </div>
-
-          {/* Global Search */}
-          <div className="relative flex-1 max-w-md hidden md:block">
-            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              ref={searchInputRef}
-              type="search"
-              value={searchQuery}
-              onFocus={() => setSearchOpen(true)}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                setSearchOpen(true);
-              }}
-              placeholder="Search invoices, payments, bills, parties... (Ctrl+K)"
-              aria-label="Global search"
-              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-            {searchOpen && searchQuery.trim() ? (
-              <div className="absolute left-0 right-0 top-full mt-1 z-30 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg max-h-72 overflow-y-auto">
-                {searchResults.length === 0 ? (
-                  <div className="px-3 py-3 text-xs text-slate-500 dark:text-slate-400">
-                    No matching records in {snapshot.business.name}.
-                  </div>
-                ) : (
-                  searchResults.map((res) => (
-                    <button
-                      key={`${res.kind}-${res.id}`}
-                      type="button"
-                      onClick={() => {
-                        onNavigate(res.route);
-                        setSearchOpen(false);
-                        setSearchQuery('');
-                      }}
-                      className="w-full flex items-center justify-between px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 border-b last:border-b-0 border-slate-100 dark:border-slate-800"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
-                          {res.label}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {res.sublabel}
-                        </div>
-                      </div>
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0 ml-2">
-                        {res.kind}
-                      </span>
-                    </button>
-                  ))
-                )}
-              </div>
-            ) : null}
-          </div>
-
-          {/* Right Header Controls */}
-          <div className="flex items-center gap-2 shrink-0">
-            <PWAInstallButton />
-
-            {/* Notifications */}
-            <div className="relative">
+        <header className="sticky top-0 z-20 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm">
+          <div className="h-14 px-4 lg:px-6 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
-                aria-label="Notifications"
-                onClick={() => setNotifOpen((v) => !v)}
-                className="relative p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                aria-label="Open navigation menu"
+                onClick={() => setMobileMenuOpen(true)}
+                className="lg:hidden p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
               >
-                <Bell className="h-4 w-4" />
-                {unreadCount > 0 ? (
-                  <span className="absolute -top-1 -right-1 h-4 min-w-[16px] rounded-full bg-blue-600 px-1 text-[10px] font-medium text-white flex items-center justify-center tabular-nums-mono">
-                    {unreadCount}
-                  </span>
-                ) : null}
+                <Menu className="h-4 w-4" />
               </button>
-
-              {notifOpen ? (
-                <div className="absolute right-0 top-full mt-1 w-80 z-30 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-3 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">Notifications</span>
-                    <button
-                      type="button"
-                      onClick={() => setNotifOpen(false)}
-                      className="text-xs text-slate-400 hover:text-slate-600"
-                    >
-                      Close
-                    </button>
-                  </div>
-                  {snapshot.notifications.length === 0 ? (
-                    <p className="text-xs text-slate-500 py-2">No notifications.</p>
-                  ) : (
-                    snapshot.notifications.map((n) => (
-                      <div
-                        key={n.id}
-                        className="rounded-md border border-slate-100 dark:border-slate-800 p-2.5 text-xs space-y-1"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium text-slate-900 dark:text-slate-100">{n.title}</span>
-                          {!n.readAt ? (
-                            <button
-                              type="button"
-                              onClick={() => handleMarkNotificationRead(n.id)}
-                              className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline shrink-0"
-                            >
-                              Mark read
-                            </button>
-                          ) : null}
-                        </div>
-                        <p className="text-slate-600 dark:text-slate-400">{n.body}</p>
-                      </div>
-                    ))
-                  )}
-                </div>
-              ) : null}
+              <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 truncate">
+                <span className="hidden sm:inline truncate max-w-[180px]">{snapshot.business.name}</span>
+                <span className="hidden sm:inline" aria-hidden="true">/</span>
+                <span className="font-semibold text-sm text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                  {activeNavItem.label}
+                </span>
+              </div>
             </div>
 
-            {/* Theme Toggle */}
-            <button
-              type="button"
-              aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-              onClick={onToggleDarkMode}
-              className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </button>
+            {/* Desktop Global Search */}
+            <div className="relative flex-1 max-w-md hidden md:block">
+              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                ref={desktopSearchRef}
+                type="search"
+                value={searchQuery}
+                onFocus={() => setSearchOpen(true)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setSearchOpen(true);
+                }}
+                placeholder="Search invoices, payments, bills, parties... (Ctrl+K)"
+                aria-label="Global search"
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+              {renderSearchDropdown()}
+            </div>
+
+            {/* Right Header Controls */}
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                aria-label="Toggle mobile search"
+                onClick={() => {
+                  setMobileSearchOpen((v) => !v);
+                  setTimeout(() => mobileSearchRef.current?.focus(), 20);
+                }}
+                className="md:hidden p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <Search className="h-4 w-4" />
+              </button>
+
+              <PWAInstallButton />
+
+              {/* Notifications */}
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label="Notifications"
+                  onClick={() => setNotifOpen((v) => !v)}
+                  className="relative p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  <Bell className="h-4 w-4" />
+                  {unreadCount > 0 ? (
+                    <span className="absolute -top-1 -right-1 h-4 min-w-[16px] rounded-full bg-blue-600 px-1 text-[10px] font-medium text-white flex items-center justify-center tabular-nums-mono">
+                      {unreadCount}
+                    </span>
+                  ) : null}
+                </button>
+
+                {notifOpen ? (
+                  <div className="absolute right-0 top-full mt-1 w-80 z-30 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">Notifications</span>
+                      <button
+                        type="button"
+                        onClick={() => setNotifOpen(false)}
+                        className="text-xs text-slate-400 hover:text-slate-600"
+                      >
+                        Close
+                      </button>
+                    </div>
+                    {snapshot.notifications.length === 0 ? (
+                      <p className="text-xs text-slate-500 py-2">No notifications.</p>
+                    ) : (
+                      snapshot.notifications.map((n) => (
+                        <div
+                          key={n.id}
+                          className="rounded-md border border-slate-100 dark:border-slate-800 p-2.5 text-xs space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-slate-900 dark:text-slate-100">{n.title}</span>
+                            {!n.readAt ? (
+                              <button
+                                type="button"
+                                onClick={() => handleMarkNotificationRead(n.id)}
+                                className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline shrink-0"
+                              >
+                                Mark read
+                              </button>
+                            ) : null}
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-400">{n.body}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Theme Toggle */}
+              <button
+                type="button"
+                aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+                onClick={onToggleDarkMode}
+                className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </button>
+            </div>
           </div>
+
+          {/* Mobile Search Bar */}
+          {mobileSearchOpen ? (
+            <div className="md:hidden px-4 pb-3 relative">
+              <div className="relative">
+                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  ref={mobileSearchRef}
+                  type="search"
+                  value={searchQuery}
+                  onFocus={() => setSearchOpen(true)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setSearchOpen(true);
+                  }}
+                  placeholder="Search invoices, payments, bills, parties..."
+                  aria-label="Mobile global search"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-8 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+                <button
+                  type="button"
+                  aria-label="Close mobile search"
+                  onClick={() => {
+                    setMobileSearchOpen(false);
+                    setSearchOpen(false);
+                  }}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+                {renderSearchDropdown()}
+              </div>
+            </div>
+          ) : null}
         </header>
 
         {/* Persistent Environment Indicator */}

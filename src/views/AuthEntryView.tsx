@@ -205,7 +205,7 @@ export const AuthEntryView: React.FC<AuthEntryViewProps> = ({
               Explore Demo Workspace
             </h2>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-              Evaluate Stage 1 features immediately using local browser storage and realistic fictional sample companies.
+              Evaluate full accounting, invoicing, payments, projects, and reporting workflows immediately using local browser storage and realistic fictional sample companies.
             </p>
 
             <ul className="mt-5 space-y-2.5 text-xs text-slate-600 dark:text-slate-300">
