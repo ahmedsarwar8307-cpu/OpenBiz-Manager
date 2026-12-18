@@ -444,6 +444,98 @@ export async function createServer() {
       }
     }
 
+    let livePaymentSummary: PdfRenderPayload['paymentSummary'] | undefined;
+    if (docType === 'invoice' && String(docRow.status) === 'issued') {
+      const [balRes, allocRes] = await Promise.all([
+        userClient
+          .from('v_invoice_balances')
+          .select('*')
+          .eq('business_id', businessId)
+          .eq('invoice_id', docId)
+          .maybeSingle(),
+        userClient
+          .from('payment_allocations')
+          .select('id, allocated_amount, payments!inner(id, document_number, payment_date, payment_method, reference_no, status)')
+          .eq('business_id', businessId)
+          .eq('invoice_id', docId),
+      ]);
+
+      const allocRows = (allocRes.data ?? []) as Array<{
+        id: string;
+        allocated_amount: string | number;
+        payments:
+          | {
+              id: string;
+              document_number: string;
+              payment_date: string;
+              payment_method: string;
+              reference_no: string | null;
+              status: string;
+            }
+          | Array<{
+              id: string;
+              document_number: string;
+              payment_date: string;
+              payment_method: string;
+              reference_no: string | null;
+              status: string;
+            }>;
+      }>;
+
+      const allocIds = allocRows.map((a) => a.id);
+      const refundedByAlloc = new Map<string, number>();
+      if (allocIds.length > 0) {
+        const { data: refAllocRows } = await userClient
+          .from('refund_allocations')
+          .select('payment_allocation_id, refund_amount, payment_refunds!inner(status)')
+          .eq('business_id', businessId)
+          .in('payment_allocation_id', allocIds);
+        for (const ra of (refAllocRows ?? []) as Array<{
+          payment_allocation_id: string;
+          refund_amount: string | number;
+          payment_refunds: { status: string } | Array<{ status: string }>;
+        }>) {
+          const refObj = Array.isArray(ra.payment_refunds) ? ra.payment_refunds[0] : ra.payment_refunds;
+          if (refObj?.status === 'recorded') {
+            refundedByAlloc.set(
+              ra.payment_allocation_id,
+              (refundedByAlloc.get(ra.payment_allocation_id) ?? 0) + Number(ra.refund_amount || 0),
+            );
+          }
+        }
+      }
+
+      const receipts = allocRows
+        .map((a) => {
+          const pay = Array.isArray(a.payments) ? a.payments[0] : a.payments;
+          if (!pay || pay.status !== 'recorded') return null;
+          const refunded = refundedByAlloc.get(a.id) ?? 0;
+          const netAllocated = Math.max(0, Number(a.allocated_amount || 0) - refunded);
+          if (netAllocated <= 0) return null;
+          return {
+            paymentNumber: String(pay.document_number),
+            paymentDate: String(pay.payment_date),
+            paymentMethod: String(pay.payment_method),
+            referenceNo: pay.reference_no ? String(pay.reference_no) : null,
+            allocatedAmount: Number(a.allocated_amount || 0).toFixed(Number(decimals)),
+            refundedAmount: refunded.toFixed(Number(decimals)),
+            netAllocatedAmount: netAllocated.toFixed(Number(decimals)),
+          };
+        })
+        .filter((r): r is NonNullable<typeof r> => Boolean(r))
+        .sort((a, b) => a.paymentDate.localeCompare(b.paymentDate) || a.paymentNumber.localeCompare(b.paymentNumber));
+
+      const bal = balRes.data;
+      livePaymentSummary = {
+        paymentStatus: bal ? String(bal.derived_payment_status) : 'unpaid',
+        finalPayable: String(docRow.grand_total),
+        netAmountPaid: bal ? String(bal.net_amount_paid) : '0',
+        creditApplied: bal ? String(bal.credit_applied) : '0',
+        balanceDue: bal ? String(bal.balance_due) : String(docRow.grand_total),
+        receipts,
+      };
+    }
+
     const docNumber = String(docRow.document_number || `DRAFT-${docId.slice(0, 8).toUpperCase()}`);
     const tmplHeader = (tmpl?.header_config as Record<string, unknown> | null) ?? {};
     const tmplFooter = (tmpl?.footer_config as Record<string, unknown> | null) ?? {};
@@ -557,6 +649,7 @@ export async function createServer() {
         stampDataUrl: assetDataUrls.e_stamp,
         signatureDataUrl: assetDataUrls.signature,
       },
+      paymentSummary: livePaymentSummary,
     };
 
     try {

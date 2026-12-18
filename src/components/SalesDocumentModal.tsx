@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Decimal from 'decimal.js';
-import { Lock, Plus, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
+import { CreditCard, Lock, Plus, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
 import type { OpenBizRepository } from '../data/repository';
-import { CURRENCIES, formatCurrency } from '../lib/currency';
+import { CURRENCIES, formatCurrency, getEffectiveDecimalPlaces, roundToStorageString } from '../lib/currency';
+import { hasRolePermission } from '../lib/rbac';
 import { calculateDocumentTotals } from '../lib/salesMath';
 import { validateSalesDocumentForm } from '../lib/validation';
 import {
@@ -13,11 +14,14 @@ import {
 } from './LineTaxesEditor';
 import type {
   BusinessWorkspaceSnapshot,
+  CustomerPayment,
   DiscountType,
+  InitialPaymentMode,
   Invoice,
   InvoiceInput,
   OneTimeRecipientSnapshot,
   Party,
+  PaymentMethod,
   Product,
   ProductItemType,
   Quotation,
@@ -35,7 +39,7 @@ interface SalesDocumentModalProps {
   snapshot: BusinessWorkspaceSnapshot;
   existingDocument?: Quotation | Invoice | null;
   onClose: () => void;
-  onSaved: (saved: Quotation | Invoice, issuedNow: boolean) => Promise<void>;
+  onSaved: (saved: Quotation | Invoice, issuedNow: boolean, initialPayment?: CustomerPayment | null) => Promise<void>;
 }
 
 function addDays(dateIso: string, days: number): string {
@@ -73,6 +77,11 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
 }) => {
   const today = new Date().toISOString().slice(0, 10);
   const salespeopleEnabled = snapshot.modules.some((m) => m.moduleKey === 'salespeople' && m.isEnabled);
+  const paymentsEnabled = snapshot.modules.some((m) => m.moduleKey === 'payments' && m.isEnabled);
+  const employeeRbacEnabled = snapshot.modules.some((m) => m.moduleKey === 'employee_rbac' && m.isEnabled);
+  const canRecordInitialPayment =
+    paymentsEnabled &&
+    hasRolePermission(snapshot.currentRole, 'payments.write', snapshot.rolePermissions, employeeRbacEnabled);
   const activeTaxRates = useMemo(
     () =>
       snapshot.taxRates
@@ -160,6 +169,14 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
         })
       : [makeBlankLine(defaultTaxes)],
   );
+
+  const [paymentMode, setPaymentMode] = useState<InitialPaymentMode>('none');
+  const [paymentAmount, setPaymentAmount] = useState('');
+  const [paymentDate, setPaymentDate] = useState(existingDocument?.issueDate ?? today);
+  const [paymentDateTouched, setPaymentDateTouched] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('bank_transfer');
+  const [paymentReference, setPaymentReference] = useState('');
+  const [paymentNotes, setPaymentNotes] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -339,14 +356,58 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
       items,
     });
 
-    if (!validation.isValid) {
-      setFieldErrors(validation.fieldErrors);
-      setSummaryErrors(validation.summaryErrors);
-      return;
-    }
+    const nextFieldErrors = { ...validation.fieldErrors };
+    const nextSummaryErrors = [...validation.summaryErrors];
+
     if (previewCalc.calcError) {
-      setFieldErrors({});
-      setSummaryErrors([previewCalc.calcError]);
+      nextSummaryErrors.push(previewCalc.calcError);
+    }
+
+    const currencyDecimals = getEffectiveDecimalPlaces(transactionCurrency, snapshot.settings.decimalPlacesOverride);
+    const grandTotalRounded = previewCalc.totals
+      ? roundToStorageString(previewCalc.totals.grandTotal, currencyDecimals, snapshot.settings.roundingMode)
+      : '0';
+
+    if (documentType === 'invoice' && issueImmediately && paymentMode !== 'none') {
+      if (!canRecordInitialPayment) {
+        const msg = paymentsEnabled
+          ? 'Your current role does not have permission to record customer payments.'
+          : 'Enable the Customer Payments module in Settings to record initial payments.';
+        nextFieldErrors.paymentMode = msg;
+        nextSummaryErrors.push(msg);
+      } else {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(paymentDate)) {
+          nextFieldErrors.paymentDate = 'Enter a valid payment date.';
+          nextSummaryErrors.push('Enter a valid payment date.');
+        }
+        const payableDec = new Decimal(grandTotalRounded || 0);
+        if (paymentMode === 'full') {
+          if (payableDec.lte(0)) {
+            nextFieldErrors.paymentAmount = 'Full payment requires a Final Amount Payable greater than 0.';
+            nextSummaryErrors.push('Full payment requires a Final Amount Payable greater than 0.');
+          }
+        } else if (paymentMode === 'partial') {
+          const cleaned = paymentAmount.trim().replace(/,/g, '');
+          if (!cleaned || !/^-?\d+(\.\d+)?$/.test(cleaned)) {
+            nextFieldErrors.paymentAmount = 'Enter a valid numeric payment amount.';
+            nextSummaryErrors.push('Enter a valid numeric initial payment amount.');
+          } else {
+            const amtDec = new Decimal(cleaned);
+            if (amtDec.lte(0)) {
+              nextFieldErrors.paymentAmount = 'Initial payment must be greater than 0.';
+              nextSummaryErrors.push('Initial payment amount must be greater than 0.');
+            } else if (amtDec.gt(payableDec)) {
+              nextFieldErrors.paymentAmount = `Initial payment cannot exceed Final Amount Payable (${grandTotalRounded}).`;
+              nextSummaryErrors.push('Initial payment cannot exceed the invoice Final Amount Payable.');
+            }
+          }
+        }
+      }
+    }
+
+    if (!validation.isValid || nextSummaryErrors.length > 0) {
+      setFieldErrors(nextFieldErrors);
+      setSummaryErrors(nextSummaryErrors);
       return;
     }
 
@@ -372,7 +433,7 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
         if (issueImmediately) {
           saved = await repo.issueQuotation(snapshot.business.id, saved.id);
         }
-        await onSaved(saved, issueImmediately);
+        await onSaved(saved, issueImmediately, null);
       } else {
         const payload: InvoiceInput = {
           partyId: resolvedPartyId,
@@ -388,11 +449,25 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
           terms,
           items,
         };
-        let saved = await repo.saveInvoiceDraft(snapshot.business.id, payload, existingDocument?.id);
+        const saved = await repo.saveInvoiceDraft(snapshot.business.id, payload, existingDocument?.id);
         if (issueImmediately) {
-          saved = await repo.issueInvoice(snapshot.business.id, saved.id);
+          const issuedRes = await repo.issueInvoiceWithPayment(snapshot.business.id, saved.id, {
+            mode: paymentMode,
+            amount:
+              paymentMode === 'full'
+                ? grandTotalRounded
+                : paymentMode === 'partial'
+                  ? paymentAmount.trim().replace(/,/g, '')
+                  : undefined,
+            paymentDate,
+            paymentMethod,
+            referenceNo: paymentReference.trim() || null,
+            notes: paymentNotes.trim() || null,
+          });
+          await onSaved(issuedRes.invoice, true, issuedRes.payment);
+        } else {
+          await onSaved(saved, false, null);
         }
-        await onSaved(saved, issueImmediately);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save document.');
@@ -406,6 +481,24 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
     : `New ${documentType === 'invoice' ? 'Invoice' : 'Quotation'}`;
 
   const withholdingDec = previewCalc.totals ? new Decimal(previewCalc.totals.withholdingTotal || 0) : new Decimal(0);
+  const effectiveCurrencyDecimals = getEffectiveDecimalPlaces(
+    transactionCurrency,
+    snapshot.settings.decimalPlacesOverride,
+  );
+  const grandTotalPayableStr = previewCalc.totals
+    ? roundToStorageString(previewCalc.totals.grandTotal, effectiveCurrencyDecimals, snapshot.settings.roundingMode)
+    : '0';
+  const parsedPartialPaymentDec = (() => {
+    if (paymentMode === 'full') return new Decimal(grandTotalPayableStr || 0);
+    if (paymentMode === 'partial') {
+      const cleaned = paymentAmount.trim().replace(/,/g, '');
+      if (cleaned && /^-?\d+(\.\d+)?$/.test(cleaned)) {
+        return new Decimal(cleaned);
+      }
+    }
+    return new Decimal(0);
+  })();
+  const remainingBalancePreviewDec = Decimal.max(0, new Decimal(grandTotalPayableStr || 0).minus(parsedPartialPaymentDec));
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
@@ -618,7 +711,11 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                     type="date"
                     value={issueDate}
                     onChange={(e) => {
-                      setIssueDate(e.target.value);
+                      const nextDate = e.target.value;
+                      setIssueDate(nextDate);
+                      if (!paymentDateTouched) {
+                        setPaymentDate(nextDate);
+                      }
                       clearFieldError('issueDate');
                       clearFieldError('secondaryDate');
                     }}
@@ -1115,6 +1212,221 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                   ) : null}
                 </div>
               </div>
+
+              {documentType === 'invoice' ? (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-4 space-y-3.5">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        <CreditCard className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                        Initial Payment / Payment Received
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Optionally record full or partial advance payment into the Customer Payments ledger when issuing this invoice.
+                      </p>
+                    </div>
+                    {!canRecordInitialPayment ? (
+                      <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                        {paymentsEnabled
+                          ? 'Role lacks payments.write permission'
+                          : 'Payments module disabled'}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                    {(
+                      [
+                        { id: 'none', label: 'No payment received', desc: 'Leave full balance open on issue' },
+                        { id: 'full', label: 'Full payment received', desc: 'Mark invoice paid in full on issue' },
+                        { id: 'partial', label: 'Partial payment / Advance received', desc: 'Record deposit or partial amount' },
+                      ] as const
+                    ).map((opt) => {
+                      const disabledOption = opt.id !== 'none' && !canRecordInitialPayment;
+                      const selected = paymentMode === opt.id;
+                      return (
+                        <label
+                          key={opt.id}
+                          className={`flex items-start gap-2.5 rounded-lg border p-3 cursor-pointer transition-colors ${
+                            selected
+                              ? 'border-blue-600 dark:border-blue-500 bg-blue-50/60 dark:bg-blue-950/40'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
+                          } ${disabledOption ? 'opacity-50 cursor-not-allowed' : ''}`}
+                        >
+                          <input
+                            type="radio"
+                            name="initial-payment-mode"
+                            value={opt.id}
+                            checked={selected}
+                            disabled={disabledOption}
+                            onChange={() => {
+                              setPaymentMode(opt.id);
+                              clearFieldError('paymentAmount');
+                              clearFieldError('paymentDate');
+                              clearFieldError('paymentMode');
+                              if (opt.id === 'full') {
+                                setPaymentAmount(grandTotalPayableStr);
+                              } else if (opt.id === 'none') {
+                                setPaymentAmount('');
+                              }
+                            }}
+                            className="mt-0.5"
+                          />
+                          <div>
+                            <div className="font-medium text-slate-900 dark:text-slate-100">{opt.label}</div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">{opt.desc}</div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  {paymentMode !== 'none' ? (
+                    <div className="space-y-3 pt-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <label className="block space-y-1">
+                          <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                            Amount Received ({transactionCurrency}) *
+                          </span>
+                          <input
+                            type="number"
+                            step={effectiveCurrencyDecimals === 0 ? '1' : effectiveCurrencyDecimals === 3 ? '0.001' : '0.01'}
+                            min="0"
+                            readOnly={paymentMode === 'full'}
+                            value={paymentMode === 'full' ? grandTotalPayableStr : paymentAmount}
+                            onChange={(e) => {
+                              setPaymentAmount(e.target.value);
+                              clearFieldError('paymentAmount');
+                            }}
+                            placeholder="0.00"
+                            className={`w-full rounded-lg border px-3 py-2 text-xs tabular-nums-mono ${
+                              paymentMode === 'full'
+                                ? 'bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                                : 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100'
+                            } ${
+                              fieldErrors.paymentAmount
+                                ? 'border-red-500 dark:border-red-500'
+                                : 'border-slate-200 dark:border-slate-700'
+                            }`}
+                          />
+                          {fieldErrors.paymentAmount ? (
+                            <p className="text-[11px] text-red-600 dark:text-red-400">{fieldErrors.paymentAmount}</p>
+                          ) : null}
+                        </label>
+
+                        <label className="block space-y-1">
+                          <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                            Payment Date *
+                          </span>
+                          <input
+                            type="date"
+                            value={paymentDate}
+                            onChange={(e) => {
+                              setPaymentDateTouched(true);
+                              setPaymentDate(e.target.value);
+                              clearFieldError('paymentDate');
+                            }}
+                            className={`w-full rounded-lg border bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 ${
+                              fieldErrors.paymentDate
+                                ? 'border-red-500 dark:border-red-500'
+                                : 'border-slate-200 dark:border-slate-700'
+                            }`}
+                          />
+                          {fieldErrors.paymentDate ? (
+                            <p className="text-[11px] text-red-600 dark:text-red-400">{fieldErrors.paymentDate}</p>
+                          ) : null}
+                        </label>
+
+                        <label className="block space-y-1">
+                          <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                            Payment Method
+                          </span>
+                          <select
+                            value={paymentMethod}
+                            onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
+                            className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                          >
+                            <option value="bank_transfer">Bank Transfer</option>
+                            <option value="cash">Cash</option>
+                            <option value="card">Card</option>
+                            <option value="cheque">Cheque</option>
+                            <option value="online">Online</option>
+                            <option value="other">Other</option>
+                          </select>
+                        </label>
+
+                        <label className="block space-y-1">
+                          <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                            Reference / Transaction #
+                          </span>
+                          <input
+                            type="text"
+                            value={paymentReference}
+                            onChange={(e) => setPaymentReference(e.target.value)}
+                            placeholder="Optional receipt or bank ref"
+                            className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+                        <label className="lg:col-span-7 block space-y-1">
+                          <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                            Payment Notes
+                          </span>
+                          <input
+                            type="text"
+                            value={paymentNotes}
+                            onChange={(e) => setPaymentNotes(e.target.value)}
+                            placeholder="Optional payment note stored on the customer payment entry"
+                            className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                          />
+                        </label>
+
+                        <div className="lg:col-span-5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-1.5 text-xs">
+                          <div className="flex justify-between text-slate-600 dark:text-slate-400">
+                            <span>Final Amount Payable</span>
+                            <span className="tabular-nums-mono font-medium text-slate-800 dark:text-slate-200">
+                              {formatCurrency(grandTotalPayableStr, transactionCurrency, {
+                                decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                                roundingMode: snapshot.settings.roundingMode,
+                              })}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                            <span>Initial Payment Received</span>
+                            <span className="tabular-nums-mono font-semibold">
+                              {formatCurrency(parsedPartialPaymentDec, transactionCurrency, {
+                                decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                                roundingMode: snapshot.settings.roundingMode,
+                              })}
+                            </span>
+                          </div>
+                          <div className="flex justify-between border-t border-slate-200 dark:border-slate-800 pt-1.5 font-semibold text-slate-900 dark:text-slate-100">
+                            <span>Remaining Balance Due</span>
+                            <span className="tabular-nums-mono">
+                              {formatCurrency(remainingBalancePreviewDec, transactionCurrency, {
+                                decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                                roundingMode: snapshot.settings.roundingMode,
+                              })}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {withholdingDec.gt(0) ? (
+                        <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                          Withholding tax deductions are already subtracted from Final Amount Payable.
+                        </p>
+                      ) : null}
+
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        This payment is posted to Customer Payments only when you click <strong>Save &amp; Issue</strong>. Clicking <strong>Save as Draft</strong> saves the invoice without recording a payment.
+                      </p>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </>
           )}
         </div>

@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRightCircle,
+  CheckCircle2,
   Download,
   Edit2,
   Eye,
   Lock,
   Plus,
+  Printer,
   Search,
   Trash2,
   UserPlus,
@@ -19,6 +21,7 @@ import { formatCurrency } from '../lib/currency';
 import { triggerBlobDownload } from '../lib/pdfDownload';
 import type {
   BusinessWorkspaceSnapshot,
+  Invoice,
   NavigationIntent,
   PaginatedResult,
   Party,
@@ -71,6 +74,13 @@ export const QuotationsView: React.FC<QuotationsViewProps> = ({
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingQuotation, setEditingQuotation] = useState<Quotation | null>(null);
   const [previewQuotation, setPreviewQuotation] = useState<Quotation | null>(null);
+  const [previewAutoPrint, setPreviewAutoPrint] = useState(false);
+  const [postIssueBanner, setPostIssueBanner] = useState<
+    | { kind: 'quotation'; quotation: Quotation }
+    | { kind: 'invoice'; invoice: Invoice; sourceNumber: string }
+    | null
+  >(null);
+  const [exportingCsv, setExportingCsv] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<Quotation | null>(null);
   const [convertingQuote, setConvertingQuote] = useState<Quotation | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -149,7 +159,8 @@ export const QuotationsView: React.FC<QuotationsViewProps> = ({
     setError(null);
     try {
       const issued = await repo.issueQuotation(snapshot.business.id, q.id);
-      setNotice(`Issued quotation ${issued.documentNumber}. Pricing and recipient snapshot are now locked.`);
+      setNotice(null);
+      setPostIssueBanner({ kind: 'quotation', quotation: issued });
       await Promise.all([loadQuotations(), onRefreshSnapshot()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to issue quotation.');
@@ -192,17 +203,15 @@ export const QuotationsView: React.FC<QuotationsViewProps> = ({
     setBusyId(convertingQuote.id);
     setError(null);
     try {
+      const sourceNum = convertingQuote.documentNumber ?? 'quotation';
       const invoice = await repo.convertQuotationToInvoice(
         snapshot.business.id,
         convertingQuote.id,
         issueImmediately,
       );
       setConvertingQuote(null);
-      setNotice(
-        invoice.documentNumber
-          ? `Converted ${convertingQuote.documentNumber} to issued invoice ${invoice.documentNumber}.`
-          : `Converted ${convertingQuote.documentNumber} to a new draft invoice.`,
-      );
+      setNotice(null);
+      setPostIssueBanner({ kind: 'invoice', invoice, sourceNumber: sourceNum });
       await Promise.all([loadQuotations(), onRefreshSnapshot()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to convert quotation.');
@@ -240,43 +249,70 @@ export const QuotationsView: React.FC<QuotationsViewProps> = ({
     }
   };
 
-  const handleExportCsv = () => {
-    if (!result) return;
-    exportRowsToCsv(
-      `quotations-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
-      [
-        'Document Number',
-        'Status',
-        'Recipient',
-        'Client Type',
-        'Issue Date',
-        'Valid Until',
-        'Currency',
-        'Subtotal',
-        'Discount',
-        'Taxable Amount',
-        'Additional Taxes',
-        'Gross Amount',
-        'Withholding Deductions',
-        'Final Amount Payable',
-      ],
-      result.items.map((q) => [
-        q.documentNumber ?? 'DRAFT',
-        q.status,
-        getRecipientDisplayName(q),
-        q.partyId ? 'Saved Customer' : 'One-Time Recipient',
-        q.issueDate,
-        q.expiryDate ?? '',
-        q.transactionCurrency,
-        q.subtotal,
-        q.discountTotal,
-        q.taxableAmount ?? q.subtotal,
-        q.additionalTaxTotal ?? q.taxTotal,
-        q.grossTotal ?? q.grandTotal,
-        q.withholdingTotal ?? '0',
-        q.grandTotal,
-      ]),
-    );
+  const handleExportCsv = async () => {
+    if (!result || result.total === 0) return;
+    setExportingCsv(true);
+    setError(null);
+    try {
+      const allItems: Quotation[] = [];
+      let currentPage = 1;
+      let totalPages = 1;
+      do {
+        const pageRes = await repo.queryQuotations(snapshot.business.id, {
+          search,
+          status,
+          dateFrom: dateFrom || undefined,
+          dateTo: dateTo || undefined,
+          sortBy,
+          sortDir,
+          page: currentPage,
+          pageSize: 200,
+        });
+        allItems.push(...pageRes.items);
+        totalPages = pageRes.totalPages;
+        currentPage += 1;
+      } while (currentPage <= totalPages);
+
+      exportRowsToCsv(
+        `quotations-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
+        [
+          'Document Number',
+          'Status',
+          'Recipient',
+          'Client Type',
+          'Issue Date',
+          'Valid Until',
+          'Currency',
+          'Subtotal',
+          'Discount',
+          'Taxable Amount',
+          'Additional Taxes',
+          'Gross Amount',
+          'Withholding Deductions',
+          'Final Amount Payable',
+        ],
+        allItems.map((q) => [
+          q.documentNumber ?? 'DRAFT',
+          q.status,
+          getRecipientDisplayName(q),
+          q.partyId ? 'Saved Customer' : 'One-Time Recipient',
+          q.issueDate,
+          q.expiryDate ?? '',
+          q.transactionCurrency,
+          q.subtotal,
+          q.discountTotal,
+          q.taxableAmount ?? q.subtotal,
+          q.additionalTaxTotal ?? q.taxTotal,
+          q.grossTotal ?? q.grandTotal,
+          q.withholdingTotal ?? '0',
+          q.grandTotal,
+        ]),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to export quotations CSV.');
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
   return (
@@ -293,11 +329,11 @@ export const QuotationsView: React.FC<QuotationsViewProps> = ({
           <button
             type="button"
             onClick={handleExportCsv}
-            disabled={!result || result.items.length === 0}
+            disabled={!result || result.total === 0 || exportingCsv}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
           >
             <Download className="h-3.5 w-3.5" />
-            Export CSV
+            {exportingCsv ? 'Exporting...' : 'Export CSV'}
           </button>
           <button
             type="button"
@@ -317,6 +353,94 @@ export const QuotationsView: React.FC<QuotationsViewProps> = ({
       {!moduleEnabled ? (
         <div className="rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/50 px-4 py-3 text-xs text-amber-900 dark:text-amber-100">
           The Quotations module is currently disabled in Settings. Historical quotations remain readable, and new writes are blocked until re-enabled.
+        </div>
+      ) : null}
+
+      {postIssueBanner ? (
+        <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/90 dark:bg-emerald-950/40 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-emerald-900 dark:text-emerald-100">
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+            <div>
+              {postIssueBanner.kind === 'quotation' ? (
+                <>
+                  <div className="font-semibold">
+                    Quotation {postIssueBanner.quotation.documentNumber} issued
+                  </div>
+                  <div className="text-[11px] text-emerald-800 dark:text-emerald-200 mt-0.5">
+                    Pricing and customer snapshot are locked. Ready to preview, print, or export as PDF.
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="font-semibold">
+                    {postIssueBanner.invoice.documentNumber
+                      ? `Converted ${postIssueBanner.sourceNumber} to issued invoice ${postIssueBanner.invoice.documentNumber}`
+                      : `Converted ${postIssueBanner.sourceNumber} to a new draft invoice`}
+                  </div>
+                  <div className="text-[11px] text-emerald-800 dark:text-emerald-200 mt-0.5">
+                    Open the new invoice in Invoices to preview A4, print, or record payment.
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {postIssueBanner.kind === 'quotation' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewAutoPrint(false);
+                    setPreviewQuotation(postIssueBanner.quotation);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 dark:hover:bg-blue-500"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  View A4 / Print Quotation
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewAutoPrint(true);
+                    setPreviewQuotation(postIssueBanner.quotation);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  Print
+                </button>
+                <button
+                  type="button"
+                  disabled={busyId === postIssueBanner.quotation.id}
+                  onClick={() => handleQuickPdf(postIssueBanner.quotation)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download PDF
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  onNavigate('invoices', {
+                    recordId: postIssueBanner.invoice.id,
+                    token: Date.now(),
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 dark:hover:bg-blue-500"
+              >
+                Open Converted Invoice
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setPostIssueBanner(null)}
+              className="px-2 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:underline"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       ) : null}
 
@@ -535,19 +659,39 @@ export const QuotationsView: React.FC<QuotationsViewProps> = ({
                           <button
                             type="button"
                             title="Preview, Print & Share"
-                            onClick={() => setPreviewQuotation(q)}
-                            className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            aria-label={`View A4 for ${q.documentNumber ?? 'draft quotation'}`}
+                            onClick={() => {
+                              setPreviewAutoPrint(false);
+                              setPreviewQuotation(q);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
                           >
                             <Eye className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">View A4</span>
+                          </button>
+                          <button
+                            type="button"
+                            title="Print A4"
+                            aria-label={`Print ${q.documentNumber ?? 'draft quotation'}`}
+                            onClick={() => {
+                              setPreviewAutoPrint(true);
+                              setPreviewQuotation(q);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                            <span className="hidden lg:inline">Print</span>
                           </button>
                           <button
                             type="button"
                             title="Download Server PDF"
+                            aria-label={`Download PDF for ${q.documentNumber ?? 'draft quotation'}`}
                             disabled={isBusy}
                             onClick={() => handleQuickPdf(q)}
-                            className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
                           >
                             <Download className="h-3.5 w-3.5" />
+                            <span className="hidden xl:inline">PDF</span>
                           </button>
                           {isOneTime ? (
                             <button
@@ -652,9 +796,16 @@ export const QuotationsView: React.FC<QuotationsViewProps> = ({
             setEditorOpen(false);
             setEditingQuotation(null);
           }}
-          onSaved={async () => {
+          onSaved={async (saved, issuedNow) => {
             setEditorOpen(false);
             setEditingQuotation(null);
+            if (issuedNow) {
+              setNotice(null);
+              setPostIssueBanner({ kind: 'quotation', quotation: saved as Quotation });
+            } else {
+              setPostIssueBanner(null);
+              setNotice('Saved draft quotation.');
+            }
             await Promise.all([loadQuotations(), onRefreshSnapshot()]);
           }}
         />
@@ -668,7 +819,11 @@ export const QuotationsView: React.FC<QuotationsViewProps> = ({
           party={previewQuotation.partyId ? partyMap.get(previewQuotation.partyId) : undefined}
           repo={repo}
           snapshot={snapshot}
-          onClose={() => setPreviewQuotation(null)}
+          autoPrint={previewAutoPrint}
+          onClose={() => {
+            setPreviewQuotation(null);
+            setPreviewAutoPrint(false);
+          }}
           onPdfGenerated={onRefreshSnapshot}
         />
       ) : null}

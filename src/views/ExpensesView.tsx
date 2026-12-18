@@ -62,6 +62,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   const [voidingExpense, setVoidingExpense] = useState<Expense | null>(null);
   const [voidReason, setVoidReason] = useState('');
   const [busy, setBusy] = useState(false);
+  const [exportingCsv, setExportingCsv] = useState(false);
 
   // Record Expense Form State
   const [expCategoryId, setExpCategoryId] = useState(snapshot.expenseCategories[0]?.id ?? '');
@@ -263,39 +264,66 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
     }
   };
 
-  const handleExportCsv = () => {
-    if (!result) return;
-    exportRowsToCsv(
-      `expenses-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
-      [
-        'Expense #',
-        'Date',
-        'Category',
-        'Vendor / Payee',
-        'Description',
-        'Method',
-        'Reference',
-        'Currency',
-        'Subtotal',
-        'Tax',
-        'Total',
-        'Status',
-      ],
-      result.items.map((exp) => [
-        exp.documentNumber,
-        exp.expenseDate,
-        categoryMap.get(exp.categoryId)?.name ?? exp.categoryId,
-        exp.partyId ? partyMap.get(exp.partyId)?.displayName ?? exp.partyId : '',
-        exp.description,
-        exp.paymentMethod,
-        exp.referenceNo ?? '',
-        exp.transactionCurrency,
-        exp.subtotal,
-        exp.taxAmount,
-        exp.totalAmount,
-        exp.status,
-      ]),
-    );
+  const handleExportCsv = async () => {
+    if (!result || result.total === 0) return;
+    setExportingCsv(true);
+    setError(null);
+    try {
+      const allItems: Expense[] = [];
+      let currentPage = 1;
+      let totalPages = 1;
+      do {
+        const pageRes = await repo.queryExpenses(snapshot.business.id, {
+          search,
+          categoryId,
+          partyId,
+          status,
+          dateFrom: dateFrom || undefined,
+          dateTo: dateTo || undefined,
+          page: currentPage,
+          pageSize: 200,
+        });
+        allItems.push(...pageRes.items);
+        totalPages = pageRes.totalPages;
+        currentPage += 1;
+      } while (currentPage <= totalPages);
+
+      exportRowsToCsv(
+        `expenses-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
+        [
+          'Expense #',
+          'Date',
+          'Category',
+          'Vendor / Payee',
+          'Description',
+          'Method',
+          'Reference',
+          'Currency',
+          'Subtotal',
+          'Tax',
+          'Total',
+          'Status',
+        ],
+        allItems.map((exp) => [
+          exp.documentNumber,
+          exp.expenseDate,
+          categoryMap.get(exp.categoryId)?.name ?? exp.categoryId,
+          exp.partyId ? partyMap.get(exp.partyId)?.displayName ?? exp.partyId : '',
+          exp.description,
+          exp.paymentMethod,
+          exp.referenceNo ?? '',
+          exp.transactionCurrency,
+          exp.subtotal,
+          exp.taxAmount,
+          exp.totalAmount,
+          exp.status,
+        ]),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to export expenses CSV.');
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
   return (
@@ -311,11 +339,11 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
           <button
             type="button"
             onClick={handleExportCsv}
-            disabled={!result || result.items.length === 0}
+            disabled={!result || result.total === 0 || exportingCsv}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
           >
             <Download className="h-3.5 w-3.5" />
-            Export CSV
+            {exportingCsv ? 'Exporting...' : 'Export CSV'}
           </button>
           <button
             type="button"

@@ -12,6 +12,7 @@ import {
   writeDemoFallbackLocalStorage,
 } from '../src/data/demoIdb';
 import { demoStore } from '../src/data/demoStore';
+import { renderSalesDocumentPdf } from '../server/pdfRenderer';
 import { calculateDocumentTotals } from '../src/lib/salesMath';
 import { validateTaxRateInput } from '../src/lib/validation';
 import type { Party, SalesLineItemInput, TaxRate, TaxRateInput } from '../src/types/openbiz';
@@ -527,5 +528,163 @@ describe('Sandbox Readiness, Tax Consistency, IDB Reliability & Full-Dataset Das
       expect(content).not.toMatch(/Stage\s+[0-9]/);
       expect(content).not.toMatch(/S\{item\.stage\}/);
     }
+  });
+
+  it('7. records full, partial, WHT & one-time initial payments atomically via issueInvoiceWithPayment and rejects invalid or unauthorized payments without issuing', async () => {
+    const [biz1] = demoStore.listBusinesses();
+    const snap = demoStore.getWorkspaceSnapshot(biz1.id);
+    const cust = demoStore.queryParties(biz1.id, { role: 'customer', pageSize: 5 }).items[0];
+    const wht = snap.taxRates.find((t) => t.isWithholding);
+    const gst = snap.taxRates.find((t) => !t.isWithholding && Number(t.ratePercent) > 0);
+    expect(cust).toBeDefined();
+    expect(wht).toBeDefined();
+    expect(gst).toBeDefined();
+
+    // 7a. Full payment on invoice with multi-tax + withholding uses grandTotal (net of WHT)
+    const draftFull = demoStore.saveInvoiceDraft(biz1.id, {
+      partyId: cust.id,
+      issueDate: '2026-12-18',
+      dueDate: '2027-01-17',
+      transactionCurrency: biz1.defaultCurrency,
+      exchangeRate: '1',
+      items: [makeLine('Full Paid WHT Milestone', '1000', [gst!, wht!])],
+    });
+    const fullRes = demoStore.issueInvoiceWithPayment(biz1.id, draftFull.id, {
+      mode: 'full',
+      paymentDate: '2026-12-18',
+      paymentMethod: 'cash',
+      referenceNo: 'RCPT-FULL-1',
+    });
+    expect(fullRes.invoice.status).toBe('issued');
+    expect(fullRes.payment).not.toBeNull();
+    expect(fullRes.payment!.amount).toBe(fullRes.invoice.grandTotal);
+    const fullBal = demoStore.getInvoiceBalances(biz1.id, [fullRes.invoice.id])[fullRes.invoice.id];
+    expect(fullBal.paymentStatus).toBe('paid');
+    expect(fullBal.balanceDue).toBe('0.00');
+
+    const fullSummary = demoStore.getInvoicePaymentSummary(biz1.id, fullRes.invoice.id);
+    expect(fullSummary.paymentStatus).toBe('paid');
+    expect(fullSummary.receipts.length).toBe(1);
+    expect(fullSummary.receipts[0].paymentNumber).toBe(fullRes.payment!.documentNumber);
+
+    const pdfPayload = demoStore.buildPdfPayloadForDemo(biz1.id, 'invoice', fullRes.invoice.id);
+    expect(pdfPayload.paymentSummary?.paymentStatus).toBe('paid');
+    expect(pdfPayload.paymentSummary?.receipts[0].referenceNo).toBe('RCPT-FULL-1');
+    const pdfBuf = await renderSalesDocumentPdf(pdfPayload);
+    expect(pdfBuf.subarray(0, 5).toString('utf8')).toBe('%PDF-');
+
+    // 7b. Partial payment on one-time recipient invoice
+    const draftPartial = demoStore.saveInvoiceDraft(biz1.id, {
+      partyId: null,
+      recipientSnapshot: {
+        displayName: 'Walk-in Buyer',
+        phone: '+92-300-1112233',
+      },
+      issueDate: '2026-12-18',
+      dueDate: '2026-12-31',
+      transactionCurrency: biz1.defaultCurrency,
+      exchangeRate: '1',
+      items: [makeLine('Walk-in Deposit Item', '1000', [])],
+    });
+    const partialRes = demoStore.issueInvoiceWithPayment(biz1.id, draftPartial.id, {
+      mode: 'partial',
+      amount: '350',
+      paymentDate: '2026-12-18',
+      paymentMethod: 'card',
+      referenceNo: 'POS-350',
+    });
+    expect(partialRes.invoice.status).toBe('issued');
+    expect(partialRes.invoice.partyId).toBeNull();
+    expect(partialRes.payment!.partyId).toBeNull();
+    expect(partialRes.payment!.recipientLabel).toBe('Walk-in Buyer');
+    const partialBal = demoStore.getInvoiceBalances(biz1.id, [partialRes.invoice.id])[partialRes.invoice.id];
+    expect(partialBal.paymentStatus).toBe('partially_paid');
+    expect(partialBal.netAmountPaid).toBe('350.00');
+    expect(partialBal.balanceDue).toBe('650.00');
+
+    // 7c. Overpayment / zero / negative rejected atomically without issuing draft
+    const draftBad = demoStore.saveInvoiceDraft(biz1.id, {
+      partyId: cust.id,
+      issueDate: '2026-12-18',
+      dueDate: '2026-12-31',
+      transactionCurrency: biz1.defaultCurrency,
+      exchangeRate: '1',
+      items: [makeLine('Atomic Guard Service', '500', [])],
+    });
+    expect(() =>
+      demoStore.issueInvoiceWithPayment(biz1.id, draftBad.id, {
+        mode: 'partial',
+        amount: '600',
+        paymentDate: '2026-12-18',
+        paymentMethod: 'cash',
+      }),
+    ).toThrow(/exceed/i);
+    expect(() =>
+      demoStore.issueInvoiceWithPayment(biz1.id, draftBad.id, {
+        mode: 'partial',
+        amount: '0',
+        paymentDate: '2026-12-18',
+        paymentMethod: 'cash',
+      }),
+    ).toThrow(/greater than zero/i);
+    const stillDraft = demoStore.getInvoice(biz1.id, draftBad.id);
+    expect(stillDraft.status).toBe('draft');
+    expect(stillDraft.documentNumber).toBeNull();
+
+    // Double-issue guard
+    expect(() =>
+      demoStore.issueInvoiceWithPayment(biz1.id, fullRes.invoice.id, { mode: 'none' }),
+    ).toThrow(/only draft invoices can be issued/i);
+
+    // 7d. Report filterOptions.projects retains all projects even when filtering by a single projectId
+    const projectsRes = demoStore.queryProjects(biz1.id, { pageSize: 20 });
+    expect(projectsRes.items.length).toBeGreaterThan(0);
+    const filteredReport = demoStore.getBusinessReport(biz1.id, { projectId: projectsRes.items[0].id });
+    expect(filteredReport.filterOptions.projects.length).toBeGreaterThanOrEqual(projectsRes.items.length);
+
+    // 7e. RBAC enforcement rejects salesperson role when attempting initial payment
+    demoStore.setModuleEnabled(biz1.id, 'employee_rbac', true);
+    demoStore.updateRolePermission(biz1.id, 'salesperson', 'payments.write', false);
+    demoStore.setActiveDemoRole(biz1.id, 'salesperson');
+    expect(() =>
+      demoStore.issueInvoiceWithPayment(biz1.id, draftBad.id, {
+        mode: 'full',
+        paymentDate: '2026-12-18',
+        paymentMethod: 'cash',
+      }),
+    ).toThrow(/permission/i);
+    demoStore.setActiveDemoRole(biz1.id, 'owner');
+
+    // 7f. Disabled payments module rejects initial payment while still allowing none
+    demoStore.setModuleEnabled(biz1.id, 'payments', false);
+    expect(() =>
+      demoStore.issueInvoiceWithPayment(biz1.id, draftBad.id, {
+        mode: 'full',
+        paymentDate: '2026-12-18',
+        paymentMethod: 'cash',
+      }),
+    ).toThrow(/disabled/i);
+    expect(demoStore.getInvoice(biz1.id, draftBad.id).status).toBe('draft');
+  });
+
+  it('8. verifies migration 015 SQL atomic initial payment RPC security rules and NUMERIC compliance', () => {
+    const sqlPath = path.resolve('supabase/migrations/015_invoice_initial_payment_and_atomic_issue.sql');
+    const sql = fs.readFileSync(sqlPath, 'utf8');
+
+    expect(sql).not.toMatch(/\b(FLOAT|REAL|DOUBLE PRECISION)\b/i);
+    expect(sql).toMatch(/CREATE OR REPLACE FUNCTION public\.rpc_issue_invoice_with_payment/i);
+    expect(sql).toMatch(/auth_has_permission\(p_business_id,\s*'sales\.write'\)/i);
+    expect(sql).toMatch(/auth_has_permission\(p_business_id,\s*'payments\.write'\)/i);
+    expect(sql).toMatch(/auth_is_module_enabled\(p_business_id,\s*'payments'\)/i);
+    expect(sql).toMatch(/FOR UPDATE/i);
+
+    const secDefBlocks = sql.split(/SECURITY DEFINER/gi);
+    expect(secDefBlocks.length).toBeGreaterThan(1);
+    for (let i = 1; i < secDefBlocks.length; i += 1) {
+      expect(secDefBlocks[i].slice(0, 120)).toMatch(/SET search_path\s*=\s*''/i);
+    }
+
+    expect(sql).toMatch(/REVOKE ALL ON FUNCTION public\.rpc_issue_invoice_with_payment/i);
+    expect(sql).toMatch(/GRANT EXECUTE ON FUNCTION public\.rpc_issue_invoice_with_payment[\s\S]*TO authenticated/i);
   });
 });

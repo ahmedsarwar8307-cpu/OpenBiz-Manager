@@ -98,6 +98,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [exportingCsv, setExportingCsv] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -562,73 +563,129 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
     }
   };
 
-  const handleExportBillsCsv = () => {
-    if (!billsResult) return;
-    exportRowsToCsv(
-      `purchase-bills-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
-      [
-        'Bill #',
-        'Vendor Ref #',
-        'Vendor',
-        'Bill Date',
-        'Due Date',
-        'Lifecycle Status',
-        'Payment Status',
-        'Currency',
-        'Subtotal',
-        'Taxable Amount',
-        'Additional Taxes',
-        'Gross Amount',
-        'Withholding',
-        'Final Payable',
-        'Net Paid',
-        'Balance Due',
-      ],
-      billsResult.items.map((b) => {
-        const bal = billBalances[b.id];
-        return [
-          b.documentNumber ?? 'DRAFT',
-          b.vendorBillNumber ?? '',
-          b.partySnapshot?.displayName || vendorMap.get(b.partyId)?.displayName || b.partyId,
-          b.issueDate,
-          b.dueDate ?? '',
-          b.status,
-          bal?.paymentStatus ?? b.status,
-          b.transactionCurrency,
-          b.subtotal,
-          b.taxableAmount ?? b.subtotal,
-          b.additionalTaxTotal ?? b.taxTotal,
-          b.grossTotal ?? b.grandTotal,
-          b.withholdingTotal ?? '0',
-          b.grandTotal,
-          bal?.netAmountPaid ?? '0',
-          bal?.balanceDue ?? b.grandTotal,
-        ];
-      }),
-    );
+  const handleExportBillsCsv = async () => {
+    if (!billsResult || billsResult.total === 0) return;
+    setExportingCsv(true);
+    setError(null);
+    try {
+      const allBills: PurchaseBill[] = [];
+      let currentPage = 1;
+      let totalPages = 1;
+      do {
+        const pageRes = await repo.queryPurchaseBills(snapshot.business.id, {
+          search: billSearch,
+          status: billStatus,
+          dateFrom: billDateFrom || undefined,
+          dateTo: billDateTo || undefined,
+          sortBy: billSortBy,
+          sortDir: billSortDir,
+          page: currentPage,
+          pageSize: 200,
+        });
+        allBills.push(...pageRes.items);
+        totalPages = pageRes.totalPages;
+        currentPage += 1;
+      } while (currentPage <= totalPages);
+
+      const allBalances = await repo.getPurchaseBillBalances(
+        snapshot.business.id,
+        allBills.map((b) => b.id),
+      );
+
+      exportRowsToCsv(
+        `purchase-bills-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
+        [
+          'Bill #',
+          'Vendor Ref #',
+          'Vendor',
+          'Bill Date',
+          'Due Date',
+          'Lifecycle Status',
+          'Payment Status',
+          'Currency',
+          'Subtotal',
+          'Taxable Amount',
+          'Additional Taxes',
+          'Gross Amount',
+          'Withholding',
+          'Final Payable',
+          'Net Paid',
+          'Balance Due',
+        ],
+        allBills.map((b) => {
+          const bal = allBalances[b.id];
+          return [
+            b.documentNumber ?? 'DRAFT',
+            b.vendorBillNumber ?? '',
+            b.partySnapshot?.displayName || vendorMap.get(b.partyId)?.displayName || b.partyId,
+            b.issueDate,
+            b.dueDate ?? '',
+            b.status,
+            bal?.paymentStatus ?? b.status,
+            b.transactionCurrency,
+            b.subtotal,
+            b.taxableAmount ?? b.subtotal,
+            b.additionalTaxTotal ?? b.taxTotal,
+            b.grossTotal ?? b.grandTotal,
+            b.withholdingTotal ?? '0',
+            b.grandTotal,
+            bal?.netAmountPaid ?? '0',
+            bal?.balanceDue ?? b.grandTotal,
+          ];
+        }),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to export purchase bills CSV.');
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
-  const handleExportVendorPaymentsCsv = () => {
-    if (!vpResult) return;
-    exportRowsToCsv(
-      `vendor-payments-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
-      ['Payment #', 'Vendor', 'Date', 'Method', 'Reference', 'Currency', 'Amount', 'Allocated', 'Refunded', 'Status'],
-      vpResult.items.map((vp) => {
-        const metrics = getVendorPaymentMetrics(vp, vendorRefunds, snapshot.settings.decimalPlacesOverride);
-        return [
-          vp.documentNumber,
-          vendorMap.get(vp.partyId)?.displayName ?? vp.partyId,
-          vp.paymentDate,
-          vp.paymentMethod,
-          vp.referenceNo ?? '',
-          vp.transactionCurrency,
-          vp.amount,
-          metrics.allocatedTotal,
-          metrics.totalRefunded,
-          vp.status,
-        ];
-      }),
-    );
+  const handleExportVendorPaymentsCsv = async () => {
+    if (!vpResult || vpResult.total === 0) return;
+    setExportingCsv(true);
+    setError(null);
+    try {
+      const allVp: VendorPayment[] = [];
+      let currentPage = 1;
+      let totalPages = 1;
+      do {
+        const pageRes = await repo.queryVendorPayments(snapshot.business.id, {
+          search: vpSearch,
+          partyId: vpPartyId,
+          status: vpStatus,
+          page: currentPage,
+          pageSize: 200,
+        });
+        allVp.push(...pageRes.items);
+        totalPages = pageRes.totalPages;
+        currentPage += 1;
+      } while (currentPage <= totalPages);
+
+      exportRowsToCsv(
+        `vendor-payments-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
+        ['Payment #', 'Vendor', 'Date', 'Method', 'Reference', 'Currency', 'Amount', 'Allocated', 'Refunded', 'Status'],
+        allVp.map((vp) => {
+          const metrics = getVendorPaymentMetrics(vp, vendorRefunds, snapshot.settings.decimalPlacesOverride);
+          return [
+            vp.documentNumber,
+            vendorMap.get(vp.partyId)?.displayName ?? vp.partyId,
+            vp.paymentDate,
+            vp.paymentMethod,
+            vp.referenceNo ?? '',
+            vp.transactionCurrency,
+            vp.amount,
+            metrics.allocatedTotal,
+            metrics.totalRefunded,
+            vp.status,
+          ];
+        }),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to export vendor payments CSV.');
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
   return (
@@ -649,11 +706,11 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
               <button
                 type="button"
                 onClick={handleExportBillsCsv}
-                disabled={!billsResult || billsResult.items.length === 0}
+                disabled={!billsResult || billsResult.total === 0 || exportingCsv}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
               >
                 <Download className="h-3.5 w-3.5" />
-                Export CSV
+                {exportingCsv ? 'Exporting...' : 'Export CSV'}
               </button>
               <button
                 type="button"
@@ -673,11 +730,11 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
               <button
                 type="button"
                 onClick={handleExportVendorPaymentsCsv}
-                disabled={!vpResult || vpResult.items.length === 0}
+                disabled={!vpResult || vpResult.total === 0 || exportingCsv}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
               >
                 <Download className="h-3.5 w-3.5" />
-                Export CSV
+                {exportingCsv ? 'Exporting...' : 'Export CSV'}
               </button>
               <button
                 type="button"

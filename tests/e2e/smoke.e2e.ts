@@ -88,15 +88,61 @@ test.describe('OpenBiz Manager — Demo Sandbox E2E Smoke Suite', () => {
     await expect(page.getByText('Download Server PDF')).toBeVisible();
     await page.getByRole('button', { name: 'Close preview' }).click();
 
-    // 7. Reload page & verify IndexedDB persistence retains created records
+    // 7. Create & Issue an Invoice with Full payment received at creation
+    await page.getByRole('button', { name: /New Invoice/i }).click();
+    await page.getByPlaceholder('Item or service description').first().fill('Immediate Cash Sale Item');
+    await page.getByLabel(/Unit Price/i).first().fill('2000');
+    await page.getByLabel(/Full payment received/i).check();
+    await page.getByLabel(/Payment Method/i).selectOption('cash');
+    await page.getByLabel(/Reference \/ Transaction #/i).fill('POS-9001');
+    await page.getByRole('button', { name: /Save & Issue/i }).click();
+
+    await expect(page.getByText(/Invoice INV-2026-0005 issued/i)).toBeVisible();
+    await expect(page.getByRole('row', { name: /INV-2026-0005.*paid.*0\.00/i })).toBeVisible();
+
+    await page.getByRole('button', { name: /View A4 \/ Print Invoice/i }).click();
+    await expect(page.getByRole('heading', { name: /Invoice Preview.*INV-2026-0005/i })).toBeVisible();
+    const sheetFull = page.locator('#print-sheet-root');
+    await expect(sheetFull.getByText('Payment Summary')).toBeVisible();
+    await expect(sheetFull.getByText('Payments Received')).toBeVisible();
+    await expect(sheetFull.getByText(/POS-9001/)).toBeVisible();
+    const zoomBtn = page.getByRole('button', { name: /Fit to Screen|100%/i });
+    await expect(zoomBtn).toBeVisible();
+    await zoomBtn.click();
+    await expect(page.getByRole('button', { name: '100%' })).toBeVisible();
+    await page.getByRole('button', { name: 'Close preview' }).click();
+
+    // 8. Create & Issue an Invoice with Partial payment / Advance received
+    await page.getByRole('button', { name: /New Invoice/i }).click();
+    await page.getByPlaceholder('Item or service description').first().fill('Advance Deposit Project');
+    await page.getByLabel(/Unit Price/i).first().fill('1000');
+    await page.getByLabel(/Partial payment \/ Advance received/i).check();
+    await page.getByLabel(/Amount Received/i).fill('500');
+    await page.getByLabel(/Reference \/ Transaction #/i).fill('ADV-500');
+    await page.getByRole('button', { name: /Save & Issue/i }).click();
+
+    await expect(page.getByRole('row', { name: /INV-2026-0006.*partially paid.*680\.00/i })).toBeVisible();
+    await page.getByRole('button', { name: 'View A4 for INV-2026-0006' }).click();
+    const sheetPartial = page.locator('#print-sheet-root');
+    await expect(sheetPartial.getByText('Payment Summary')).toBeVisible();
+    await expect(sheetPartial.getByText('Partially Paid', { exact: true })).toBeVisible();
+    await expect(sheetPartial.getByText(/ADV-500/)).toBeVisible();
+    await page.getByRole('button', { name: 'Close preview' }).click();
+
+    // 9. Reload page & verify IndexedDB persistence retains created records & payment statuses
     await page.reload();
     const openDemoAfterReload = page.getByRole('button', { name: /Open Demo Workspace/i });
     if (await openDemoAfterReload.isVisible({ timeout: 3_000 }).catch(() => false)) {
       await openDemoAfterReload.click();
     }
     await expect(page.getByRole('heading', { name: 'Apex Trading & Supply Co.' })).toBeVisible();
-    await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Customers', exact: true }).click();
+    const navAfterReload = page.getByRole('navigation', { name: 'Primary navigation' });
+    await navAfterReload.getByRole('button', { name: 'Customers', exact: true }).click();
     await expect(page.getByText('Playwright Client Ltd')).toBeVisible();
+
+    await navAfterReload.getByRole('button', { name: 'Invoices', exact: true }).click();
+    await expect(page.getByRole('row', { name: /INV-2026-0005.*paid.*0\.00/i })).toBeVisible();
+    await expect(page.getByRole('row', { name: /INV-2026-0006.*partially paid.*680\.00/i })).toBeVisible();
 
     expect(pageErrors).toEqual([]);
   });

@@ -41,9 +41,13 @@ import type {
   ExpenseCategory,
   ExpenseInput,
   ExpenseQueryParams,
+  InitialPaymentInput,
   Invoice,
   InvoiceInput,
+  InvoicePaymentReceiptItem,
+  InvoicePaymentSummaryData,
   InvoiceQueryParams,
+  IssueInvoiceWithPaymentResult,
   MemberStatus,
   ModuleKey,
   OneTimeRecipientSnapshot,
@@ -120,6 +124,23 @@ function requireSupabase() {
     throw new Error('Supabase environment variables are not configured.');
   }
   return client;
+}
+
+async function fetchAllPages<T>(
+  fetchSlice: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+  pageSize = 1000,
+): Promise<T[]> {
+  const rows: T[] = [];
+  let offset = 0;
+  while (true) {
+    const { data, error } = await fetchSlice(offset, offset + pageSize - 1);
+    if (error) throw new Error(error.message);
+    const batch = data ?? [];
+    rows.push(...batch);
+    if (batch.length < pageSize) break;
+    offset += pageSize;
+  }
+  return rows;
 }
 
 function sanitizePostgrestSearch(raw: string): string {
@@ -820,6 +841,14 @@ export function createRepository(mode: WorkspaceMode) {
         demoStore.saveInvoiceDraft(businessId, input, invoiceId),
       issueInvoice: async (businessId: string, invoiceId: string) =>
         demoStore.issueInvoice(businessId, invoiceId),
+      issueInvoiceWithPayment: async (
+        businessId: string,
+        invoiceId: string,
+        initialPayment: InitialPaymentInput = { mode: 'none' },
+      ): Promise<IssueInvoiceWithPaymentResult> =>
+        demoStore.issueInvoiceWithPayment(businessId, invoiceId, initialPayment),
+      getInvoicePaymentSummary: async (businessId: string, invoiceId: string): Promise<InvoicePaymentSummaryData> =>
+        demoStore.getInvoicePaymentSummary(businessId, invoiceId),
       saveRecipientAsCustomer: async (businessId: string, documentType: SalesDocumentType, documentId: string) =>
         demoStore.saveRecipientAsCustomer(businessId, documentType, documentId),
       cancelInvoice: async (businessId: string, invoiceId: string, reason: string) =>
@@ -2435,6 +2464,134 @@ export function createRepository(mode: WorkspaceMode) {
       return this.getInvoice(businessId, invoiceId);
     },
 
+    async issueInvoiceWithPayment(
+      businessId: string,
+      invoiceId: string,
+      initialPayment: InitialPaymentInput = { mode: 'none' },
+    ): Promise<IssueInvoiceWithPaymentResult> {
+      const sb = requireSupabase();
+      const mode = initialPayment?.mode ?? 'none';
+      const { data, error } = await sb.rpc('rpc_issue_invoice_with_payment', {
+        p_business_id: businessId,
+        p_invoice_id: invoiceId,
+        p_payment_mode: mode,
+        p_payment_amount: mode === 'partial' ? initialPayment.amount ?? null : null,
+        p_payment_date: mode !== 'none' ? initialPayment.paymentDate || null : null,
+        p_payment_method: mode !== 'none' ? initialPayment.paymentMethod || 'bank_transfer' : 'bank_transfer',
+        p_reference_no: mode !== 'none' ? initialPayment.referenceNo || null : null,
+        p_notes: mode !== 'none' ? initialPayment.notes || null : null,
+      });
+      if (error) throw new Error(error.message);
+      const resObj = (data ?? {}) as { invoiceId?: string; paymentId?: string | null };
+      const issuedInv = await this.getInvoice(businessId, resObj.invoiceId || invoiceId);
+      let recordedPayment: CustomerPayment | null = null;
+      if (resObj.paymentId) {
+        const { data: payRow, error: payErr } = await sb
+          .from('payments')
+          .select('*, payment_allocations(*)')
+          .eq('business_id', businessId)
+          .eq('id', resObj.paymentId)
+          .single();
+        if (payErr) throw new Error(payErr.message);
+        recordedPayment = mapCustomerPaymentRow(payRow as Record<string, unknown>);
+      }
+      return { invoice: issuedInv, payment: recordedPayment };
+    },
+
+    async getInvoicePaymentSummary(businessId: string, invoiceId: string): Promise<InvoicePaymentSummaryData> {
+      const sb = requireSupabase();
+      const [invRes, balRes, allocRes, refundRes, setRes] = await Promise.all([
+        sb
+          .from('invoices')
+          .select('id, status, transaction_currency, grand_total')
+          .eq('business_id', businessId)
+          .eq('id', invoiceId)
+          .single(),
+        sb
+          .from('v_invoice_balances')
+          .select('*')
+          .eq('business_id', businessId)
+          .eq('invoice_id', invoiceId)
+          .maybeSingle(),
+        sb
+          .from('payment_allocations')
+          .select('id, allocated_amount, payments!inner(document_number, payment_date, payment_method, reference_no, status)')
+          .eq('business_id', businessId)
+          .eq('invoice_id', invoiceId),
+        sb
+          .from('refund_allocations')
+          .select('original_payment_allocation_id, refunded_amount, payment_refunds!inner(status)')
+          .eq('business_id', businessId)
+          .eq('invoice_id', invoiceId),
+        sb
+          .from('business_settings')
+          .select('decimal_places_override')
+          .eq('business_id', businessId)
+          .maybeSingle(),
+      ]);
+
+      if (invRes.error) throw new Error(invRes.error.message);
+      if (balRes.error) throw new Error(balRes.error.message);
+      if (allocRes.error) throw new Error(allocRes.error.message);
+      if (refundRes.error) throw new Error(refundRes.error.message);
+
+      const decimals = getEffectiveDecimalPlaces(
+        String(invRes.data.transaction_currency),
+        (setRes.data?.decimal_places_override as number | null | undefined) ?? null,
+      );
+
+      const refundedByAllocId = new Map<string, Decimal>();
+      for (const rr of refundRes.data ?? []) {
+        const refHeader = (rr as { payment_refunds?: { status?: string } | Array<{ status?: string }> }).payment_refunds;
+        const refStatus = Array.isArray(refHeader) ? refHeader[0]?.status : refHeader?.status;
+        if (refStatus !== 'recorded') continue;
+        const allocId = String((rr as { original_payment_allocation_id: string }).original_payment_allocation_id);
+        refundedByAllocId.set(
+          allocId,
+          (refundedByAllocId.get(allocId) ?? new Decimal(0)).plus(String((rr as { refunded_amount: string }).refunded_amount || 0)),
+        );
+      }
+
+      const receipts: InvoicePaymentReceiptItem[] = [];
+      for (const ar of allocRes.data ?? []) {
+        const rawPay = (ar as {
+          payments?:
+            | { document_number: string; payment_date: string; payment_method: PaymentMethod; reference_no: string | null; status: string }
+            | Array<{ document_number: string; payment_date: string; payment_method: PaymentMethod; reference_no: string | null; status: string }>;
+        }).payments;
+        const pay = Array.isArray(rawPay) ? rawPay[0] : rawPay;
+        if (!pay || pay.status !== 'recorded') continue;
+
+        const allocDec = new Decimal(String((ar as { allocated_amount: string }).allocated_amount || 0));
+        const refDec = refundedByAllocId.get(String((ar as { id: string }).id)) ?? new Decimal(0);
+        const netDec = Decimal.max(0, allocDec.minus(refDec));
+        receipts.push({
+          paymentNumber: String(pay.document_number),
+          paymentDate: String(pay.payment_date),
+          paymentMethod: pay.payment_method,
+          referenceNo: pay.reference_no ? String(pay.reference_no) : null,
+          allocatedAmount: allocDec.toFixed(decimals),
+          refundedAmount: refDec.toFixed(decimals),
+          netAllocatedAmount: netDec.toFixed(decimals),
+        });
+      }
+
+      receipts.sort((a, b) => a.paymentDate.localeCompare(b.paymentDate) || a.paymentNumber.localeCompare(b.paymentNumber));
+
+      const bal = balRes.data;
+      const grandStr = new Decimal(String(invRes.data.grand_total || 0)).toFixed(decimals);
+      return {
+        invoiceId: String(invRes.data.id),
+        transactionCurrency: String(invRes.data.transaction_currency),
+        finalPayable: grandStr,
+        netAmountPaid: new Decimal(String(bal?.net_amount_paid ?? 0)).toFixed(decimals),
+        creditApplied: new Decimal(String(bal?.credit_applied ?? 0)).toFixed(decimals),
+        balanceDue: bal ? new Decimal(String(bal.balance_due ?? 0)).toFixed(decimals) : grandStr,
+        paymentStatus: (bal?.payment_status as DerivedPaymentStatus) ?? (invRes.data.status === 'cancelled' ? 'cancelled' : 'unpaid'),
+        receipts,
+      };
+    },
+
     async saveRecipientAsCustomer(businessId: string, documentType: SalesDocumentType, documentId: string): Promise<Party> {
       const sb = requireSupabase();
       const { data, error } = await sb.rpc('rpc_save_one_time_recipient_as_customer', {
@@ -3704,78 +3861,98 @@ export function createRepository(mode: WorkspaceMode) {
         parties: Party[];
         products: Product[];
         salespeople: Salesperson[];
+        projects: Project[];
       };
     }> {
       const sb = requireSupabase();
       const [
         bizRes,
         setRes,
-        partiesRes,
-        productsRes,
-        salespeopleRes,
-        quotRes,
-        invRes,
-        invBalRes,
-        payRes,
-        refRes,
-        cnRes,
-        billRes,
-        billBalRes,
-        vpRes,
-        expRes,
-        expCatRes,
-        projRes,
-        profRes,
-        projInvRes,
-        projExpRes,
-        projCostRes,
+        partiesRows,
+        productsRows,
+        salespeopleRows,
+        quotRows,
+        invRows,
+        invBalRows,
+        payRows,
+        refRows,
+        cnRows,
+        billRows,
+        billBalRows,
+        vpRows,
+        expRows,
+        expCatRows,
+        projRows,
+        profRows,
+        projInvRows,
+        projExpRows,
+        projCostRows,
       ] = await Promise.all([
         sb.from('businesses').select('default_currency').eq('id', businessId).single(),
         sb.from('business_settings').select('rounding_mode, decimal_places_override').eq('business_id', businessId).single(),
-        sb.from('parties').select('*, party_roles(*), party_addresses(*)').eq('business_id', businessId).is('deleted_at', null).limit(1000),
-        sb.from('products').select('*, product_default_taxes(tax_rate_id, sort_order)').eq('business_id', businessId).is('deleted_at', null).limit(1000),
-        sb.from('salespeople').select('*').eq('business_id', businessId).is('deleted_at', null).limit(500),
-        sb.from('quotations').select('*, quotation_items(*, quotation_item_taxes(*))').eq('business_id', businessId).limit(1000),
-        sb.from('invoices').select('*, invoice_items(*, invoice_item_taxes(*))').eq('business_id', businessId).limit(1000),
-        sb.from('v_invoice_balances').select('*').eq('business_id', businessId).limit(1000),
-        sb.from('payments').select('*, payment_allocations(*)').eq('business_id', businessId).limit(1000),
-        sb.from('payment_refunds').select('*, refund_allocations(*)').eq('business_id', businessId).limit(1000),
-        sb.from('credit_notes').select('*').eq('business_id', businessId).limit(1000),
-        sb.from('purchase_bills').select('*, purchase_bill_items(*, purchase_bill_item_taxes(*))').eq('business_id', businessId).limit(1000),
-        sb.from('v_purchase_bill_balances').select('*').eq('business_id', businessId).limit(1000),
-        sb.from('vendor_payments').select('*, vendor_payment_allocations(*)').eq('business_id', businessId).limit(1000),
-        sb.from('expenses').select('*').eq('business_id', businessId).limit(1000),
-        sb.from('expense_categories').select('*').eq('business_id', businessId).limit(500),
-        sb.from('projects').select('*').eq('business_id', businessId).is('deleted_at', null).limit(500),
-        sb.from('v_project_profitability').select('*').eq('business_id', businessId).limit(500),
-        sb.from('project_invoices').select('*').eq('business_id', businessId).limit(1000),
-        sb.from('project_expenses').select('*').eq('business_id', businessId).limit(1000),
-        sb.from('project_costs').select('*').eq('business_id', businessId).limit(1000),
+        fetchAllPages((from, to) =>
+          sb.from('parties').select('*, party_roles(*), party_addresses(*)').eq('business_id', businessId).is('deleted_at', null).order('id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('products').select('*, product_default_taxes(tax_rate_id, sort_order)').eq('business_id', businessId).is('deleted_at', null).order('id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('salespeople').select('*').eq('business_id', businessId).is('deleted_at', null).order('id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('quotations').select('*, quotation_items(*, quotation_item_taxes(*))').eq('business_id', businessId).order('id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('invoices').select('*, invoice_items(*, invoice_item_taxes(*))').eq('business_id', businessId).order('id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('v_invoice_balances').select('*').eq('business_id', businessId).order('invoice_id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('payments').select('*, payment_allocations(*)').eq('business_id', businessId).order('id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('payment_refunds').select('*, refund_allocations(*)').eq('business_id', businessId).order('id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('credit_notes').select('*').eq('business_id', businessId).order('id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('purchase_bills').select('*, purchase_bill_items(*, purchase_bill_item_taxes(*))').eq('business_id', businessId).order('id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('v_purchase_bill_balances').select('*').eq('business_id', businessId).order('purchase_bill_id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('vendor_payments').select('*, vendor_payment_allocations(*)').eq('business_id', businessId).order('id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('expenses').select('*').eq('business_id', businessId).order('id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('expense_categories').select('*').eq('business_id', businessId).order('id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('projects').select('*').eq('business_id', businessId).is('deleted_at', null).order('id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('v_project_profitability').select('*').eq('business_id', businessId).order('project_id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('project_invoices').select('*').eq('business_id', businessId).order('id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('project_expenses').select('*').eq('business_id', businessId).order('id', { ascending: true }).range(from, to),
+        ),
+        fetchAllPages((from, to) =>
+          sb.from('project_costs').select('*').eq('business_id', businessId).order('id', { ascending: true }).range(from, to),
+        ),
       ]);
 
       if (bizRes.error) throw new Error(bizRes.error.message);
       if (setRes.error) throw new Error(setRes.error.message);
-      if (partiesRes.error) throw new Error(partiesRes.error.message);
-      if (productsRes.error) throw new Error(productsRes.error.message);
-      if (salespeopleRes.error) throw new Error(salespeopleRes.error.message);
-      if (quotRes.error) throw new Error(quotRes.error.message);
-      if (invRes.error) throw new Error(invRes.error.message);
-      if (invBalRes.error) throw new Error(invBalRes.error.message);
-      if (payRes.error) throw new Error(payRes.error.message);
-      if (refRes.error) throw new Error(refRes.error.message);
-      if (cnRes.error) throw new Error(cnRes.error.message);
-      if (billRes.error) throw new Error(billRes.error.message);
-      if (billBalRes.error) throw new Error(billBalRes.error.message);
-      if (vpRes.error) throw new Error(vpRes.error.message);
-      if (expRes.error) throw new Error(expRes.error.message);
-      if (expCatRes.error) throw new Error(expCatRes.error.message);
-      if (projRes.error) throw new Error(projRes.error.message);
-      if (profRes.error) throw new Error(profRes.error.message);
-      if (projInvRes.error) throw new Error(projInvRes.error.message);
-      if (projExpRes.error) throw new Error(projExpRes.error.message);
-      if (projCostRes.error) throw new Error(projCostRes.error.message);
 
-      const parties: Party[] = (partiesRes.data ?? []).map((p) => ({
+      const parties: Party[] = partiesRows.map((p) => ({
         id: String(p.id),
         businessId: String(p.business_id),
         displayName: String(p.display_name),
@@ -3801,7 +3978,7 @@ export function createRepository(mode: WorkspaceMode) {
         addresses: [],
       }));
 
-      const products: Product[] = (productsRes.data ?? []).map((p) => {
+      const products: Product[] = productsRows.map((p) => {
         const rawJoin = Array.isArray((p as Record<string, unknown>).product_default_taxes)
           ? ((p as Record<string, unknown>).product_default_taxes as Array<{ tax_rate_id: string; sort_order: number }>)
           : [];
@@ -3832,7 +4009,7 @@ export function createRepository(mode: WorkspaceMode) {
         };
       });
 
-      const salespeople: Salesperson[] = (salespeopleRes.data ?? []).map((s) => ({
+      const salespeople: Salesperson[] = salespeopleRows.map((s) => ({
         id: String(s.id),
         businessId: String(s.business_id),
         name: String(s.name),
@@ -3845,10 +4022,10 @@ export function createRepository(mode: WorkspaceMode) {
         deletedAt: s.deleted_at ? String(s.deleted_at) : null,
       }));
 
-      const quotations = (quotRes.data ?? []).map((r) => mapQuotationRow(r as Record<string, unknown>, []));
-      const invoices = (invRes.data ?? []).map((r) => mapInvoiceRow(r as Record<string, unknown>, []));
+      const quotations = quotRows.map((r) => mapQuotationRow(r as Record<string, unknown>, []));
+      const invoices = invRows.map((r) => mapInvoiceRow(r as Record<string, unknown>, []));
       const invoiceBalances: Record<string, DerivedInvoiceBalanceDetails> = {};
-      for (const r of invBalRes.data ?? []) {
+      for (const r of invBalRows) {
         invoiceBalances[String(r.invoice_id)] = {
           invoiceId: String(r.invoice_id),
           grossPaid: String(r.gross_paid ?? '0'),
@@ -3860,12 +4037,12 @@ export function createRepository(mode: WorkspaceMode) {
         };
       }
 
-      const customerPayments = (payRes.data ?? []).map((r) => mapCustomerPaymentRow(r as Record<string, unknown>));
-      const paymentRefunds = (refRes.data ?? []).map((r) => mapPaymentRefundRow(r as Record<string, unknown>));
-      const creditNotes = (cnRes.data ?? []).map((r) => mapCreditNoteRow(r as Record<string, unknown>));
-      const purchaseBills = (billRes.data ?? []).map((r) => mapPurchaseBillRow(r as Record<string, unknown>, []));
+      const customerPayments = payRows.map((r) => mapCustomerPaymentRow(r as Record<string, unknown>));
+      const paymentRefunds = refRows.map((r) => mapPaymentRefundRow(r as Record<string, unknown>));
+      const creditNotes = cnRows.map((r) => mapCreditNoteRow(r as Record<string, unknown>));
+      const purchaseBills = billRows.map((r) => mapPurchaseBillRow(r as Record<string, unknown>, []));
       const purchaseBillBalances: Record<string, DerivedPurchaseBillBalance> = {};
-      for (const r of billBalRes.data ?? []) {
+      for (const r of billBalRows) {
         purchaseBillBalances[String(r.purchase_bill_id)] = {
           purchaseBillId: String(r.purchase_bill_id),
           grossPaid: String(r.gross_paid ?? '0'),
@@ -3876,9 +4053,9 @@ export function createRepository(mode: WorkspaceMode) {
         };
       }
 
-      const vendorPayments = (vpRes.data ?? []).map((r) => mapVendorPaymentRow(r as Record<string, unknown>));
-      const expenses = (expRes.data ?? []).map((r) => mapExpenseRow(r as Record<string, unknown>));
-      const expenseCategories: ExpenseCategory[] = (expCatRes.data ?? []).map((c) => ({
+      const vendorPayments = vpRows.map((r) => mapVendorPaymentRow(r as Record<string, unknown>));
+      const expenses = expRows.map((r) => mapExpenseRow(r as Record<string, unknown>));
+      const expenseCategories: ExpenseCategory[] = expCatRows.map((c) => ({
         id: String(c.id),
         businessId: String(c.business_id),
         name: String(c.name),
@@ -3886,9 +4063,9 @@ export function createRepository(mode: WorkspaceMode) {
         isActive: Boolean(c.is_active),
       }));
 
-      const projects = (projRes.data ?? []).map((r) => mapProjectRow(r as Record<string, unknown>));
-      const projectCosts = (projCostRes.data ?? []).map((r) => mapProjectCostRow(r as Record<string, unknown>));
-      const projectInvoiceLinks: ProjectInvoiceLink[] = (projInvRes.data ?? []).map((r) => ({
+      const projects = projRows.map((r) => mapProjectRow(r as Record<string, unknown>));
+      const projectCosts = projCostRows.map((r) => mapProjectCostRow(r as Record<string, unknown>));
+      const projectInvoiceLinks: ProjectInvoiceLink[] = projInvRows.map((r) => ({
         id: String(r.id),
         businessId: String(r.business_id),
         projectId: String(r.project_id),
@@ -3896,7 +4073,7 @@ export function createRepository(mode: WorkspaceMode) {
         notes: r.notes ? String(r.notes) : null,
         createdAt: String(r.created_at),
       }));
-      const projectExpenseLinks: ProjectExpenseLink[] = (projExpRes.data ?? []).map((r) => ({
+      const projectExpenseLinks: ProjectExpenseLink[] = projExpRows.map((r) => ({
         id: String(r.id),
         businessId: String(r.business_id),
         projectId: String(r.project_id),
@@ -3943,7 +4120,7 @@ export function createRepository(mode: WorkspaceMode) {
 
       const partyMap = new Map(parties.map((p) => [p.id, p]));
       const profMap = new Map<string, ProjectProfitabilitySummary>();
-      for (const r of profRes.data ?? []) {
+      for (const r of profRows) {
         const m = mapProjectProfitabilityRow(r as Record<string, unknown>);
         profMap.set(m.projectId, m);
       }
@@ -3970,7 +4147,7 @@ export function createRepository(mode: WorkspaceMode) {
       return {
         report,
         projectSummaries,
-        filterOptions: { parties, products, salespeople },
+        filterOptions: { parties, products, salespeople, projects },
       };
     },
 

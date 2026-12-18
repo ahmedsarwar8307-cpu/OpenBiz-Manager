@@ -74,6 +74,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ repo, snapshot }) => {
       parties: Party[];
       products: Product[];
       salespeople: Salesperson[];
+      projects?: Project[];
     };
   } | null>(null);
 
@@ -265,7 +266,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ repo, snapshot }) => {
   const partyOptions = reportData?.filterOptions?.parties ?? [];
   const productOptions = reportData?.filterOptions?.products ?? [];
   const salespersonOptions = reportData?.filterOptions?.salespeople ?? [];
-  const projectOptions = reportData?.projectSummaries.map((s) => s.project) ?? [];
+  const projectOptions = reportData?.filterOptions?.projects ?? [];
 
   return (
     <div className="space-y-6">

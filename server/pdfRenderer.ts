@@ -107,6 +107,58 @@ export interface PdfRenderPayload {
     stampDataUrl?: string | null;
     signatureDataUrl?: string | null;
   };
+  paymentSummary?: {
+    finalPayable: string;
+    netAmountPaid: string;
+    creditApplied: string;
+    balanceDue: string;
+    paymentStatus: string;
+    receipts: Array<{
+      paymentNumber: string;
+      paymentDate: string;
+      paymentMethod: string;
+      referenceNo?: string | null;
+      allocatedAmount: string;
+      refundedAmount?: string;
+      netAllocatedAmount: string;
+    }>;
+  };
+}
+
+function formatPaymentStatusLabel(status: string): string {
+  switch (status) {
+    case 'partially_paid':
+      return 'Partially Paid';
+    case 'paid':
+      return 'Paid';
+    case 'overdue':
+      return 'Overdue';
+    case 'unpaid':
+      return 'Unpaid';
+    case 'cancelled':
+      return 'Cancelled';
+    case 'draft':
+      return 'Draft';
+    default:
+      return status.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase());
+  }
+}
+
+function formatMethodLabel(method: string): string {
+  switch (method) {
+    case 'bank_transfer':
+      return 'Bank Transfer';
+    case 'cash':
+      return 'Cash';
+    case 'card':
+      return 'Card';
+    case 'cheque':
+      return 'Cheque';
+    case 'online':
+      return 'Online';
+    default:
+      return 'Other';
+  }
 }
 
 function decodeSupportedImageDataUrl(dataUrl?: string | null): Buffer | null {
@@ -515,8 +567,86 @@ export async function renderSalesDocumentPdf(payload: PdfRenderPayload): Promise
       extraBelowTotalsY = Math.max(extraBelowTotalsY, totalsEndY + 70);
     }
 
-    // Notes & Terms
+    // Derived Payment Summary & Receipt History (for issued invoices; kept separate from locked invoice totals)
     y = Math.max(extraBelowTotalsY + 14, doc.y + 14);
+    if (payload.documentType === 'invoice' && payload.paymentSummary) {
+      const ps = payload.paymentSummary;
+      if (y > doc.page.height - doc.page.margins.bottom - 105) {
+        doc.addPage();
+        y = doc.page.margins.top;
+      }
+
+      const boxHeight = new Decimal(ps.creditApplied || 0).gt(0) ? 74 : 60;
+      doc.rect(leftX, y, pageWidth, boxHeight).fillAndStroke('#F8FAFC', border);
+      doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#0F172A').text('PAYMENT SUMMARY', leftX + 10, y + 8);
+      doc.font('Helvetica-Bold').fontSize(8.5).fillColor(accent).text(
+        `Status: ${formatPaymentStatusLabel(ps.paymentStatus)}`,
+        rightX - 150,
+        y + 8,
+        { width: 140, align: 'right' },
+      );
+
+      let psY = y + 23;
+      const drawPsRow = (label: string, val: string, bold = false) => {
+        doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.5).fillColor(bold ? '#0F172A' : muted).text(label, leftX + 10, psY, {
+          width: 240,
+        });
+        doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.5).fillColor('#0F172A').text(val, rightX - 190, psY, {
+          width: 180,
+          align: 'right',
+        });
+        psY += 13;
+      };
+
+      drawPsRow('Amount Received / Paid to Date', formatMoney(ps.netAmountPaid, payload.transactionCurrency, payload.decimalPlaces));
+      if (new Decimal(ps.creditApplied || 0).gt(0)) {
+        drawPsRow('Credit Notes Applied', formatMoney(ps.creditApplied, payload.transactionCurrency, payload.decimalPlaces));
+      }
+      drawPsRow('Outstanding Balance Due', formatMoney(ps.balanceDue, payload.transactionCurrency, payload.decimalPlaces), true);
+      y += boxHeight + 10;
+
+      if (ps.receipts.length > 0) {
+        if (y > doc.page.height - doc.page.margins.bottom - 70) {
+          doc.addPage();
+          y = doc.page.margins.top;
+        }
+        doc.font('Helvetica-Bold').fontSize(8).fillColor('#0F172A').text('PAYMENTS RECEIVED', leftX, y);
+        y += 12;
+        doc.rect(leftX, y, pageWidth, 16).fill(accent);
+        doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#FFFFFF');
+        doc.text('Date', leftX + 6, y + 4.5, { width: 72 });
+        doc.text('Receipt #', leftX + 82, y + 4.5, { width: 110 });
+        doc.text('Method / Reference', leftX + 196, y + 4.5, { width: pageWidth - 310 });
+        doc.text('Allocated Amount', rightX - 108, y + 4.5, { width: 102, align: 'right' });
+        y += 18;
+
+        for (const rcpt of ps.receipts) {
+          if (y > doc.page.height - doc.page.margins.bottom - 35) {
+            doc.addPage();
+            y = doc.page.margins.top;
+          }
+          const methodAndRef = rcpt.referenceNo
+            ? `${formatMethodLabel(rcpt.paymentMethod)} · Ref: ${rcpt.referenceNo}`
+            : formatMethodLabel(rcpt.paymentMethod);
+          const hasRefund = new Decimal(rcpt.refundedAmount || 0).gt(0);
+          const amountDisplay = hasRefund
+            ? `${formatMoney(rcpt.netAllocatedAmount, payload.transactionCurrency, payload.decimalPlaces)} (net)`
+            : formatMoney(rcpt.allocatedAmount, payload.transactionCurrency, payload.decimalPlaces);
+
+          doc.font('Helvetica').fontSize(8).fillColor('#0F172A');
+          doc.text(rcpt.paymentDate, leftX + 6, y, { width: 72 });
+          doc.text(rcpt.paymentNumber, leftX + 82, y, { width: 110 });
+          doc.text(methodAndRef, leftX + 196, y, { width: pageWidth - 310 });
+          doc.text(amountDisplay, rightX - 108, y, { width: 102, align: 'right' });
+          y += 14;
+          doc.moveTo(leftX, y).lineTo(rightX, y).strokeColor('#E2E8F0').lineWidth(0.4).stroke();
+          y += 4;
+        }
+        y += 6;
+      }
+    }
+
+    // Notes & Terms
     if (payload.notes) {
       if (y > doc.page.height - doc.page.margins.bottom - 70) {
         doc.addPage();

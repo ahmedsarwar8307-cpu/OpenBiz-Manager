@@ -45,31 +45,80 @@
 @media print {
   @page {
     size: A4;
-    margin: 0;
+    margin: 12mm;
   }
+
+  html,
+  html.dark,
+  body {
+    color-scheme: light !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    height: auto !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  #root,
   aside,
   header,
   .no-print {
     display: none !important;
   }
-  body {
-    background: #ffffff !important;
-  }
-  body * {
-    visibility: hidden;
-  }
-  #print-sheet-root,
-  #print-sheet-root * {
-    visibility: visible;
-  }
-  #print-sheet-root {
-    position: fixed;
-    left: 0;
-    top: 0;
-    width: 100%;
-    max-width: 100% !important;
-    border: none !important;
-    box-shadow: none !important;
+
+  #print-preview-portal,
+  #print-preview-shell,
+  #print-preview-scroll,
+  #print-sheet-zoom-wrapper {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    height: auto !important;
+    overflow: visible !important;
     margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    transform: none !important;
+  }
+
+  #print-sheet-root {
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    min-height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    transform: none !important;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tfoot {
+    display: table-footer-group;
+  }
+
+  tr,
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 }

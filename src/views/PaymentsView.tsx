@@ -98,6 +98,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [exportingCsv, setExportingCsv] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -658,47 +659,97 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
     }
   };
 
-  const handleExportPaymentsCsv = () => {
-    if (!paymentsResult) return;
-    exportRowsToCsv(
-      `customer-payments-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
-      ['Payment #', 'Customer', 'Client Type', 'Date', 'Method', 'Reference', 'Currency', 'Amount', 'Allocated', 'Refunded', 'Status'],
-      paymentsResult.items.map((p) => {
-        const metrics = getCustomerPaymentMetrics(p, refunds, snapshot.settings.decimalPlacesOverride);
-        return [
-          p.documentNumber,
-          getPaymentCustomerLabel(p),
-          p.partyId ? 'Saved Customer' : 'One-Time Recipient',
-          p.paymentDate,
-          p.paymentMethod,
-          p.referenceNo ?? '',
-          p.transactionCurrency,
-          p.amount,
-          metrics.allocatedTotal,
-          metrics.totalRefunded,
-          p.status,
-        ];
-      }),
-    );
+  const handleExportPaymentsCsv = async () => {
+    if (!paymentsResult || paymentsResult.total === 0) return;
+    setExportingCsv(true);
+    setError(null);
+    try {
+      const allPayments: CustomerPayment[] = [];
+      let currentPage = 1;
+      let totalPages = 1;
+      do {
+        const pageRes = await repo.queryCustomerPayments(snapshot.business.id, {
+          search: paySearch,
+          partyId: payPartyId,
+          status: payStatus,
+          dateFrom: payDateFrom || undefined,
+          dateTo: payDateTo || undefined,
+          page: currentPage,
+          pageSize: 200,
+        });
+        allPayments.push(...pageRes.items);
+        totalPages = pageRes.totalPages;
+        currentPage += 1;
+      } while (currentPage <= totalPages);
+
+      exportRowsToCsv(
+        `customer-payments-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
+        ['Payment #', 'Customer', 'Client Type', 'Date', 'Method', 'Reference', 'Currency', 'Amount', 'Allocated', 'Refunded', 'Status'],
+        allPayments.map((p) => {
+          const metrics = getCustomerPaymentMetrics(p, refunds, snapshot.settings.decimalPlacesOverride);
+          return [
+            p.documentNumber,
+            getPaymentCustomerLabel(p),
+            p.partyId ? 'Saved Customer' : 'One-Time Recipient',
+            p.paymentDate,
+            p.paymentMethod,
+            p.referenceNo ?? '',
+            p.transactionCurrency,
+            p.amount,
+            metrics.allocatedTotal,
+            metrics.totalRefunded,
+            p.status,
+          ];
+        }),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to export customer payments CSV.');
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
-  const handleExportCreditNotesCsv = () => {
-    if (!creditNotesResult) return;
-    exportRowsToCsv(
-      `credit-notes-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
-      ['Credit Note #', 'Customer', 'Client Type', 'Invoice', 'Date', 'Currency', 'Amount', 'Reason', 'Status'],
-      creditNotesResult.items.map((cn) => [
-        cn.documentNumber,
-        getCreditNoteCustomerLabel(cn),
-        cn.partyId ? 'Saved Customer' : 'One-Time Recipient',
-        cn.invoiceId ? invoiceMap.get(cn.invoiceId)?.documentNumber ?? cn.invoiceId : 'Unlinked',
-        cn.issueDate,
-        cn.transactionCurrency,
-        cn.totalAmount,
-        cn.reason,
-        cn.status,
-      ]),
-    );
+  const handleExportCreditNotesCsv = async () => {
+    if (!creditNotesResult || creditNotesResult.total === 0) return;
+    setExportingCsv(true);
+    setError(null);
+    try {
+      const allCreditNotes: CreditNote[] = [];
+      let currentPage = 1;
+      let totalPages = 1;
+      do {
+        const pageRes = await repo.queryCreditNotes(snapshot.business.id, {
+          search: cnSearch,
+          partyId: cnPartyId,
+          status: cnStatus,
+          page: currentPage,
+          pageSize: 200,
+        });
+        allCreditNotes.push(...pageRes.items);
+        totalPages = pageRes.totalPages;
+        currentPage += 1;
+      } while (currentPage <= totalPages);
+
+      exportRowsToCsv(
+        `credit-notes-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
+        ['Credit Note #', 'Customer', 'Client Type', 'Invoice', 'Date', 'Currency', 'Amount', 'Reason', 'Status'],
+        allCreditNotes.map((cn) => [
+          cn.documentNumber,
+          getCreditNoteCustomerLabel(cn),
+          cn.partyId ? 'Saved Customer' : 'One-Time Recipient',
+          cn.invoiceId ? invoiceMap.get(cn.invoiceId)?.documentNumber ?? cn.invoiceId : 'Unlinked',
+          cn.issueDate,
+          cn.transactionCurrency,
+          cn.totalAmount,
+          cn.reason,
+          cn.status,
+        ]),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to export credit notes CSV.');
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
   return (
@@ -719,11 +770,11 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
               <button
                 type="button"
                 onClick={handleExportPaymentsCsv}
-                disabled={!paymentsResult || paymentsResult.items.length === 0}
+                disabled={!paymentsResult || paymentsResult.total === 0 || exportingCsv}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
               >
                 <Download className="h-3.5 w-3.5" />
-                Export CSV
+                {exportingCsv ? 'Exporting...' : 'Export CSV'}
               </button>
               <button
                 type="button"
@@ -740,11 +791,11 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
               <button
                 type="button"
                 onClick={handleExportCreditNotesCsv}
-                disabled={!creditNotesResult || creditNotesResult.items.length === 0}
+                disabled={!creditNotesResult || creditNotesResult.total === 0 || exportingCsv}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
               >
                 <Download className="h-3.5 w-3.5" />
-                Export CSV
+                {exportingCsv ? 'Exporting...' : 'Export CSV'}
               </button>
               <button
                 type="button"

@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Decimal from 'decimal.js';
 import {
   Ban,
+  CheckCircle2,
   CreditCard,
   Download,
   Edit2,
   Eye,
   Lock,
   Plus,
+  Printer,
   Search,
   Trash2,
   UserPlus,
@@ -20,6 +22,7 @@ import { formatCurrency } from '../lib/currency';
 import { triggerBlobDownload } from '../lib/pdfDownload';
 import type {
   BusinessWorkspaceSnapshot,
+  CustomerPayment,
   DerivedInvoiceBalanceDetails,
   DerivedPaymentStatus,
   Invoice,
@@ -73,6 +76,12 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
   const [previewInvoice, setPreviewInvoice] = useState<Invoice | null>(null);
+  const [previewAutoPrint, setPreviewAutoPrint] = useState(false);
+  const [postIssueBanner, setPostIssueBanner] = useState<{
+    invoice: Invoice;
+    payment: CustomerPayment | null;
+  } | null>(null);
+  const [exportingCsv, setExportingCsv] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<Invoice | null>(null);
   const [cancellingInvoice, setCancellingInvoice] = useState<Invoice | null>(null);
   const [cancelReason, setCancelReason] = useState('');
@@ -157,7 +166,8 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
     setError(null);
     try {
       const issued = await repo.issueInvoice(snapshot.business.id, inv.id);
-      setNotice(`Issued invoice ${issued.documentNumber}. Financial totals and snapshots are now immutable.`);
+      setNotice(null);
+      setPostIssueBanner({ invoice: issued, payment: null });
       await Promise.all([loadInvoices(), onRefreshSnapshot()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to issue invoice.');
@@ -233,54 +243,86 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
     }
   };
 
-  const handleExportCsv = () => {
-    if (!result) return;
-    exportRowsToCsv(
-      `invoices-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
-      [
-        'Invoice Number',
-        'Lifecycle Status',
-        'Derived Payment Status',
-        'Recipient',
-        'Client Type',
-        'Issue Date',
-        'Due Date',
-        'Currency',
-        'Subtotal',
-        'Discount',
-        'Taxable Amount',
-        'Additional Taxes',
-        'Gross Amount',
-        'Withholding Deductions',
-        'Final Amount Payable',
-        'Net Paid',
-        'Credit Applied',
-        'Derived Balance Due',
-      ],
-      result.items.map((inv) => {
-        const derived = balanceMap[inv.id];
-        return [
-          inv.documentNumber ?? 'DRAFT',
-          inv.status,
-          derived?.paymentStatus ?? inv.status,
-          getRecipientDisplayName(inv),
-          inv.partyId ? 'Saved Customer' : 'One-Time Recipient',
-          inv.issueDate,
-          inv.dueDate ?? '',
-          inv.transactionCurrency,
-          inv.subtotal,
-          inv.discountTotal,
-          inv.taxableAmount ?? inv.subtotal,
-          inv.additionalTaxTotal ?? inv.taxTotal,
-          inv.grossTotal ?? inv.grandTotal,
-          inv.withholdingTotal ?? '0',
-          inv.grandTotal,
-          derived?.netAmountPaid ?? '0',
-          derived?.creditApplied ?? '0',
-          derived?.balanceDue ?? (inv.status === 'cancelled' ? '0' : inv.grandTotal),
-        ];
-      }),
-    );
+  const handleExportCsv = async () => {
+    if (!result || result.total === 0) return;
+    setExportingCsv(true);
+    setError(null);
+    try {
+      const allItems: Invoice[] = [];
+      let currentPage = 1;
+      let totalPages = 1;
+      do {
+        const pageRes = await repo.queryInvoices(snapshot.business.id, {
+          search,
+          status,
+          dateFrom: dateFrom || undefined,
+          dateTo: dateTo || undefined,
+          sortBy,
+          sortDir,
+          page: currentPage,
+          pageSize: 200,
+        });
+        allItems.push(...pageRes.items);
+        totalPages = pageRes.totalPages;
+        currentPage += 1;
+      } while (currentPage <= totalPages);
+
+      const allBalances = await repo.getInvoiceBalances(
+        snapshot.business.id,
+        allItems.map((inv) => inv.id),
+      );
+
+      exportRowsToCsv(
+        `invoices-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
+        [
+          'Invoice Number',
+          'Lifecycle Status',
+          'Derived Payment Status',
+          'Recipient',
+          'Client Type',
+          'Issue Date',
+          'Due Date',
+          'Currency',
+          'Subtotal',
+          'Discount',
+          'Taxable Amount',
+          'Additional Taxes',
+          'Gross Amount',
+          'Withholding Deductions',
+          'Final Amount Payable',
+          'Net Paid',
+          'Credit Applied',
+          'Derived Balance Due',
+        ],
+        allItems.map((inv) => {
+          const derived = allBalances[inv.id];
+          return [
+            inv.documentNumber ?? 'DRAFT',
+            inv.status,
+            derived?.paymentStatus ?? inv.status,
+            getRecipientDisplayName(inv),
+            inv.partyId ? 'Saved Customer' : 'One-Time Recipient',
+            inv.issueDate,
+            inv.dueDate ?? '',
+            inv.transactionCurrency,
+            inv.subtotal,
+            inv.discountTotal,
+            inv.taxableAmount ?? inv.subtotal,
+            inv.additionalTaxTotal ?? inv.taxTotal,
+            inv.grossTotal ?? inv.grandTotal,
+            inv.withholdingTotal ?? '0',
+            inv.grandTotal,
+            derived?.netAmountPaid ?? '0',
+            derived?.creditApplied ?? '0',
+            derived?.balanceDue ?? (inv.status === 'cancelled' ? '0' : inv.grandTotal),
+          ];
+        }),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to export invoices CSV.');
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
   return (
@@ -297,11 +339,11 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
           <button
             type="button"
             onClick={handleExportCsv}
-            disabled={!result || result.items.length === 0}
+            disabled={!result || result.total === 0 || exportingCsv}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
           >
             <Download className="h-3.5 w-3.5" />
-            Export CSV
+            {exportingCsv ? 'Exporting...' : 'Export CSV'}
           </button>
           <button
             type="button"
@@ -316,6 +358,64 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
           </button>
         </div>
       </div>
+
+      {postIssueBanner ? (
+        <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/90 dark:bg-emerald-950/40 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-emerald-900 dark:text-emerald-100">
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold">
+                Invoice {postIssueBanner.invoice.documentNumber} issued
+              </div>
+              <div className="text-[11px] text-emerald-800 dark:text-emerald-200 mt-0.5">
+                {postIssueBanner.payment
+                  ? `Recorded payment ${postIssueBanner.payment.documentNumber} (${formatCurrency(postIssueBanner.payment.amount, postIssueBanner.payment.transactionCurrency, { decimalPlacesOverride: snapshot.settings.decimalPlacesOverride, roundingMode: snapshot.settings.roundingMode })}).`
+                  : 'Financial totals and customer snapshot are locked.'}
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setPreviewAutoPrint(false);
+                setPreviewInvoice(postIssueBanner.invoice);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 dark:hover:bg-blue-500"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              View A4 / Print Invoice
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPreviewAutoPrint(true);
+                setPreviewInvoice(postIssueBanner.invoice);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              Print
+            </button>
+            <button
+              type="button"
+              disabled={busyId === postIssueBanner.invoice.id}
+              onClick={() => handleQuickPdf(postIssueBanner.invoice)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Download PDF
+            </button>
+            <button
+              type="button"
+              onClick={() => setPostIssueBanner(null)}
+              className="px-2 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {notice ? (
         <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-2.5 flex items-center justify-between gap-4 text-xs text-emerald-800 dark:text-emerald-200">
@@ -536,19 +636,39 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                           <button
                             type="button"
                             title="Preview, Print & Share"
-                            onClick={() => setPreviewInvoice(inv)}
-                            className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            aria-label={`View A4 for ${inv.documentNumber ?? 'draft invoice'}`}
+                            onClick={() => {
+                              setPreviewAutoPrint(false);
+                              setPreviewInvoice(inv);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
                           >
                             <Eye className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">View A4</span>
+                          </button>
+                          <button
+                            type="button"
+                            title="Print A4"
+                            aria-label={`Print ${inv.documentNumber ?? 'draft invoice'}`}
+                            onClick={() => {
+                              setPreviewAutoPrint(true);
+                              setPreviewInvoice(inv);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                            <span className="hidden lg:inline">Print</span>
                           </button>
                           <button
                             type="button"
                             title="Download Server PDF"
+                            aria-label={`Download PDF for ${inv.documentNumber ?? 'draft invoice'}`}
                             disabled={isBusy}
                             onClick={() => handleQuickPdf(inv)}
-                            className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
                           >
                             <Download className="h-3.5 w-3.5" />
+                            <span className="hidden xl:inline">PDF</span>
                           </button>
                           {isOneTime ? (
                             <button
@@ -665,9 +785,19 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
             setEditorOpen(false);
             setEditingInvoice(null);
           }}
-          onSaved={async () => {
+          onSaved={async (saved, issuedNow, initialPayment) => {
             setEditorOpen(false);
             setEditingInvoice(null);
+            if (issuedNow) {
+              setNotice(null);
+              setPostIssueBanner({
+                invoice: saved as Invoice,
+                payment: initialPayment ?? null,
+              });
+            } else {
+              setPostIssueBanner(null);
+              setNotice('Saved draft invoice.');
+            }
             await Promise.all([loadInvoices(), onRefreshSnapshot()]);
           }}
         />
@@ -680,7 +810,11 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
           party={previewInvoice.partyId ? partyMap.get(previewInvoice.partyId) : undefined}
           repo={repo}
           snapshot={snapshot}
-          onClose={() => setPreviewInvoice(null)}
+          autoPrint={previewAutoPrint}
+          onClose={() => {
+            setPreviewInvoice(null);
+            setPreviewAutoPrint(false);
+          }}
           onPdfGenerated={onRefreshSnapshot}
         />
       ) : null}

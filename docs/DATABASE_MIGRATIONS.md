@@ -40,6 +40,10 @@ This project keeps all PostgreSQL schema definitions, currency rounding function
 
 14. `supabase/migrations/014_sandbox_financial_consistency_and_dashboard.sql` — Forward-only upgrade enforcing consistent multi-tax definitions (`trg_validate_tax_rate_rules`, rejecting `inclusive` outside `line_net` and invalid/cyclic/withholding `preceding_tax_ids` references), upgrading `_compute_sales_document_taxes` (signed accumulation in `v_computed_taxes`, authoritative lookup from `tax_rates`, inclusive residual distribution, and negative/credit-note sign preservation), and adding `SET search_path = ''` `SECURITY DEFINER` `rpc_get_dashboard_summary` for exact full-dataset dashboard aggregation across optional date ranges.
 
+## Invoice Initial Payment Collection & Atomic Issuance
+
+15. `supabase/migrations/015_invoice_initial_payment_and_atomic_issue.sql` — Forward-only upgrade adding `SET search_path = ''` `SECURITY DEFINER` `rpc_issue_invoice_with_payment` to atomically issue a draft invoice and optionally record/allocate a full or partial initial customer payment (registered customer or one-time recipient) into `payments` and `payment_allocations` within a single PostgreSQL transaction, enforcing `sales.write`, `payments.write`, `sales_invoices`, `payments`, and `0 < amount <= grand_total` without storing mutable balance columns on `invoices`.
+
 ## Applying Migrations via Supabase CLI
 
 ```bash

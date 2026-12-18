@@ -1564,3 +1564,41 @@ export interface NavigationIntent {
   subTab?: string;
   token: number;
 }
+
+export type InitialPaymentMode = 'none' | 'full' | 'partial';
+
+export interface InitialPaymentInput {
+  mode: InitialPaymentMode;
+  amount?: string;
+  paymentDate?: string;
+  paymentMethod?: PaymentMethod;
+  referenceNo?: string | null;
+  notes?: string | null;
+}
+
+export interface IssueInvoiceWithPaymentResult {
+  invoice: Invoice;
+  payment: CustomerPayment | null;
+}
+
+export interface InvoicePaymentReceiptItem {
+  paymentNumber: string;
+  paymentDate: string;
+  paymentMethod: PaymentMethod;
+  referenceNo: string | null;
+  allocatedAmount: string;
+  refundedAmount: string;
+  netAllocatedAmount: string;
+}
+
+export interface InvoicePaymentSummaryData {
+  invoiceId: string;
+  transactionCurrency: string;
+  finalPayable: string;
+  netAmountPaid: string;
+  creditApplied: string;
+  balanceDue: string;
+  paymentStatus: DerivedPaymentStatus;
+  receipts: InvoicePaymentReceiptItem[];
+}
+

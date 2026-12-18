@@ -67,9 +67,13 @@ import {
   type ExpenseCategory,
   type ExpenseInput,
   type ExpenseQueryParams,
+  type InitialPaymentInput,
   type Invoice,
   type InvoiceInput,
+  type InvoicePaymentReceiptItem,
+  type InvoicePaymentSummaryData,
   type InvoiceQueryParams,
+  type IssueInvoiceWithPaymentResult,
   type MemberStatus,
   type ModuleKey,
   type OneTimeRecipientSnapshot,
@@ -81,6 +85,7 @@ import {
   type PartySnapshot,
   type PaymentAllocation,
   type PaymentAllocationInput,
+  type PaymentMethod,
   type PaymentRefund,
   type PaymentRefundInput,
   type PermissionKey,
@@ -3698,9 +3703,27 @@ export const demoStore = {
   },
 
   issueInvoice(businessId: string, invoiceId: string): Invoice {
+    return this.issueInvoiceWithPayment(businessId, invoiceId, { mode: 'none' }).invoice;
+  },
+
+  issueInvoiceWithPayment(
+    businessId: string,
+    invoiceId: string,
+    initialPayment: InitialPaymentInput = { mode: 'none' },
+  ): IssueInvoiceWithPaymentResult {
     const state = readState();
     assertModuleEnabled(state, businessId, 'sales_invoices');
     assertDemoPermission(state, businessId, 'sales.write');
+
+    const mode = initialPayment?.mode ?? 'none';
+    if (mode !== 'none' && mode !== 'full' && mode !== 'partial') {
+      throw new Error('Invalid initial payment option selected.');
+    }
+    if (mode !== 'none') {
+      assertModuleEnabled(state, businessId, 'payments');
+      assertDemoPermission(state, businessId, 'payments.write');
+    }
+
     const inv = state.invoices.find((item) => item.id === invoiceId && item.businessId === businessId);
     if (!inv) throw new Error('Invoice not found in active business.');
     if (inv.status !== 'draft' || inv.lockedAt !== null) {
@@ -3735,6 +3758,50 @@ export const demoStore = {
       decimalPlacesOverride: set.decimalPlacesOverride,
     });
 
+    const txDecimals = getEffectiveDecimalPlaces(inv.transactionCurrency, set.decimalPlacesOverride);
+    const baseDecimals = getEffectiveDecimalPlaces(biz.defaultCurrency, set.decimalPlacesOverride);
+    const exRate = new Decimal(inv.exchangeRate || 1);
+
+    let validatedPaymentAmt: string | null = null;
+    let validatedBaseAmt: string | null = null;
+    let validatedParty: Party | null = null;
+    let validatedPayDate = inv.issueDate;
+    const validatedMethod: PaymentMethod = initialPayment.paymentMethod ?? 'bank_transfer';
+
+    if (mode !== 'none') {
+      const allowedMethods: PaymentMethod[] = ['bank_transfer', 'cash', 'card', 'cheque', 'online', 'other'];
+      if (!allowedMethods.includes(validatedMethod)) {
+        throw new Error('Unsupported payment method.');
+      }
+      if (inv.partyId) {
+        validatedParty =
+          state.parties.find((p) => p.id === inv.partyId && p.businessId === businessId && p.deletedAt === null) ?? null;
+        if (!validatedParty || !validatedParty.roles.some((r) => r.role === 'customer')) {
+          throw new Error('Customer party not found or lacks customer role.');
+        }
+      }
+      if (mode === 'full') {
+        validatedPaymentAmt = calculated.grandTotal;
+      } else {
+        const rawAmt = String(initialPayment.amount ?? '').trim();
+        if (!rawAmt || !/^-?\d+(\.\d+)?$/.test(rawAmt)) {
+          throw new Error('Enter a valid partial payment amount.');
+        }
+        validatedPaymentAmt = roundToStorageString(rawAmt, txDecimals, set.roundingMode);
+      }
+      const payDec = new Decimal(validatedPaymentAmt);
+      if (payDec.lte(0)) {
+        throw new Error('Initial payment amount must be greater than zero.');
+      }
+      if (payDec.gt(calculated.grandTotal)) {
+        throw new Error(
+          `Initial payment (${validatedPaymentAmt}) cannot exceed invoice payable amount (${calculated.grandTotal}).`,
+        );
+      }
+      validatedPayDate = initialPayment.paymentDate?.trim() || inv.issueDate;
+      validatedBaseAmt = roundToStorageString(payDec.times(exRate), baseDecimals, set.roundingMode);
+    }
+
     const { businessSnapshot, partySnapshot } = buildSnapshotsForParty(state, businessId, inv.partyId, inv.recipientSnapshot);
     const docNumber = consumeNextDocumentNumber(state, businessId, 'invoice');
     const ts = nowIso();
@@ -3757,9 +3824,68 @@ export const demoStore = {
     inv.lockedAt = ts;
     inv.updatedAt = ts;
 
-    appendAudit(state, businessId, 'issue_invoice', 'invoices', inv.id, `Issued invoice ${docNumber} (${inv.transactionCurrency} ${inv.grandTotal})`);
+    appendAudit(
+      state,
+      businessId,
+      'issue_invoice',
+      'invoices',
+      inv.id,
+      `Issued invoice ${docNumber} (${inv.transactionCurrency} ${inv.grandTotal})`,
+    );
+
+    let createdPayment: CustomerPayment | null = null;
+    if (mode !== 'none' && validatedPaymentAmt && validatedBaseAmt) {
+      const payDocNumber = consumeNextDocumentNumber(state, businessId, 'payment');
+      const paymentId = makeId();
+      const resolvedRecipientLabel =
+        inv.partyId === null
+          ? partySnapshot?.displayName || inv.recipientSnapshot?.displayName || 'One-Time Recipient'
+          : null;
+
+      createdPayment = {
+        id: paymentId,
+        businessId,
+        documentNumber: payDocNumber,
+        partyId: inv.partyId,
+        recipientLabel: resolvedRecipientLabel,
+        paymentDate: validatedPayDate,
+        transactionCurrency: inv.transactionCurrency,
+        baseCurrency: biz.defaultCurrency,
+        exchangeRate: exRate.toFixed(8),
+        amount: validatedPaymentAmt,
+        baseAmount: validatedBaseAmt,
+        paymentMethod: validatedMethod,
+        referenceNo: initialPayment.referenceNo?.trim() || null,
+        notes: initialPayment.notes?.trim() || null,
+        status: 'recorded',
+        createdAt: ts,
+        updatedAt: ts,
+        allocations: [
+          {
+            id: makeId(),
+            businessId,
+            paymentId,
+            invoiceId: inv.id,
+            allocatedAmount: validatedPaymentAmt,
+            createdAt: ts,
+          },
+        ],
+      };
+
+      state.payments.unshift(createdPayment);
+      const payerName = validatedParty?.displayName || resolvedRecipientLabel || 'One-Time Recipient';
+      appendAudit(
+        state,
+        businessId,
+        'record_customer_payment',
+        'payments',
+        createdPayment.id,
+        `Recorded ${mode} initial payment ${payDocNumber} on ${docNumber} from ${payerName} (${inv.transactionCurrency} ${validatedPaymentAmt})`,
+      );
+    }
+
     writeState(state);
-    return inv;
+    return { invoice: inv, payment: createdPayment };
   },
 
   saveRecipientAsCustomer(businessId: string, documentType: SalesDocumentType, documentId: string): Party {
@@ -4096,6 +4222,82 @@ export const demoStore = {
         stampDataUrl: getAsset('e_stamp'),
         signatureDataUrl: getAsset('signature'),
       },
+      paymentSummary:
+        documentType === 'invoice' && doc.status === 'issued'
+          ? (() => {
+              const summary = this.getInvoicePaymentSummary(businessId, doc.id);
+              return {
+                finalPayable: summary.finalPayable,
+                netAmountPaid: summary.netAmountPaid,
+                creditApplied: summary.creditApplied,
+                balanceDue: summary.balanceDue,
+                paymentStatus: summary.paymentStatus,
+                receipts: summary.receipts,
+              };
+            })()
+          : undefined,
+    };
+  },
+
+  getInvoicePaymentSummary(businessId: string, invoiceId: string): InvoicePaymentSummaryData {
+    const state = readState();
+    const set = state.settings.find((s) => s.businessId === businessId);
+    const inv = state.invoices.find((i) => i.id === invoiceId && i.businessId === businessId);
+    if (!inv) throw new Error('Invoice not found in active business.');
+
+    const decimals = getEffectiveDecimalPlaces(inv.transactionCurrency, set?.decimalPlacesOverride);
+    const payments = state.payments.filter((p) => p.businessId === businessId && p.status === 'recorded');
+    const refunds = state.paymentRefunds.filter((r) => r.businessId === businessId && r.status === 'recorded');
+    const creditNotes = state.creditNotes.filter((c) => c.businessId === businessId);
+
+    const bal = deriveInvoiceBalanceDetails(
+      inv,
+      { payments, refunds, creditNotes },
+      undefined,
+      set?.decimalPlacesOverride,
+    );
+
+    const refundedByAllocId = new Map<string, Decimal>();
+    for (const ref of refunds) {
+      for (const ra of ref.allocations) {
+        if (ra.invoiceId !== invoiceId) continue;
+        refundedByAllocId.set(
+          ra.originalPaymentAllocationId,
+          (refundedByAllocId.get(ra.originalPaymentAllocationId) ?? new Decimal(0)).plus(ra.refundedAmount || 0),
+        );
+      }
+    }
+
+    const receipts: InvoicePaymentReceiptItem[] = [];
+    for (const pay of payments) {
+      for (const alloc of pay.allocations) {
+        if (alloc.invoiceId !== invoiceId) continue;
+        const allocDec = new Decimal(alloc.allocatedAmount || 0);
+        const refDec = refundedByAllocId.get(alloc.id) ?? new Decimal(0);
+        const netDec = Decimal.max(0, allocDec.minus(refDec));
+        receipts.push({
+          paymentNumber: pay.documentNumber,
+          paymentDate: pay.paymentDate,
+          paymentMethod: pay.paymentMethod,
+          referenceNo: pay.referenceNo,
+          allocatedAmount: allocDec.toFixed(decimals),
+          refundedAmount: refDec.toFixed(decimals),
+          netAllocatedAmount: netDec.toFixed(decimals),
+        });
+      }
+    }
+
+    receipts.sort((a, b) => a.paymentDate.localeCompare(b.paymentDate) || a.paymentNumber.localeCompare(b.paymentNumber));
+
+    return {
+      invoiceId: inv.id,
+      transactionCurrency: inv.transactionCurrency,
+      finalPayable: inv.grandTotal,
+      netAmountPaid: bal.netAmountPaid,
+      creditApplied: bal.creditApplied,
+      balanceDue: bal.balanceDue,
+      paymentStatus: bal.paymentStatus,
+      receipts,
     };
   },
 
@@ -5905,6 +6107,7 @@ export const demoStore = {
       parties: Party[];
       products: Product[];
       salespeople: Salesperson[];
+      projects: Project[];
     };
   } {
     const state = readState();
@@ -5989,7 +6192,7 @@ export const demoStore = {
     return {
       report,
       projectSummaries,
-      filterOptions: { parties, products, salespeople },
+      filterOptions: { parties, products, salespeople, projects },
     };
   },
 

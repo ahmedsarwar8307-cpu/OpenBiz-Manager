@@ -8,7 +8,7 @@ This guide allows an engineer or QA tester to download, install, launch, and ver
 
 - **Node.js**: `>= 22.18.0` (Node 22 LTS recommended)
 - **npm**: `>= 10.0.0` (exclusive package manager — `package-lock.json` is committed; `bun.lock` has been removed)
-- **Optional (only for Live Supabase mode)**: A Supabase project or local PostgreSQL 15+ instance with migrations `001` through `014` applied.
+- **Optional (only for Live Supabase mode)**: A Supabase project or local PostgreSQL 15+ instance with migrations `001` through `015` applied.
 
 Verify your toolchain:
 
@@ -99,10 +99,12 @@ npm run test:e2e
 4. **Navigation, Global Search & Deep Links**:
    - Collapse/expand sidebar groups and open Global Search (`Ctrl/Cmd + K` or header search button).
    - Click a search result (e.g., `INV-2026-0003`, `PAY-2026-0002`, `PRJ-2001`, or a customer/product) to confirm deep-link navigation opens the target module and record.
-5. **Multi-Tax & Rounding Checks (Settings → Tax Rates & Document Creation)**:
+5. **Multi-Tax, Initial Payments & Rounding Checks (Settings → Tax Rates & Document Creation)**:
    - Verify `inclusive` taxes can only target `line_net` (not `compound` / `preceding_specific`).
    - Verify `preceding_specific` rejects self-references, withholding taxes, circular dependencies, or equal/higher calculation order targets.
-   - Create and issue a multi-tax invoice (e.g., standard + compound + withholding) and open **Print / PDF Preview** to verify subtotal, taxable amount, additional taxes, gross total, withholding deduction, and final payable match server/client decimal math.
+   - Create and issue a multi-tax invoice (e.g., standard + compound + withholding), optionally choose **Full payment received** or **Partial payment / Advance received** under **Initial Payment / Payment Received**, and verify the post-issue banner opens **View A4 / Print Invoice** cleanly.
+   - Confirm A4 preview zoom toggle (**Fit to Screen** / **100%**), derived **Payment Summary** (`Final Amount Payable`, `Amount Received / Paid`, `Outstanding Balance Due`), concise **Payments Received** table, and server PDF output match client decimal math.
+   - Confirm multi-page list CSV exports include all filtered records beyond page 1.
 6. **Persistence & Recovery**:
    - Refresh the browser page (`F5`) and verify newly created records persist in IndexedDB (`openbiz_demo_db`).
    - Use **Settings → Audit Log & Backup** to export a verified JSON backup or **Reset Demo Workspace** if needed.
@@ -114,5 +116,5 @@ npm run test:e2e
 If testing against a live Supabase PostgreSQL instance:
 
 1. Populate `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `.env`.
-2. Apply migrations `001` through `014` in exact numerical order (`docs/DATABASE_MIGRATIONS.md`).
-3. Verify RLS tenant isolation, caller-JWT backup export (`/api/businesses/:businessId/backup-export`), server-side PDF generation (`/api/sales-documents/pdf`), `rpc_get_dashboard_summary`, and `pg_dump`/`pg_restore` using `BACKUP_AND_RECOVERY.md`.
+2. Apply migrations `001` through `015` in exact numerical order (`docs/DATABASE_MIGRATIONS.md`).
+3. Verify RLS tenant isolation, caller-JWT backup export (`/api/businesses/:businessId/backup-export`), server-side PDF generation (`/api/documents/:type/:id/pdf`), `rpc_get_dashboard_summary`, `rpc_issue_invoice_with_payment`, and `pg_dump`/`pg_restore` using `docs/BACKUP_AND_RECOVERY.md`.

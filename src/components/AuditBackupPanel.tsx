@@ -45,6 +45,7 @@ export const AuditBackupPanel: React.FC<AuditBackupPanelProps> = ({
   const [totalLogs, setTotalLogs] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [exportingAudit, setExportingAudit] = useState(false);
 
   // Backup Export & Integrity Verification state
   const [exporting, setExporting] = useState(false);
@@ -94,36 +95,72 @@ export const AuditBackupPanel: React.FC<AuditBackupPanelProps> = ({
     loadAuditLogs();
   }, [loadAuditLogs]);
 
-  const handleExportAuditCsv = () => {
-    const headers = ['Timestamp', 'Actor', 'Action', 'Entity Type', 'Entity ID', 'Summary'];
-    const rows = logs.map((l) => [
-      l.createdAt,
-      l.actorLabel,
-      l.action,
-      l.entityType,
-      l.entityId ?? '',
-      l.summary,
-    ]);
-    triggerTextDownload(
-      `audit-log-${snapshot.business.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.csv`,
-      buildCsvContent(headers, rows),
-      'text/csv;charset=utf-8',
-    );
+  const fetchAllFilteredLogs = async (): Promise<AuditLogEntry[]> => {
+    const allEntries: AuditLogEntry[] = [];
+    let currentPage = 1;
+    while (true) {
+      const res = await repo.queryAuditLogs(businessId, {
+        search,
+        action: actionFilter,
+        entityType: entityFilter,
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
+        page: currentPage,
+        pageSize: 200,
+      });
+      allEntries.push(...res.items);
+      if (currentPage >= res.totalPages) break;
+      currentPage += 1;
+    }
+    return allEntries;
   };
 
-  const handleExportAuditJson = () => {
-    const payload = buildJsonExportContent({
-      businessId,
-      businessName: snapshot.business.name,
-      exportedAt: new Date().toISOString(),
-      filters: { search, action: actionFilter, entityType: entityFilter, dateFrom, dateTo },
-      rows: logs,
-    });
-    triggerTextDownload(
-      `audit-log-${snapshot.business.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.json`,
-      payload,
-      'application/json;charset=utf-8',
-    );
+  const handleExportAuditCsv = async () => {
+    setExportingAudit(true);
+    try {
+      const allLogs = await fetchAllFilteredLogs();
+      const headers = ['Timestamp', 'Actor', 'Action', 'Entity Type', 'Entity ID', 'Summary'];
+      const rows = allLogs.map((l) => [
+        l.createdAt,
+        l.actorLabel,
+        l.action,
+        l.entityType,
+        l.entityId ?? '',
+        l.summary,
+      ]);
+      triggerTextDownload(
+        `audit-log-${snapshot.business.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.csv`,
+        buildCsvContent(headers, rows),
+        'text/csv;charset=utf-8',
+      );
+    } catch (err) {
+      onError(err);
+    } finally {
+      setExportingAudit(false);
+    }
+  };
+
+  const handleExportAuditJson = async () => {
+    setExportingAudit(true);
+    try {
+      const allLogs = await fetchAllFilteredLogs();
+      const payload = buildJsonExportContent({
+        businessId,
+        businessName: snapshot.business.name,
+        exportedAt: new Date().toISOString(),
+        filters: { search, action: actionFilter, entityType: entityFilter, dateFrom, dateTo },
+        rows: allLogs,
+      });
+      triggerTextDownload(
+        `audit-log-${snapshot.business.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.json`,
+        payload,
+        'application/json;charset=utf-8',
+      );
+    } catch (err) {
+      onError(err);
+    } finally {
+      setExportingAudit(false);
+    }
   };
 
   const handleExportBackup = async () => {
@@ -288,18 +325,18 @@ export const AuditBackupPanel: React.FC<AuditBackupPanelProps> = ({
               <button
                 type="button"
                 onClick={handleExportAuditCsv}
-                disabled={logs.length === 0}
+                disabled={logs.length === 0 || exportingAudit}
                 className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
               >
-                Export CSV
+                {exportingAudit ? 'Exporting...' : 'Export CSV'}
               </button>
               <button
                 type="button"
                 onClick={handleExportAuditJson}
-                disabled={logs.length === 0}
+                disabled={logs.length === 0 || exportingAudit}
                 className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
               >
-                Export JSON
+                {exportingAudit ? 'Exporting...' : 'Export JSON'}
               </button>
             </div>
           ) : null}
