@@ -65,12 +65,14 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
 
   const handleUpdateTemplate = async (
     tmpl: DocumentTemplate,
-    patch: Partial<
-      Pick<
-        DocumentTemplate,
-        'layoutKey' | 'showLogo' | 'showLetterhead' | 'showStamp' | 'showSignature'
-      >
-    >,
+    patch: Partial<{
+      layoutKey: DocumentTemplate['layoutKey'];
+      showLogo: boolean;
+      showLetterhead: boolean;
+      showStamp: boolean;
+      showSignature: boolean;
+      headerConfig: Partial<DocumentTemplate['headerConfig']>;
+    }>,
   ) => {
     setSavingId(tmpl.id);
     setError(null);
@@ -322,6 +324,20 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                   />
                   <span>Include Authorized Signature</span>
                 </label>
+                <label className="flex items-center gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={tmpl.headerConfig?.showCountry !== false}
+                    disabled={savingId === tmpl.id}
+                    onChange={(e) =>
+                      handleUpdateTemplate(tmpl, {
+                        headerConfig: { ...tmpl.headerConfig, showCountry: e.target.checked },
+                      })
+                    }
+                    className="rounded border-slate-300"
+                  />
+                  <span>Show Country on Company Letterhead</span>
+                </label>
               </div>
 
               <div className="rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-3 py-2.5 text-[11px] text-slate-600 dark:text-slate-400 space-y-1">
@@ -330,6 +346,9 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                 </div>
                 <div>
                   <strong>Placements:</strong> Stamp ({tmpl.stampPlacement.replace('_', ' ')}) · Signature ({tmpl.signaturePlacement.replace('_', ' ')})
+                </div>
+                <div>
+                  <strong>Letterhead Address:</strong> Country {tmpl.headerConfig?.showCountry !== false ? 'Shown' : 'Hidden'}
                 </div>
                 {tmpl.headerConfig?.customHeading ? (
                   <div>

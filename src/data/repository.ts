@@ -298,6 +298,7 @@ function mapTemplateRow(t: Record<string, unknown>): DocumentTemplate {
       subtitleText: typeof rawHeader.subtitleText === 'string' ? rawHeader.subtitleText : '',
       showTaxId: rawHeader.showTaxId !== false,
       showContact: rawHeader.showContact !== false,
+      showCountry: rawHeader.showCountry !== false,
     },
     footerConfig: {
       footerText:

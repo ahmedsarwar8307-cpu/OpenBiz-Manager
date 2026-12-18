@@ -35,7 +35,10 @@ export const App: React.FC = () => {
   const [snapshot, setSnapshot] = useState<BusinessWorkspaceSnapshot | null>(null);
   const [activeRoute, setActiveRoute] = useState<NavRoute>('dashboard');
   const [navigationIntent, setNavigationIntent] = useState<NavigationIntent | null>(null);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>('profile');
+  const [settingsTabState, setSettingsTabState] = useState<{ tab: SettingsTab; token: number }>({
+    tab: 'profile',
+    token: 0,
+  });
   const [preselectedInvoiceForPayment, setPreselectedInvoiceForPayment] = useState<Invoice | null>(null);
   const [newBusinessOpen, setNewBusinessOpen] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
@@ -88,6 +91,12 @@ export const App: React.FC = () => {
   const navigateTo = useCallback((route: NavRoute, intent?: NavigationIntent) => {
     setActiveRoute(route);
     setNavigationIntent(intent ?? null);
+  }, []);
+
+  const openSettingsTab = useCallback((tab: SettingsTab) => {
+    setSettingsTabState((prev) => ({ tab, token: prev.token + 1 }));
+    setActiveRoute('settings');
+    setNavigationIntent(null);
   }, []);
 
   const loadWorkspace = useCallback(async (preferredBusinessId?: string) => {
@@ -356,6 +365,7 @@ export const App: React.FC = () => {
             snapshot={snapshot}
             onRefreshSnapshot={refreshSnapshot}
             onNavigate={navigateTo}
+            onManageTaxRates={() => openSettingsTab('currency_taxes')}
             navigationIntent={navigationIntent}
           />
         );
@@ -366,6 +376,7 @@ export const App: React.FC = () => {
             repo={repo}
             snapshot={snapshot}
             onRefreshSnapshot={refreshSnapshot}
+            onManageTaxRates={() => openSettingsTab('currency_taxes')}
             navigationIntent={navigationIntent}
             onRecordPayment={(inv) => {
               setPreselectedInvoiceForPayment(inv);
@@ -431,10 +442,7 @@ export const App: React.FC = () => {
             snapshot={snapshot}
             onRefreshSnapshot={refreshSnapshot}
             onNavigate={navigateTo}
-            onOpenBrandingSettings={() => {
-              setSettingsTab('assets');
-              navigateTo('settings');
-            }}
+            onOpenBrandingSettings={() => openSettingsTab('assets')}
           />
         );
       case 'settings':
@@ -444,7 +452,8 @@ export const App: React.FC = () => {
             mode={mode}
             repo={repo}
             snapshot={snapshot}
-            initialTab={settingsTab}
+            initialTab={settingsTabState.tab}
+            initialTabToken={settingsTabState.token}
             onRefresh={refreshSnapshot}
             onResetDemo={
               mode === 'demo'

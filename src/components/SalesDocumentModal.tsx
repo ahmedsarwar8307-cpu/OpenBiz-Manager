@@ -12,6 +12,7 @@ import {
   syncLineLegacyTaxFields,
   taxRateToLineTaxInput,
 } from './LineTaxesEditor';
+import { QuickTaxRateModal } from './QuickTaxRateModal';
 import type {
   BusinessWorkspaceSnapshot,
   CustomerPayment,
@@ -40,6 +41,8 @@ interface SalesDocumentModalProps {
   existingDocument?: Quotation | Invoice | null;
   onClose: () => void;
   onSaved: (saved: Quotation | Invoice, issuedNow: boolean, initialPayment?: CustomerPayment | null) => Promise<void>;
+  onRefreshSnapshot?: () => Promise<void>;
+  onManageTaxRates?: () => void;
 }
 
 function addDays(dateIso: string, days: number): string {
@@ -74,6 +77,8 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
   existingDocument,
   onClose,
   onSaved,
+  onRefreshSnapshot,
+  onManageTaxRates,
 }) => {
   const today = new Date().toISOString().slice(0, 10);
   const salespeopleEnabled = snapshot.modules.some((m) => m.moduleKey === 'salespeople' && m.isEnabled);
@@ -82,12 +87,26 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
   const canRecordInitialPayment =
     paymentsEnabled &&
     hasRolePermission(snapshot.currentRole, 'payments.write', snapshot.rolePermissions, employeeRbacEnabled);
+  const canManageTaxRates = hasRolePermission(
+    snapshot.currentRole,
+    'settings.manage',
+    snapshot.rolePermissions,
+    employeeRbacEnabled,
+  );
+  const [extraTaxRates, setExtraTaxRates] = useState<TaxRate[]>([]);
+  const [quickTaxLineIndex, setQuickTaxLineIndex] = useState<number | null>(null);
+  const mergedTaxRates = useMemo(() => {
+    const byId = new Map<string, TaxRate>();
+    snapshot.taxRates.forEach((t) => byId.set(t.id, t));
+    extraTaxRates.forEach((t) => byId.set(t.id, t));
+    return Array.from(byId.values());
+  }, [snapshot.taxRates, extraTaxRates]);
   const activeTaxRates = useMemo(
     () =>
-      snapshot.taxRates
+      mergedTaxRates
         .filter((t) => t.isActive)
         .sort((a, b) => a.calculationOrder - b.calculationOrder || a.name.localeCompare(b.name)),
-    [snapshot.taxRates],
+    [mergedTaxRates],
   );
   const defaultTaxes = useMemo(
     () => activeTaxRates.filter((t) => t.isDefault),
@@ -1068,6 +1087,16 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                           decimalPlacesOverride={snapshot.settings.decimalPlacesOverride}
                           roundingMode={snapshot.settings.roundingMode}
                           error={fieldErrors[`item_${idx}_taxes`]}
+                          canManageTaxRates={canManageTaxRates}
+                          onQuickCreateTax={(lineIdx) => setQuickTaxLineIndex(lineIdx)}
+                          onManageTaxRates={
+                            onManageTaxRates
+                              ? () => {
+                                  onClose();
+                                  onManageTaxRates();
+                                }
+                              : undefined
+                          }
                           onChangeTaxes={(nextTaxes) => handleChangeLineTaxes(idx, nextTaxes)}
                         />
                       </div>
@@ -1459,6 +1488,37 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
           </button>
         </div>
       </div>
+
+      {quickTaxLineIndex !== null ? (
+        <QuickTaxRateModal
+          businessId={snapshot.business.id}
+          lineIndex={quickTaxLineIndex}
+          existingTaxRates={mergedTaxRates}
+          repo={repo}
+          onClose={() => setQuickTaxLineIndex(null)}
+          onCreated={async (created, applyToLine) => {
+            const targetIdx = quickTaxLineIndex;
+            setExtraTaxRates((prev) => [...prev.filter((t) => t.id !== created.id), created]);
+            if (applyToLine && targetIdx !== null) {
+              const currentLineTaxes = items[targetIdx]?.taxes ?? [];
+              if (!currentLineTaxes.some((t) => t.taxRateId === created.id)) {
+                handleChangeLineTaxes(targetIdx, [...currentLineTaxes, taxRateToLineTaxInput(created)]);
+              }
+            }
+            setQuickTaxLineIndex(null);
+            await onRefreshSnapshot?.();
+          }}
+          onOpenSettings={
+            onManageTaxRates
+              ? () => {
+                  setQuickTaxLineIndex(null);
+                  onClose();
+                  onManageTaxRates();
+                }
+              : undefined
+          }
+        />
+      ) : null}
     </div>
   );
 };

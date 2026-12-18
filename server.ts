@@ -573,6 +573,7 @@ export async function createServer() {
           subtitleText: typeof tmplHeader.subtitleText === 'string' ? tmplHeader.subtitleText : '',
           showTaxId: tmplHeader.showTaxId !== false,
           showContact: tmplHeader.showContact !== false,
+          showCountry: tmplHeader.showCountry !== false,
         },
         footerConfig: {
           footerText: typeof tmplFooter.footerText === 'string' ? tmplFooter.footerText : '',

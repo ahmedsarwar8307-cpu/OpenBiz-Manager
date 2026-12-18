@@ -38,6 +38,7 @@ interface InvoicesViewProps {
   snapshot: BusinessWorkspaceSnapshot;
   onRefreshSnapshot: () => Promise<void>;
   onRecordPayment?: (invoice: Invoice) => void;
+  onManageTaxRates?: () => void;
   navigationIntent?: NavigationIntent | null;
 }
 
@@ -55,6 +56,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
   snapshot,
   onRefreshSnapshot,
   onRecordPayment,
+  onManageTaxRates,
   navigationIntent,
 }) => {
   const paymentsEnabled = snapshot.modules.some((m) => m.moduleKey === 'payments' && m.isEnabled);
@@ -781,6 +783,8 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
           repo={repo}
           snapshot={snapshot}
           existingDocument={editingInvoice}
+          onRefreshSnapshot={onRefreshSnapshot}
+          onManageTaxRates={onManageTaxRates}
           onClose={() => {
             setEditorOpen(false);
             setEditingInvoice(null);

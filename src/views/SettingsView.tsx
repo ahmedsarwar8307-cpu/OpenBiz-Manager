@@ -29,6 +29,7 @@ interface SettingsViewProps {
   repo: OpenBizRepository;
   snapshot: BusinessWorkspaceSnapshot;
   initialTab?: SettingsTab;
+  initialTabToken?: number;
   onRefresh: () => Promise<void>;
   onResetDemo?: () => void;
 }
@@ -38,6 +39,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   repo,
   snapshot,
   initialTab = 'profile',
+  initialTabToken = 0,
   onRefresh,
   onResetDemo,
 }) => {
@@ -89,7 +91,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   useEffect(() => {
     setTab(initialTab);
-  }, [initialTab]);
+  }, [initialTab, initialTabToken]);
 
   useEffect(() => {
     setName(snapshot.business.name);
@@ -1329,6 +1331,7 @@ const TemplateIdentityEditor: React.FC<{
   const [subtitleText, setSubtitleText] = useState(template.headerConfig?.subtitleText ?? '');
   const [showTaxId, setShowTaxId] = useState(template.headerConfig?.showTaxId ?? true);
   const [showContact, setShowContact] = useState(template.headerConfig?.showContact ?? true);
+  const [showCountry, setShowCountry] = useState(template.headerConfig?.showCountry !== false);
   const [footerText, setFooterText] = useState(template.footerConfig?.footerText ?? '');
   const [showPageNumbers, setShowPageNumbers] = useState(template.footerConfig?.showPageNumbers ?? true);
   const [marginTopMm, setMarginTopMm] = useState(template.marginTopMm);
@@ -1348,6 +1351,7 @@ const TemplateIdentityEditor: React.FC<{
     setSubtitleText(template.headerConfig?.subtitleText ?? '');
     setShowTaxId(template.headerConfig?.showTaxId ?? true);
     setShowContact(template.headerConfig?.showContact ?? true);
+    setShowCountry(template.headerConfig?.showCountry !== false);
     setFooterText(template.footerConfig?.footerText ?? '');
     setShowPageNumbers(template.footerConfig?.showPageNumbers ?? true);
     setMarginTopMm(template.marginTopMm);
@@ -1372,6 +1376,7 @@ const TemplateIdentityEditor: React.FC<{
         subtitleText: subtitleText.trim(),
         showTaxId,
         showContact,
+        showCountry,
       },
       footerConfig: {
         footerText: footerText.trim(),
@@ -1463,6 +1468,10 @@ const TemplateIdentityEditor: React.FC<{
         <label className="flex items-center gap-2 cursor-pointer">
           <input type="checkbox" checked={showContact} onChange={(e) => setShowContact(e.target.checked)} />
           <span>Show Contact Info</span>
+        </label>
+        <label className="flex items-center gap-2 cursor-pointer">
+          <input type="checkbox" checked={showCountry} onChange={(e) => setShowCountry(e.target.checked)} />
+          <span>Show Country</span>
         </label>
       </div>
 

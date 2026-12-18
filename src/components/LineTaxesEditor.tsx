@@ -1,6 +1,6 @@
 import React from 'react';
 import Decimal from 'decimal.js';
-import { X } from 'lucide-react';
+import { Plus, Settings, X } from 'lucide-react';
 import { formatCurrency } from '../lib/currency';
 import type {
   RoundingMode,
@@ -117,6 +117,9 @@ interface LineTaxesEditorProps {
   decimalPlacesOverride?: number | null;
   roundingMode: RoundingMode;
   error?: string;
+  canManageTaxRates?: boolean;
+  onQuickCreateTax?: (lineIndex: number) => void;
+  onManageTaxRates?: () => void;
   onChangeTaxes: (nextTaxes: SalesLineItemTaxInput[]) => void;
 }
 
@@ -129,6 +132,9 @@ export const LineTaxesEditor: React.FC<LineTaxesEditorProps> = ({
   decimalPlacesOverride,
   roundingMode,
   error,
+  canManageTaxRates = true,
+  onQuickCreateTax,
+  onManageTaxRates,
   onChangeTaxes,
 }) => {
   const sortedActive = [...activeTaxRates].sort(
@@ -189,6 +195,26 @@ export const LineTaxesEditor: React.FC<LineTaxesEditorProps> = ({
               </option>
             ))}
           </select>
+          {onQuickCreateTax && canManageTaxRates ? (
+            <button
+              type="button"
+              onClick={() => onQuickCreateTax(lineIndex)}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <Plus className="h-3 w-3" />
+              Custom Tax
+            </button>
+          ) : null}
+          {onManageTaxRates ? (
+            <button
+              type="button"
+              onClick={onManageTaxRates}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              <Settings className="h-3 w-3" />
+              Manage Tax Rates
+            </button>
+          ) : null}
         </div>
       </div>
 

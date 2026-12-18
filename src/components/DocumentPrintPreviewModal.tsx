@@ -162,6 +162,7 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
   const partySnap = document.partySnapshot;
   const recipientSnap = document.recipientSnapshot;
 
+  const showCountry = tmpl?.headerConfig?.showCountry !== false;
   const bizDisplay = {
     name: bizSnap?.name || snapshot.business.name,
     legalName: bizSnap?.legalName ?? snapshot.business.legalName,
@@ -173,7 +174,7 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
       bizSnap?.addressLine1 ?? snapshot.settings.addressLine1,
       bizSnap?.city ?? snapshot.settings.city,
       bizSnap?.postalCode ?? snapshot.settings.postalCode,
-      bizSnap?.countryCode ?? snapshot.business.countryCode,
+      showCountry ? (bizSnap?.countryCode ?? snapshot.business.countryCode) : null,
     ]
       .filter(Boolean)
       .join(', '),
@@ -597,21 +598,31 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
 
               {/* Notes / Totals + Totals-Area Stamp & Signature Slots */}
               <div className="flex flex-row justify-between items-start gap-6 pt-2 print-avoid-break">
-                <div className="flex-1 space-y-3 text-xs text-slate-600">
-                  {document.notes ? (
-                    <div>
-                      <div className="font-semibold text-slate-800">Notes</div>
-                      <p className="mt-0.5 whitespace-pre-line">{document.notes}</p>
+                {(() => {
+                  const trimmedNotes = typeof document.notes === 'string' ? document.notes.trim() : '';
+                  const trimmedTerms = typeof document.terms === 'string' ? document.terms.trim() : '';
+                  const totalsLeftMarks = renderMarksForSlot('totals_left', false);
+                  if (!trimmedNotes && !trimmedTerms && !totalsLeftMarks) {
+                    return <div className="flex-1" />;
+                  }
+                  return (
+                    <div className="flex-1 space-y-3 text-xs text-slate-600">
+                      {trimmedNotes ? (
+                        <div>
+                          <div className="font-semibold text-slate-800">Notes</div>
+                          <p className="mt-0.5 whitespace-pre-line">{trimmedNotes}</p>
+                        </div>
+                      ) : null}
+                      {trimmedTerms ? (
+                        <div>
+                          <div className="font-semibold text-slate-800">Terms &amp; Conditions</div>
+                          <p className="mt-0.5 whitespace-pre-line">{trimmedTerms}</p>
+                        </div>
+                      ) : null}
+                      {totalsLeftMarks}
                     </div>
-                  ) : null}
-                  {document.terms ? (
-                    <div>
-                      <div className="font-semibold text-slate-800">Terms &amp; Conditions</div>
-                      <p className="mt-0.5 whitespace-pre-line">{document.terms}</p>
-                    </div>
-                  ) : null}
-                  {renderMarksForSlot('totals_left', false)}
-                </div>
+                  );
+                })()}
 
                 <div className="w-80 space-y-2 text-xs shrink-0">
                   <div className="flex justify-between text-slate-600">

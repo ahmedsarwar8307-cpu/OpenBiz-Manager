@@ -252,6 +252,7 @@ export interface DocumentHeaderConfig {
   subtitleText: string;
   showTaxId: boolean;
   showContact: boolean;
+  showCountry: boolean;
 }
 
 export interface DocumentFooterConfig {

@@ -35,6 +35,7 @@ interface QuotationsViewProps {
   snapshot: BusinessWorkspaceSnapshot;
   onRefreshSnapshot: () => Promise<void>;
   onNavigate: (route: NavRoute, intent?: NavigationIntent) => void;
+  onManageTaxRates?: () => void;
   navigationIntent?: NavigationIntent | null;
 }
 
@@ -53,6 +54,7 @@ export const QuotationsView: React.FC<QuotationsViewProps> = ({
   snapshot,
   onRefreshSnapshot,
   onNavigate,
+  onManageTaxRates,
   navigationIntent,
 }) => {
   const moduleEnabled = snapshot.modules.some((m) => m.moduleKey === 'sales_quotations' && m.isEnabled);
@@ -792,6 +794,8 @@ export const QuotationsView: React.FC<QuotationsViewProps> = ({
           repo={repo}
           snapshot={snapshot}
           existingDocument={editingQuotation}
+          onRefreshSnapshot={onRefreshSnapshot}
+          onManageTaxRates={onManageTaxRates}
           onClose={() => {
             setEditorOpen(false);
             setEditingQuotation(null);

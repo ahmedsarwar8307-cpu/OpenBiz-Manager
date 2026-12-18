@@ -37,6 +37,7 @@ export interface PdfRenderPayload {
       subtitleText?: string;
       showTaxId?: boolean;
       showContact?: boolean;
+      showCountry?: boolean;
     };
     footerConfig?: {
       footerText?: string;
@@ -233,6 +234,7 @@ export async function renderSalesDocumentPdf(payload: PdfRenderPayload): Promise
     const footerCfg = payload.template.footerConfig ?? {};
     const showTaxId = headerCfg.showTaxId !== false;
     const showContact = headerCfg.showContact !== false;
+    const showCountry = headerCfg.showCountry !== false;
 
     let y = doc.page.margins.top;
 
@@ -271,7 +273,12 @@ export async function renderSalesDocumentPdf(payload: PdfRenderPayload): Promise
     doc.font('Helvetica').fontSize(isCompact ? 8 : 8.5).fillColor(muted);
     const bizLines = [
       payload.business.legalName,
-      [payload.business.addressLine1, payload.business.city, payload.business.postalCode, payload.business.countryCode]
+      [
+        payload.business.addressLine1,
+        payload.business.city,
+        payload.business.postalCode,
+        showCountry ? payload.business.countryCode : null,
+      ]
         .filter(Boolean)
         .join(', '),
       showTaxId && payload.business.taxRegistrationNo ? `Tax Reg: ${payload.business.taxRegistrationNo}` : null,
@@ -647,22 +654,24 @@ export async function renderSalesDocumentPdf(payload: PdfRenderPayload): Promise
     }
 
     // Notes & Terms
-    if (payload.notes) {
+    const trimmedNotes = typeof payload.notes === 'string' ? payload.notes.trim() : '';
+    if (trimmedNotes) {
       if (y > doc.page.height - doc.page.margins.bottom - 70) {
         doc.addPage();
         y = doc.page.margins.top;
       }
       doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#0F172A').text('Notes', leftX, y);
-      doc.font('Helvetica').fontSize(8).fillColor(muted).text(payload.notes, leftX, doc.y + 2, { width: pageWidth });
+      doc.font('Helvetica').fontSize(8).fillColor(muted).text(trimmedNotes, leftX, doc.y + 2, { width: pageWidth });
       y = doc.y + 10;
     }
-    if (payload.terms) {
+    const trimmedTerms = typeof payload.terms === 'string' ? payload.terms.trim() : '';
+    if (trimmedTerms) {
       if (y > doc.page.height - doc.page.margins.bottom - 70) {
         doc.addPage();
         y = doc.page.margins.top;
       }
       doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#0F172A').text('Terms & Conditions', leftX, y);
-      doc.font('Helvetica').fontSize(8).fillColor(muted).text(payload.terms, leftX, doc.y + 2, { width: pageWidth });
+      doc.font('Helvetica').fontSize(8).fillColor(muted).text(trimmedTerms, leftX, doc.y + 2, { width: pageWidth });
       y = doc.y + 10;
     }
 

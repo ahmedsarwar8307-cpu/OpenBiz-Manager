@@ -146,4 +146,124 @@ test.describe('OpenBiz Manager — Demo Sandbox E2E Smoke Suite', () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('verifies custom tax quick-create & persistence, optional Notes trimming, PDF download, and independent Show Country letterhead toggle', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.goto('/');
+    await page.getByRole('button', { name: /Open Demo Workspace/i }).click();
+    await expect(page.getByRole('heading', { name: 'Apex Trading & Supply Co.' })).toBeVisible();
+
+    const nav = page.getByRole('navigation', { name: 'Primary navigation' });
+
+    // 1. Verify Manage Tax Rates shortcut opens Settings -> Currency & Taxes directly
+    await nav.getByRole('button', { name: 'Invoices', exact: true }).click();
+    await page.getByRole('button', { name: /New Invoice/i }).click();
+    await page.getByRole('button', { name: /Manage Tax Rates/i }).first().click();
+    await expect(page.getByRole('heading', { name: 'Currency, Decimal Precision & Rounding' })).toBeVisible();
+
+    // 2. Quick-create custom tax "Provincial Service Levy" (PSL-5, 5%) from Invoice editor, apply it, and save whitespace-only Notes
+    await nav.getByRole('button', { name: 'Invoices', exact: true }).click();
+    await page.getByRole('button', { name: /New Invoice/i }).click();
+    await page.getByPlaceholder('Item or service description').first().fill('Custom Levy Service');
+    await page.getByLabel(/Unit Price/i).first().fill('1000');
+
+    // Clear default GST first so tax math isolates PSL-5 (1000 + 50 = 1050.00)
+    const clearTaxesBtn = page.getByRole('button', { name: /Clear taxes/i }).first();
+    if (await clearTaxesBtn.isVisible().catch(() => false)) {
+      await clearTaxesBtn.click();
+    }
+
+    await page.getByRole('button', { name: /Custom Tax/i }).first().click();
+    await expect(page.getByRole('heading', { name: 'Create Custom Tax Rate' })).toBeVisible();
+    await page.getByLabel(/Custom Tax Name/i).fill('Provincial Service Levy');
+    await page.getByLabel(/Custom Tax Code/i).fill('PSL-5');
+    await page.getByLabel(/Rate %/i).fill('5');
+    await page.getByRole('button', { name: 'Save Custom Tax' }).click();
+
+    // Verify new custom tax is immediately selectable in the tax dropdown
+    const taxSelect = page.getByLabel('Add tax rate to line 1');
+    const pslOption = await taxSelect.locator('option', { hasText: 'PSL-5' }).getAttribute('value');
+    expect(pslOption).toBeTruthy();
+    await taxSelect.selectOption(pslOption!);
+    await expect(page.getByText(/Provincial Service Levy \(5%/i)).toBeVisible();
+
+    // Whitespace-only Notes should produce zero Notes section on the rendered A4 sheet
+    await page.getByLabel(/^Notes$/i).fill('   \n   ');
+    await page.getByRole('button', { name: /Save & Issue/i }).click();
+    await expect(page.getByRole('row', { name: /INV-2026-0004.*unpaid.*1,050\.00/i })).toBeVisible();
+
+    await page.getByRole('button', { name: 'View A4 for INV-2026-0004' }).click();
+    const blankNotesSheet = page.locator('#print-sheet-root');
+    await expect(blankNotesSheet.getByText('Provincial Service Levy')).toBeVisible();
+    await expect(blankNotesSheet.getByText('Notes', { exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Close preview' }).click();
+
+    // 3. Create an invoice WITH real Notes and verify both A4 preview and PDF download
+    await page.getByRole('button', { name: /New Invoice/i }).click();
+    await page.getByPlaceholder('Item or service description').first().fill('Freight Delivery Service');
+    await page.getByLabel(/Unit Price/i).first().fill('500');
+    await page.getByLabel(/^Notes$/i).fill('Deliver via rear loading dock');
+    await page.getByRole('button', { name: /Save & Issue/i }).click();
+    await expect(page.getByRole('row', { name: /INV-2026-0005/i })).toBeVisible();
+
+    await page.getByRole('button', { name: 'View A4 for INV-2026-0005' }).click();
+    const populatedNotesSheet = page.locator('#print-sheet-root');
+    await expect(populatedNotesSheet.getByText('Notes', { exact: true })).toBeVisible();
+    await expect(populatedNotesSheet.getByText('Deliver via rear loading dock')).toBeVisible();
+
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download Server PDF' }).click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toMatch(/\.pdf$/i);
+    await page.getByRole('button', { name: 'Close preview' }).click();
+
+    // 4. Reload and confirm custom tax PSL-5 persisted in Settings -> Currency & Taxes
+    await page.reload();
+    const openDemoAfterReload = page.getByRole('button', { name: /Open Demo Workspace/i });
+    if (await openDemoAfterReload.isVisible({ timeout: 3_000 }).catch(() => false)) {
+      await openDemoAfterReload.click();
+    }
+    const navReloaded = page.getByRole('navigation', { name: 'Primary navigation' });
+    await navReloaded.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Currency & Taxes', exact: true }).click();
+    await expect(page.getByText('Provincial Service Levy')).toBeVisible();
+    await expect(page.getByText('PSL-5')).toBeVisible();
+
+    // 5. Toggle "Show Country on Company Letterhead" OFF for Invoice template only
+    await navReloaded.getByRole('button', { name: 'Documents', exact: true }).click();
+    await page.getByRole('button', { name: 'PDF Templates', exact: true }).click();
+    const invoiceTemplateCard = page.locator('section', { hasText: 'Standard Invoice' });
+    const quotationTemplateCard = page.locator('section', { hasText: 'Standard Quotation' });
+    const invShowCountry = invoiceTemplateCard.getByLabel('Show Country on Company Letterhead');
+    const qtShowCountry = quotationTemplateCard.getByLabel('Show Country on Company Letterhead');
+    await expect(invShowCountry).toBeChecked();
+    await expect(qtShowCountry).toBeChecked();
+    await invShowCountry.uncheck();
+    await expect(invoiceTemplateCard.getByText('Country Hidden')).toBeVisible();
+    await expect(quotationTemplateCard.getByText('Country Shown')).toBeVisible();
+
+    // Invoice A4 preview omits ", PK" while Quotation A4 preview still shows ", PK"
+    await navReloaded.getByRole('button', { name: 'Invoices', exact: true }).click();
+    await page.getByTitle('Preview, Print & Share').first().click();
+    const invSheet = page.locator('#print-sheet-root');
+    await expect(invSheet.getByText(/Karachi, 75500/)).toBeVisible();
+    await expect(invSheet.getByText(/Karachi, 75500, PK/)).toHaveCount(0);
+    await page.getByRole('button', { name: 'Close preview' }).click();
+
+    await navReloaded.getByRole('button', { name: 'Quotations', exact: true }).click();
+    await page.getByTitle('Preview, Print & Share').first().click();
+    const qtSheet = page.locator('#print-sheet-root');
+    await expect(qtSheet.getByText(/Karachi, 75500, PK/)).toBeVisible();
+    await page.getByRole('button', { name: 'Close preview' }).click();
+
+    // Business Profile retains Country (PK) untouched
+    await navReloaded.getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect(page.locator('input[maxlength="2"]')).toHaveValue('PK');
+
+    expect(pageErrors).toEqual([]);
+  });
 });

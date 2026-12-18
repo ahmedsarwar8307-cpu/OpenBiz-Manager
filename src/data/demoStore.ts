@@ -230,6 +230,7 @@ function defaultHeaderConfig(): DocumentHeaderConfig {
     subtitleText: '',
     showTaxId: true,
     showContact: true,
+    showCountry: true,
   };
 }
 
@@ -1770,6 +1771,7 @@ function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState {
     if (
       t.showSignature === undefined ||
       !t.headerConfig ||
+      t.headerConfig.showCountry === undefined ||
       !t.footerConfig ||
       typeof t.marginTopMm !== 'number' ||
       !t.stampPlacement ||
@@ -1778,7 +1780,11 @@ function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState {
       return {
         ...t,
         showSignature: Boolean(t.showSignature ?? false),
-        headerConfig: { ...defaultHeaderConfig(), ...(t.headerConfig ?? {}) },
+        headerConfig: {
+          ...defaultHeaderConfig(),
+          ...(t.headerConfig ?? {}),
+          showCountry: t.headerConfig?.showCountry !== false,
+        },
         footerConfig: { ...defaultFooterConfig(docType), ...(t.footerConfig ?? {}) },
         marginTopMm: typeof t.marginTopMm === 'number' ? t.marginTopMm : 15,
         marginRightMm: typeof t.marginRightMm === 'number' ? t.marginRightMm : 15,
@@ -4152,7 +4158,11 @@ export const demoStore = {
         showLetterhead: tmpl?.showLetterhead ?? false,
         showStamp: tmpl?.showStamp ?? false,
         showSignature: tmpl?.showSignature ?? false,
-        headerConfig: tmpl?.headerConfig ?? defaultHeaderConfig(),
+        headerConfig: {
+          ...defaultHeaderConfig(),
+          ...(tmpl?.headerConfig ?? {}),
+          showCountry: tmpl?.headerConfig?.showCountry !== false,
+        },
         footerConfig: tmpl?.footerConfig ?? defaultFooterConfig(documentType),
         marginTopMm: tmpl?.marginTopMm ?? 15,
         marginRightMm: tmpl?.marginRightMm ?? 15,

@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NAV_ITEMS } from '../src/components/AppShell';
 import {
@@ -686,5 +687,259 @@ describe('Sandbox Readiness, Tax Consistency, IDB Reliability & Full-Dataset Das
 
     expect(sql).toMatch(/REVOKE ALL ON FUNCTION public\.rpc_issue_invoice_with_payment/i);
     expect(sql).toMatch(/GRANT EXECUTE ON FUNCTION public\.rpc_issue_invoice_with_payment[\s\S]*TO authenticated/i);
+  });
+
+  function extractPdfText(pdfBuffer: Buffer): string {
+    const raw = pdfBuffer.toString('latin1');
+    const chunks: string[] = [];
+    const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+    let match: RegExpExecArray | null;
+    while ((match = streamRegex.exec(raw)) !== null) {
+      const streamBytes = Buffer.from(match[1], 'latin1');
+      let decoded: string;
+      try {
+        decoded = zlib.inflateSync(streamBytes).toString('latin1');
+      } catch {
+        decoded = match[1];
+      }
+      const opRegex = /\[([\s\S]*?)\]\s*TJ|<([0-9a-fA-F]+)>\s*Tj|\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g;
+      let op: RegExpExecArray | null;
+      while ((op = opRegex.exec(decoded)) !== null) {
+        if (op[1] !== undefined) {
+          const innerParts: string[] = [];
+          const hexParts = op[1].match(/<([0-9a-fA-F]+)>/g) ?? [];
+          for (const h of hexParts) {
+            const hexBody = h.slice(1, -1);
+            if (hexBody.length % 2 === 0 && hexBody.length > 0) {
+              innerParts.push(Buffer.from(hexBody, 'hex').toString('latin1'));
+            }
+          }
+          if (innerParts.length > 0) chunks.push(innerParts.join(''));
+        } else if (op[2] !== undefined) {
+          if (op[2].length % 2 === 0 && op[2].length > 0) {
+            chunks.push(Buffer.from(op[2], 'hex').toString('latin1'));
+          }
+        } else if (op[3] !== undefined) {
+          chunks.push(op[3].replace(/\\([()\\])/g, '$1'));
+        }
+      }
+    }
+    return chunks.join(' ');
+  }
+
+  it('9. supports independent per-template Show Country letterhead preference with backward-compatible default true while preserving business profile country', async () => {
+    const [biz1] = demoStore.listBusinesses();
+    // Switch to a non-default country code to ensure zero country-specific hardcoding
+    demoStore.updateBusinessProfile(biz1.id, { countryCode: 'GB' }, {});
+    const snap = demoStore.getWorkspaceSnapshot(biz1.id);
+
+    const invTemplate = snap.templates.find((t) => t.documentType === 'invoice');
+    const qtTemplate = snap.templates.find((t) => t.documentType === 'quotation');
+    expect(invTemplate).toBeDefined();
+    expect(qtTemplate).toBeDefined();
+    expect(invTemplate!.headerConfig.showCountry).toBe(true);
+    expect(qtTemplate!.headerConfig.showCountry).toBe(true);
+
+    // Backward-compatible hydration when older saved template lacks headerConfig.showCountry
+    const legacyState = JSON.parse(demoStore.exportActiveBackupJson()!) as {
+      templates: Array<{ id: string; headerConfig: Record<string, unknown> }>;
+      [k: string]: unknown;
+    };
+    legacyState.templates.forEach((t) => {
+      delete t.headerConfig.showCountry;
+    });
+    await clearDemoIdbStorage('openbiz_demo_v1');
+    await saveDemoStateToIdb(legacyState, '2026-12-18T00:00:00.000Z');
+    await demoStore.init(true);
+    const snapAfterLegacy = demoStore.getWorkspaceSnapshot(biz1.id);
+    expect(snapAfterLegacy.templates.every((t) => t.headerConfig.showCountry === true)).toBe(true);
+
+    const cust = demoStore.queryParties(biz1.id, { role: 'customer', pageSize: 5 }).items[0];
+    const invDraft = demoStore.saveInvoiceDraft(biz1.id, {
+      partyId: cust.id,
+      templateId: invTemplate!.id,
+      issueDate: '2026-12-18',
+      dueDate: '2027-01-17',
+      transactionCurrency: biz1.defaultCurrency,
+      exchangeRate: '1',
+      items: [makeLine('Letterhead Country Toggle Item', '100', [])],
+    });
+    const issuedInv = demoStore.issueInvoice(biz1.id, invDraft.id);
+
+    const qtDraft = demoStore.saveQuotationDraft(biz1.id, {
+      partyId: cust.id,
+      templateId: qtTemplate!.id,
+      issueDate: '2026-12-18',
+      expiryDate: '2027-01-02',
+      transactionCurrency: biz1.defaultCurrency,
+      exchangeRate: '1',
+      items: [makeLine('Quotation Country Visible Item', '100', [])],
+    });
+    const issuedQt = demoStore.issueQuotation(biz1.id, qtDraft.id);
+
+    // With default showCountry: true, both PDFs include countryCode 'GB'
+    const invPdfWithCountry = extractPdfText(
+      await renderSalesDocumentPdf(demoStore.buildPdfPayloadForDemo(biz1.id, 'invoice', issuedInv.id)),
+    );
+    const qtPdfWithCountry = extractPdfText(
+      await renderSalesDocumentPdf(demoStore.buildPdfPayloadForDemo(biz1.id, 'quotation', issuedQt.id)),
+    );
+    expect(invPdfWithCountry).toContain(', GB');
+    expect(qtPdfWithCountry).toContain(', GB');
+
+    // Disable Show Country ONLY on the invoice template
+    demoStore.saveDocumentTemplate(biz1.id, invTemplate!.id, {
+      headerConfig: { ...invTemplate!.headerConfig, showCountry: false },
+    });
+
+    const updatedSnap = demoStore.getWorkspaceSnapshot(biz1.id);
+    // Business profile country remains untouched
+    expect(updatedSnap.business.countryCode).toBe('GB');
+    // Quotation template stays independent (still true)
+    expect(updatedSnap.templates.find((t) => t.id === qtTemplate!.id)?.headerConfig.showCountry).toBe(true);
+    expect(updatedSnap.templates.find((t) => t.id === invTemplate!.id)?.headerConfig.showCountry).toBe(false);
+
+    const invPdfHiddenCountry = extractPdfText(
+      await renderSalesDocumentPdf(demoStore.buildPdfPayloadForDemo(biz1.id, 'invoice', issuedInv.id)),
+    );
+    const qtPdfStillVisible = extractPdfText(
+      await renderSalesDocumentPdf(demoStore.buildPdfPayloadForDemo(biz1.id, 'quotation', issuedQt.id)),
+    );
+
+    expect(invPdfHiddenCountry).not.toContain(', GB');
+    expect(invPdfHiddenCountry).toContain(updatedSnap.settings.city!);
+    expect(invPdfHiddenCountry).toContain(updatedSnap.business.legalName!);
+    expect(qtPdfStillVisible).toContain(', GB');
+  });
+
+  it('10. treats null, undefined, empty, and whitespace-only Notes as empty in PDF output while preserving populated notes', async () => {
+    const [biz1] = demoStore.listBusinesses();
+    const cust = demoStore.queryParties(biz1.id, { role: 'customer', pageSize: 5 }).items[0];
+    const baseInv = demoStore.issueInvoice(
+      biz1.id,
+      demoStore.saveInvoiceDraft(biz1.id, {
+        partyId: cust.id,
+        issueDate: '2026-12-18',
+        dueDate: '2027-01-17',
+        transactionCurrency: biz1.defaultCurrency,
+        exchangeRate: '1',
+        notes: 'Deliver to loading bay before 4 PM',
+        terms: '',
+        items: [makeLine('Advisory Retainer Service', '250', [])],
+      }).id,
+    );
+
+    const basePayload = demoStore.buildPdfPayloadForDemo(biz1.id, 'invoice', baseInv.id);
+    const textWithNotes = extractPdfText(await renderSalesDocumentPdf(basePayload));
+    expect(textWithNotes).toContain('Notes');
+    expect(textWithNotes).toContain('Deliver to loading bay before 4 PM');
+
+    for (const emptyNote of [null, undefined, '', '   \n\t   '] as Array<string | null | undefined>) {
+      const textWithoutNotes = extractPdfText(
+        await renderSalesDocumentPdf({
+          ...basePayload,
+          notes: (emptyNote ?? null) as string | null,
+          terms: '   \n  ',
+        }),
+      );
+      expect(textWithoutNotes).not.toContain('Notes');
+      expect(textWithoutNotes).not.toContain('Terms & Conditions');
+    }
+  });
+
+  it('11. verifies full custom tax workflow (Provincial Service Levy PSL-5): validation, persistence, calculation, PDF output, snapshot immutability, and SQL RLS', async () => {
+    const [biz1] = demoStore.listBusinesses();
+    const snapBefore = demoStore.getWorkspaceSnapshot(biz1.id);
+
+    const customTaxInput = makeTaxInput({
+      name: 'Provincial Service Levy',
+      code: 'PSL-5',
+      ratePercent: '5',
+      taxCategory: 'additional',
+      taxType: 'exclusive',
+      taxableBase: 'line_net',
+      calculationOrder: 30,
+      isDefault: false,
+      isActive: true,
+    });
+    const validation = validateTaxRateInput(customTaxInput, snapBefore.taxRates);
+    expect(validation.isValid).toBe(true);
+
+    const createdTax = demoStore.upsertTaxRate(biz1.id, customTaxInput);
+    expect(createdTax.name).toBe('Provincial Service Levy');
+    expect(createdTax.code).toBe('PSL-5');
+
+    // Verify persistence across flush + IDB reload
+    await demoStore.flushPersistence();
+    await demoStore.init(true);
+    const snapReloaded = demoStore.getWorkspaceSnapshot(biz1.id);
+    const persistedTax = snapReloaded.taxRates.find((t) => t.id === createdTax.id);
+    expect(persistedTax).toBeDefined();
+    expect(Number(persistedTax!.ratePercent)).toBe(5);
+
+    // Apply custom tax on Quotation and Invoice
+    const cust = demoStore.queryParties(biz1.id, { role: 'customer', pageSize: 5 }).items[0];
+    const qt = demoStore.issueQuotation(
+      biz1.id,
+      demoStore.saveQuotationDraft(biz1.id, {
+        partyId: cust.id,
+        issueDate: '2026-12-18',
+        expiryDate: '2027-01-02',
+        transactionCurrency: biz1.defaultCurrency,
+        exchangeRate: '1',
+        items: [makeLine('Provincial Consulting Deliverable', '1000', [persistedTax!], '2')],
+      }).id,
+    );
+    expect(qt.subtotal).toBe('2000.00');
+    expect(qt.additionalTaxTotal).toBe('100.00');
+    expect(qt.grandTotal).toBe('2100.00');
+    const qtPdfText = extractPdfText(
+      await renderSalesDocumentPdf(demoStore.buildPdfPayloadForDemo(biz1.id, 'quotation', qt.id)),
+    );
+    expect(qtPdfText).toContain('Provincial Service Levy');
+    expect(qtPdfText).toContain('2,100.00');
+
+    const inv = demoStore.issueInvoice(
+      biz1.id,
+      demoStore.saveInvoiceDraft(biz1.id, {
+        partyId: cust.id,
+        issueDate: '2026-12-18',
+        dueDate: '2027-01-17',
+        transactionCurrency: biz1.defaultCurrency,
+        exchangeRate: '1',
+        items: [makeLine('Provincial Implementation Fee', '1000', [persistedTax!], '1')],
+      }).id,
+    );
+    expect(inv.additionalTaxTotal).toBe('50.00');
+    expect(inv.grandTotal).toBe('1050.00');
+    const invPdfText = extractPdfText(
+      await renderSalesDocumentPdf(demoStore.buildPdfPayloadForDemo(biz1.id, 'invoice', inv.id)),
+    );
+    expect(invPdfText).toContain('Provincial Service Levy');
+    expect(invPdfText).toContain('1,050.00');
+
+    // Updating custom tax rate later does NOT mutate already-issued invoice snapshot
+    const updatedTax = demoStore.upsertTaxRate(biz1.id, {
+      ...customTaxInput,
+      id: createdTax.id,
+      ratePercent: '8',
+    });
+    expect(Number(updatedTax.ratePercent)).toBe(8);
+
+    const historicalInv = demoStore.getInvoice(biz1.id, inv.id);
+    expect(historicalInv.additionalTaxTotal).toBe('50.00');
+    expect(historicalInv.grandTotal).toBe('1050.00');
+    expect(Number(historicalInv.items[0].taxes?.[0]?.ratePercent)).toBe(5);
+
+    // Verify Live Supabase SQL schema & RLS support arbitrary custom taxes + immutable line tax snapshots
+    const sql002 = fs.readFileSync(path.resolve('supabase/migrations/002_stage1_business_and_config.sql'), 'utf8');
+    const sql004 = fs.readFileSync(path.resolve('supabase/migrations/004_stage1_rls_and_functions.sql'), 'utf8');
+    const sql013 = fs.readFileSync(path.resolve('supabase/migrations/013_final_upgrade_multitax_and_onetime_payments.sql'), 'utf8');
+    expect(sql002).toMatch(/CREATE TABLE IF NOT EXISTS public\.tax_rates/i);
+    expect(sql004).toMatch(/CREATE POLICY tax_rates_insert ON public\.tax_rates/i);
+    expect(sql004).toMatch(/CREATE POLICY tax_rates_update ON public\.tax_rates/i);
+    expect(sql013).toMatch(/CREATE TABLE IF NOT EXISTS public\.quotation_item_taxes/i);
+    expect(sql013).toMatch(/CREATE TABLE IF NOT EXISTS public\.invoice_item_taxes/i);
+    expect(sql013).toMatch(/'additional'/i);
   });
 });
