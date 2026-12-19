@@ -826,10 +826,19 @@ export function deriveProjectProfitability(params: {
   projectCosts: ProjectCost[];
   expenseLinks: ProjectExpenseLink[];
   expenses: Expense[];
+  milestones?: import('../types/openbiz').ProjectMilestone[];
+  milestoneInvoiceLinks?: import('../types/openbiz').ProjectMilestoneInvoiceLink[];
+  today?: string;
 }): ProjectProfitabilitySummary {
   const decimals = getEffectiveDecimalPlaces(params.baseCurrency, params.decimalPlacesOverride);
   const { project, roundingMode } = params;
+  const today = params.today || new Date().toISOString().slice(0, 10);
 
+  const contractValBase = roundCurrency(
+    new Decimal(project.contractValue || 0).times(project.exchangeRate || 1),
+    decimals,
+    roundingMode,
+  );
   const estRevBase = roundCurrency(
     new Decimal(project.estimatedRevenue || 0).times(project.exchangeRate || 1),
     decimals,
@@ -920,6 +929,45 @@ export function deriveProjectProfitability(params: {
     ? roundCurrency(profit.div(revenueExTax).times(100), 2, roundingMode)
     : new Decimal(0);
 
+  // Milestone rollups (base currency) — strictly separate from earned ex-tax revenue & profit
+  const projMilestones = (params.milestones ?? []).filter((m) => m.projectId === project.id);
+  const projMsLinks = (params.milestoneInvoiceLinks ?? []).filter((l) => l.projectId === project.id);
+  let milestonePlannedTotal = new Decimal(0);
+  for (const ms of projMilestones) {
+    const rawPlanned =
+      ms.amountType === 'percent' && ms.percentageValue && new Decimal(project.contractValue || 0).gt(0)
+        ? new Decimal(project.contractValue || 0).times(new Decimal(ms.percentageValue)).div(100)
+        : new Decimal(ms.plannedAmount || 0);
+    milestonePlannedTotal = milestonePlannedTotal.plus(
+      roundCurrency(rawPlanned.times(project.exchangeRate || 1), decimals, roundingMode),
+    );
+  }
+  let milestoneInvoicedTotal = new Decimal(0);
+  let milestoneCollectedTotal = new Decimal(0);
+  let milestoneOverdueTotal = new Decimal(0);
+  for (const ml of projMsLinks) {
+    const inv = invMap.get(ml.invoiceId);
+    if (!inv || inv.status !== 'issued') continue;
+    const exRate = new Decimal(inv.exchangeRate || 1);
+    const allocTx = new Decimal(ml.allocatedAmount || 0);
+    const grandTx = new Decimal(inv.grandTotal || 0);
+    const share = grandTx.gt(0) ? Decimal.min(1, allocTx.div(grandTx)) : new Decimal(0);
+    const bal = params.invoiceBalances[inv.id];
+    const netPaidTx = new Decimal(bal?.netAmountPaid ?? 0);
+    const dueTx = new Decimal(bal?.balanceDue ?? inv.grandTotal ?? 0);
+
+    milestoneInvoicedTotal = milestoneInvoicedTotal.plus(roundCurrency(allocTx.times(exRate), decimals, roundingMode));
+    milestoneCollectedTotal = milestoneCollectedTotal.plus(
+      roundCurrency(netPaidTx.times(share).times(exRate), decimals, roundingMode),
+    );
+    if (inv.dueDate && inv.dueDate < today && dueTx.gt(0)) {
+      milestoneOverdueTotal = milestoneOverdueTotal.plus(
+        roundCurrency(dueTx.times(share).times(exRate), decimals, roundingMode),
+      );
+    }
+  }
+  const unbilledContractValue = Decimal.max(0, contractValBase.minus(invoicedGrossTotal));
+
   return {
     projectId: project.id,
     baseCurrency: params.baseCurrency,
@@ -942,6 +990,13 @@ export function deriveProjectProfitability(params: {
     costVariance: roundToStorageString(costVariance, decimals, roundingMode),
     profit: roundToStorageString(profit, decimals, roundingMode),
     profitMarginPercent: marginPct.toFixed(2),
+    contractValueBase: contractValBase.toFixed(decimals),
+    unbilledContractValue: roundToStorageString(unbilledContractValue, decimals, roundingMode),
+    milestoneCount: projMilestones.length,
+    milestonePlannedTotal: roundToStorageString(milestonePlannedTotal, decimals, roundingMode),
+    milestoneInvoicedTotal: roundToStorageString(milestoneInvoicedTotal, decimals, roundingMode),
+    milestoneCollectedTotal: roundToStorageString(milestoneCollectedTotal, decimals, roundingMode),
+    milestoneOverdueTotal: roundToStorageString(milestoneOverdueTotal, decimals, roundingMode),
   };
 }
 

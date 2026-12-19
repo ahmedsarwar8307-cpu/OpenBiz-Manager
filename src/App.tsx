@@ -424,6 +424,7 @@ export const App: React.FC = () => {
             snapshot={snapshot}
             onRefreshSnapshot={refreshSnapshot}
             navigationIntent={navigationIntent}
+            onNavigate={navigateTo}
           />
         );
       case 'reports':

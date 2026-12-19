@@ -132,12 +132,31 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
     loadInvoices();
   }, [loadInvoices]);
 
+  const [pendingMilestoneLink, setPendingMilestoneLink] = useState<{
+    projectId: string;
+    milestoneId: string;
+    partyId?: string | null;
+    currency?: string | null;
+    sourceLabel?: string | null;
+  } | null>(null);
+
   const handledIntentRef = useRef<number | null>(null);
   useEffect(() => {
     if (!navigationIntent || handledIntentRef.current === navigationIntent.token) return;
     if (navigationIntent.action === 'create') {
       handledIntentRef.current = navigationIntent.token;
       setEditingInvoice(null);
+      if (navigationIntent.projectId && navigationIntent.milestoneId) {
+        setPendingMilestoneLink({
+          projectId: navigationIntent.projectId,
+          milestoneId: navigationIntent.milestoneId,
+          partyId: navigationIntent.preselectedPartyId ?? null,
+          currency: navigationIntent.preselectedCurrency ?? null,
+          sourceLabel: navigationIntent.sourceLabel ?? null,
+        });
+      } else {
+        setPendingMilestoneLink(null);
+      }
       setEditorOpen(true);
     } else if (navigationIntent.recordId) {
       let cancelled = false;
@@ -783,26 +802,60 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
           repo={repo}
           snapshot={snapshot}
           existingDocument={editingInvoice}
+          initialPartyId={pendingMilestoneLink?.partyId ?? null}
+          initialCurrency={pendingMilestoneLink?.currency ?? null}
+          contextBannerLabel={pendingMilestoneLink?.sourceLabel ?? null}
           onRefreshSnapshot={onRefreshSnapshot}
           onManageTaxRates={onManageTaxRates}
           onClose={() => {
             setEditorOpen(false);
             setEditingInvoice(null);
+            setPendingMilestoneLink(null);
           }}
           onSaved={async (saved, issuedNow, initialPayment) => {
+            const msIntent = pendingMilestoneLink;
             setEditorOpen(false);
             setEditingInvoice(null);
+            setPendingMilestoneLink(null);
+            let linkError: string | null = null;
+            if (msIntent) {
+              try {
+                await repo.linkInvoiceToMilestone(
+                  snapshot.business.id,
+                  msIntent.projectId,
+                  msIntent.milestoneId,
+                  saved.id,
+                  (saved as Invoice).grandTotal,
+                  msIntent.sourceLabel ? `Created from ${msIntent.sourceLabel}` : 'Created from billing milestone',
+                );
+              } catch (err) {
+                linkError = err instanceof Error ? err.message : 'Invoice saved, but linking to milestone failed.';
+              }
+            }
+            await Promise.all([loadInvoices(), onRefreshSnapshot()]);
+            if (linkError) {
+              setError(`Invoice saved, but linking to milestone failed: ${linkError}`);
+            }
             if (issuedNow) {
-              setNotice(null);
+              setNotice(
+                msIntent && !linkError
+                  ? `Invoice issued and linked to ${msIntent.sourceLabel || 'billing milestone'}.`
+                  : null,
+              );
               setPostIssueBanner({
                 invoice: saved as Invoice,
                 payment: initialPayment ?? null,
               });
             } else {
               setPostIssueBanner(null);
-              setNotice('Saved draft invoice.');
+              setNotice(
+                msIntent && !linkError
+                  ? `Saved draft invoice and linked to ${msIntent.sourceLabel || 'billing milestone'}.`
+                  : linkError
+                    ? 'Saved draft invoice (not linked to milestone).'
+                    : 'Saved draft invoice.',
+              );
             }
-            await Promise.all([loadInvoices(), onRefreshSnapshot()]);
           }}
         />
       ) : null}

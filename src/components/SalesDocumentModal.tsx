@@ -43,6 +43,9 @@ interface SalesDocumentModalProps {
   onSaved: (saved: Quotation | Invoice, issuedNow: boolean, initialPayment?: CustomerPayment | null) => Promise<void>;
   onRefreshSnapshot?: () => Promise<void>;
   onManageTaxRates?: () => void;
+  initialPartyId?: string | null;
+  initialCurrency?: string | null;
+  contextBannerLabel?: string | null;
 }
 
 function addDays(dateIso: string, days: number): string {
@@ -79,6 +82,9 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
   onSaved,
   onRefreshSnapshot,
   onManageTaxRates,
+  initialPartyId,
+  initialCurrency,
+  contextBannerLabel,
 }) => {
   const today = new Date().toISOString().slice(0, 10);
   const salespeopleEnabled = snapshot.modules.some((m) => m.moduleKey === 'salespeople' && m.isEnabled);
@@ -221,14 +227,22 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
 
         if (!existingDocument && !initializedDefaultRef.current) {
           initializedDefaultRef.current = true;
-          if (custRes.items.length > 0) {
-            const first = custRes.items[0];
-            setPartyId(first.id);
-            if (documentType === 'invoice') {
-              setSecondaryDate(addDays(today, first.paymentTermsDays || 30));
+          if (initialCurrency) {
+            setTransactionCurrency(initialCurrency);
+            if (initialCurrency === snapshot.business.defaultCurrency) {
+              setExchangeRate('1');
             }
-            if (first.defaultCurrency) {
-              setTransactionCurrency(first.defaultCurrency);
+          }
+          if (custRes.items.length > 0) {
+            const preferred = initialPartyId
+              ? custRes.items.find((c) => c.id === initialPartyId) ?? custRes.items[0]
+              : custRes.items[0];
+            setPartyId(preferred.id);
+            if (documentType === 'invoice') {
+              setSecondaryDate(addDays(today, preferred.paymentTermsDays || 30));
+            }
+            if (!initialCurrency && preferred.defaultCurrency) {
+              setTransactionCurrency(preferred.defaultCurrency);
             }
           } else {
             setRecipientMode('one_time');
@@ -244,7 +258,7 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [repo, snapshot.business.id, salespeopleEnabled, existingDocument, documentType, today]);
+  }, [repo, snapshot.business.id, snapshot.business.defaultCurrency, salespeopleEnabled, existingDocument, documentType, today, initialPartyId, initialCurrency]);
 
   const clearFieldError = (key: string) => {
     setFieldErrors((prev) => {
@@ -542,6 +556,12 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
 
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {contextBannerLabel ? (
+            <div className="rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/50 px-4 py-2.5 text-xs text-blue-800 dark:text-blue-200">
+              <strong>Linking to project milestone:</strong> {contextBannerLabel}. Review line items, taxes, and payment options before saving or issuing — nothing is auto-issued.
+            </div>
+          ) : null}
+
           {error ? (
             <div role="alert" className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/60 px-4 py-2.5 text-xs text-red-700 dark:text-red-300">
               {error}

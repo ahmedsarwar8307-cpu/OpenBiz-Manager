@@ -32,6 +32,8 @@ describe('Stage 4 — Projects, Job Costing, Profitability & Financial Reports',
       actualEndDate: null,
       currency: 'KWD',
       exchangeRate: '1',
+      contractValue: '0.000',
+      contractDate: null,
       estimatedRevenue: '5000.000',
       estimatedCost: '3000.000',
       notes: null,
@@ -246,6 +248,8 @@ describe('Stage 4 — Projects, Job Costing, Profitability & Financial Reports',
       actualEndDate: null,
       currency: 'JPY',
       exchangeRate: '1',
+      contractValue: '0',
+      contractDate: null,
       estimatedRevenue: '500000',
       estimatedCost: '320000',
       notes: null,
@@ -278,9 +282,9 @@ describe('Stage 4 — Projects, Job Costing, Profitability & Financial Reports',
     const biz1 = businesses[0];
     const biz2 = businesses[1];
 
-    // Biz 2 starts with projects module disabled; new businesses also default to disabled
+    // Restored default: newly seeded businesses start with projects module enabled
     const biz2Snap = demoStore.getWorkspaceSnapshot(biz2.id);
-    expect(biz2Snap.modules.find((m) => m.moduleKey === 'projects')?.isEnabled).toBe(false);
+    expect(biz2Snap.modules.find((m) => m.moduleKey === 'projects')?.isEnabled).toBe(true);
 
     const projects = demoStore.queryProjects(biz1.id);
     expect(projects.total).toBe(1);

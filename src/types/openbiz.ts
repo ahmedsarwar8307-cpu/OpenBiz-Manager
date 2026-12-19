@@ -162,9 +162,9 @@ export const MODULE_DEFINITIONS: ModuleDefinition[] = [
   {
     key: 'projects',
     label: 'Projects & Profitability',
-    description: 'Track project invoices, material/labour/carriage costs, and ex-tax margins.',
+    description: 'Track project contracts, billing milestones, invoices, material/labour/carriage costs, and ex-tax margins.',
     isCore: false,
-    defaultEnabled: false,
+    defaultEnabled: true,
     dependsOn: ['sales_invoices'],
     stage: 4,
   },
@@ -1256,6 +1256,8 @@ export interface Project {
   actualEndDate: string | null;
   currency: string;
   exchangeRate: string;
+  contractValue: string;
+  contractDate: string | null;
   estimatedRevenue: string;
   estimatedCost: string;
   notes: string | null;
@@ -1275,6 +1277,8 @@ export interface ProjectInput {
   actualEndDate?: string | null;
   currency: string;
   exchangeRate: string;
+  contractValue?: string;
+  contractDate?: string | null;
   estimatedRevenue: string;
   estimatedCost: string;
   notes?: string | null;
@@ -1387,6 +1391,115 @@ export interface ProjectProfitabilitySummary {
   costVariance: string;
   profit: string;
   profitMarginPercent: string;
+  contractValueBase?: string;
+  unbilledContractValue?: string;
+  milestoneCount?: number;
+  milestonePlannedTotal?: string;
+  milestoneInvoicedTotal?: string;
+  milestoneCollectedTotal?: string;
+  milestoneOverdueTotal?: string;
+}
+
+export type MilestoneAmountType = 'percent' | 'fixed';
+
+export type MilestoneDerivedStatus =
+  | 'planned'
+  | 'partially_invoiced'
+  | 'invoiced'
+  | 'partially_paid'
+  | 'paid'
+  | 'overdue';
+
+export interface ProjectMilestone {
+  id: string;
+  businessId: string;
+  projectId: string;
+  name: string;
+  description: string | null;
+  amountType: MilestoneAmountType;
+  percentageValue: string | null;
+  fixedAmount: string | null;
+  plannedAmount: string;
+  expectedInvoiceDate: string | null;
+  expectedPaymentDate: string | null;
+  displayOrder: number;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectMilestoneInput {
+  projectId: string;
+  name: string;
+  description?: string | null;
+  amountType: MilestoneAmountType;
+  percentageValue?: string | null;
+  fixedAmount?: string | null;
+  expectedInvoiceDate?: string | null;
+  expectedPaymentDate?: string | null;
+  displayOrder?: number;
+  notes?: string | null;
+}
+
+export interface ProjectMilestoneInvoiceLink {
+  id: string;
+  businessId: string;
+  projectId: string;
+  milestoneId: string;
+  invoiceId: string;
+  allocatedAmount: string;
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface ProjectMilestoneInvoiceSummaryItem {
+  link: ProjectMilestoneInvoiceLink;
+  invoice: Invoice;
+  allocatedInProjectCurrency: string;
+  collectedInProjectCurrency: string;
+  creditAppliedInProjectCurrency: string;
+  outstandingInProjectCurrency: string;
+  isOverdue: boolean;
+  isDraft: boolean;
+  isCancelled: boolean;
+}
+
+export interface ProjectMilestoneSummary {
+  milestone: ProjectMilestone;
+  plannedAmount: string;
+  invoicedAmount: string;
+  draftLinkedAmount: string;
+  cashCollectedAmount: string;
+  creditAppliedAmount: string;
+  outstandingAmount: string;
+  unbilledAmount: string;
+  overdueAmount: string;
+  isLockedByIssuedInvoice: boolean;
+  isBillingDateOverdue: boolean;
+  derivedStatus: MilestoneDerivedStatus;
+  linkedInvoices: ProjectMilestoneInvoiceSummaryItem[];
+}
+
+export type ProjectActivityKind =
+  | 'project'
+  | 'milestone'
+  | 'invoice'
+  | 'payment'
+  | 'cost'
+  | 'expense'
+  | 'document'
+  | 'audit';
+
+export interface ProjectActivityEvent {
+  id: string;
+  kind: ProjectActivityKind;
+  timestamp: string;
+  date: string;
+  title: string;
+  detail: string;
+  amount?: string | null;
+  currency?: string | null;
+  reference?: string | null;
 }
 
 // Stage 5 — Cross-Module Search & Reporting Types
@@ -1563,6 +1676,11 @@ export interface NavigationIntent {
   recordKind?: string;
   searchHint?: string;
   subTab?: string;
+  projectId?: string;
+  milestoneId?: string;
+  preselectedPartyId?: string | null;
+  preselectedCurrency?: string | null;
+  sourceLabel?: string | null;
   token: number;
 }
 

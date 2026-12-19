@@ -1,5 +1,9 @@
 import { roundToStorageString, getEffectiveDecimalPlaces } from '../lib/currency';
 import {
+  computeMilestonePlannedAmount,
+  deriveProjectActivityTimeline,
+} from '../lib/projectMilestones';
+import {
   clearDemoFallbackLocalStorage,
   clearDemoIdbStorage,
   loadOrMigrateDemoState,
@@ -94,6 +98,7 @@ import {
   type ProductInput,
   type ProductQueryParams,
   type Project,
+  type ProjectActivityEvent,
   type ProjectCost,
   type ProjectCostInput,
   type ProjectDocumentInput,
@@ -101,6 +106,9 @@ import {
   type ProjectExpenseLink,
   type ProjectInput,
   type ProjectInvoiceLink,
+  type ProjectMilestone,
+  type ProjectMilestoneInput,
+  type ProjectMilestoneInvoiceLink,
   type ProjectProfitabilitySummary,
   type ProjectQueryParams,
   type PurchaseBill,
@@ -163,6 +171,8 @@ interface DemoDatabaseState {
   expenses: Expense[];
   projects: Project[];
   projectInvoices: ProjectInvoiceLink[];
+  projectMilestones: ProjectMilestone[];
+  projectMilestoneInvoices: ProjectMilestoneInvoiceLink[];
   projectCosts: ProjectCost[];
   projectExpenses: ProjectExpenseLink[];
   projectDocuments: ProjectDocumentRecord[];
@@ -381,9 +391,7 @@ export function createSeedDemoState(): DemoDatabaseState {
   ];
 
   const modules: BusinessModule[] = [
-    ...buildDefaultModulesForBusiness(biz1Id, ts).map((m) =>
-      m.moduleKey === 'projects' ? { ...m, isEnabled: true, enabledAt: ts } : m,
-    ),
+    ...buildDefaultModulesForBusiness(biz1Id, ts),
     ...buildDefaultModulesForBusiness(biz2Id, ts),
   ];
 
@@ -1404,6 +1412,8 @@ export function createSeedDemoState(): DemoDatabaseState {
       actualEndDate: null,
       currency: 'PKR',
       exchangeRate: '1.00000000',
+      contractValue: '119180.00',
+      contractDate: '2026-11-05',
       estimatedRevenue: '110000.00',
       estimatedCost: '68000.00',
       notes: 'Two milestone invoices: hardware supply + installation sign-off.',
@@ -1428,6 +1438,66 @@ export function createSeedDemoState(): DemoDatabaseState {
       projectId: projects[0].id,
       invoiceId: invoices[2].id,
       notes: 'Milestone 2: On-site installation & commissioning',
+      createdAt: '2026-12-04T12:15:00.000Z',
+    },
+  ];
+
+  const projectMilestones: ProjectMilestone[] = [
+    {
+      id: '88888888-8888-4888-8888-888888888101',
+      businessId: biz1Id,
+      projectId: projects[0].id,
+      name: 'Hardware Supply & Delivery',
+      description: 'Supply of racking brackets, uprights, and site anchor hardware.',
+      amountType: 'fixed',
+      percentageValue: null,
+      fixedAmount: '42480.00',
+      plannedAmount: '42480.00',
+      expectedInvoiceDate: '2026-11-10',
+      expectedPaymentDate: '2026-12-10',
+      displayOrder: 0,
+      notes: 'Matched to hardware supply invoice INV-2026-0001.',
+      createdAt: '2026-11-05T09:05:00.000Z',
+      updatedAt: '2026-11-05T09:05:00.000Z',
+    },
+    {
+      id: '88888888-8888-4888-8888-888888888102',
+      businessId: biz1Id,
+      projectId: projects[0].id,
+      name: 'Installation & Commissioning',
+      description: 'On-site racking erection, safety inspection, and final sign-off.',
+      amountType: 'fixed',
+      percentageValue: null,
+      fixedAmount: '76700.00',
+      plannedAmount: '76700.00',
+      expectedInvoiceDate: '2026-12-04',
+      expectedPaymentDate: '2026-12-24',
+      displayOrder: 1,
+      notes: 'Matched to commissioning invoice INV-2026-0002.',
+      createdAt: '2026-11-05T09:10:00.000Z',
+      updatedAt: '2026-11-05T09:10:00.000Z',
+    },
+  ];
+
+  const projectMilestoneInvoices: ProjectMilestoneInvoiceLink[] = [
+    {
+      id: makeId(),
+      businessId: biz1Id,
+      projectId: projects[0].id,
+      milestoneId: projectMilestones[0].id,
+      invoiceId: invoices[0].id,
+      allocatedAmount: invoices[0].grandTotal,
+      notes: 'Full allocation to Hardware Supply milestone',
+      createdAt: '2026-11-10T11:15:00.000Z',
+    },
+    {
+      id: makeId(),
+      businessId: biz1Id,
+      projectId: projects[0].id,
+      milestoneId: projectMilestones[1].id,
+      invoiceId: invoices[2].id,
+      allocatedAmount: invoices[2].grandTotal,
+      notes: 'Full allocation to Installation & Commissioning milestone',
       createdAt: '2026-12-04T12:15:00.000Z',
     },
   ];
@@ -1715,6 +1785,8 @@ export function createSeedDemoState(): DemoDatabaseState {
     expenses,
     projects,
     projectInvoices,
+    projectMilestones,
+    projectMilestoneInvoices,
     projectCosts,
     projectExpenses,
     projectDocuments,
@@ -1753,7 +1825,29 @@ let writeFlushScheduled = false;
 let pendingFlushSnapshot: { state: DemoDatabaseState; updatedAt: string } | null = null;
 let initPromise: Promise<DemoStorageHealth> | null = null;
 
-function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState {
+export function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState {
+  if (!Array.isArray(raw.modules)) {
+    raw.modules = [];
+  }
+  // Safe, idempotent compatibility fix for existing Demo workspaces:
+  // If a business is missing the 'projects' module entry entirely (older default / incomplete init),
+  // insert it enabled once. NEVER override an existing 'projects' entry (preserves explicit user opt-out)
+  // and NEVER touch other optional modules.
+  for (const biz of raw.businesses ?? []) {
+    const hasProjectsEntry = raw.modules.some(
+      (m) => m.businessId === biz.id && m.moduleKey === 'projects',
+    );
+    if (!hasProjectsEntry) {
+      raw.modules.push({
+        id: makeId(),
+        businessId: biz.id,
+        moduleKey: 'projects',
+        isEnabled: true,
+        enabledAt: biz.createdAt || nowIso(),
+        disabledAt: null,
+      });
+    }
+  }
   if (!Array.isArray(raw.templates)) {
     raw.templates = [];
   }
@@ -1893,8 +1987,18 @@ function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState {
   if (!Array.isArray(raw.vendorPayments)) raw.vendorPayments = [];
   if (!Array.isArray(raw.vendorPaymentRefunds)) raw.vendorPaymentRefunds = [];
   if (!Array.isArray(raw.expenses)) raw.expenses = [];
-  if (!Array.isArray(raw.projects)) raw.projects = [];
+  if (!Array.isArray(raw.projects)) {
+    raw.projects = [];
+  } else {
+    raw.projects = raw.projects.map((p) => ({
+      ...p,
+      contractValue: p.contractValue !== undefined && p.contractValue !== null ? String(p.contractValue) : '0.00',
+      contractDate: p.contractDate ?? null,
+    }));
+  }
   if (!Array.isArray(raw.projectInvoices)) raw.projectInvoices = [];
+  if (!Array.isArray(raw.projectMilestones)) raw.projectMilestones = [];
+  if (!Array.isArray(raw.projectMilestoneInvoices)) raw.projectMilestoneInvoices = [];
   if (!Array.isArray(raw.projectCosts)) raw.projectCosts = [];
   if (!Array.isArray(raw.projectExpenses)) raw.projectExpenses = [];
   if (!Array.isArray(raw.projectDocuments)) raw.projectDocuments = [];
@@ -5748,10 +5852,13 @@ export const demoStore = {
     const decimals = getEffectiveDecimalPlaces(currency, set.decimalPlacesOverride);
     const exRate = new Decimal(input.exchangeRate || 1);
     if (exRate.lte(0)) throw new Error('Exchange rate must be greater than zero.');
+    const contractValDec = new Decimal(input.contractValue ?? '0');
     const estRevDec = new Decimal(input.estimatedRevenue || 0);
     const estCostDec = new Decimal(input.estimatedCost || 0);
+    if (contractValDec.lt(0)) throw new Error('Contract value cannot be negative.');
     if (estRevDec.lt(0) || estCostDec.lt(0)) throw new Error('Estimated revenue and cost cannot be negative.');
 
+    const contractValue = roundToStorageString(contractValDec, decimals, set.roundingMode);
     const estRevenue = roundToStorageString(estRevDec, decimals, set.roundingMode);
     const estCost = roundToStorageString(estCostDec, decimals, set.roundingMode);
     const ts = nowIso();
@@ -5778,6 +5885,8 @@ export const demoStore = {
       existing.actualEndDate = input.actualEndDate || null;
       existing.currency = currency;
       existing.exchangeRate = exRate.toFixed(8);
+      existing.contractValue = contractValue;
+      existing.contractDate = input.contractDate || null;
       existing.estimatedRevenue = estRevenue;
       existing.estimatedCost = estCost;
       existing.notes = input.notes?.trim() || null;
@@ -5805,6 +5914,8 @@ export const demoStore = {
       actualEndDate: input.actualEndDate || null,
       currency,
       exchangeRate: exRate.toFixed(8),
+      contractValue,
+      contractDate: input.contractDate || null,
       estimatedRevenue: estRevenue,
       estimatedCost: estCost,
       notes: input.notes?.trim() || null,
@@ -5878,6 +5989,9 @@ export const demoStore = {
     );
     if (idx === -1) throw new Error('Project invoice link not found.');
     const [removed] = state.projectInvoices.splice(idx, 1);
+    state.projectMilestoneInvoices = state.projectMilestoneInvoices.filter(
+      (l) => !(l.businessId === businessId && l.projectId === projectId && l.invoiceId === invoiceId),
+    );
     appendAudit(
       state,
       businessId,
@@ -6085,6 +6199,8 @@ export const demoStore = {
     const bizCosts = state.projectCosts.filter((c) => c.businessId === businessId);
     const bizExpLinks = state.projectExpenses.filter((l) => l.businessId === businessId);
     const bizExpenses = state.expenses.filter((e) => e.businessId === businessId);
+    const bizMilestones = state.projectMilestones.filter((m) => m.businessId === businessId);
+    const bizMsLinks = state.projectMilestoneInvoices.filter((l) => l.businessId === businessId);
 
     const out: Record<string, ProjectProfitabilitySummary> = {};
     const targetProjects = state.projects.filter(
@@ -6102,9 +6218,377 @@ export const demoStore = {
         projectCosts: bizCosts,
         expenseLinks: bizExpLinks,
         expenses: bizExpenses,
+        milestones: bizMilestones,
+        milestoneInvoiceLinks: bizMsLinks,
       });
     }
     return out;
+  },
+
+  listProjectMilestones(businessId: string, projectId?: string): ProjectMilestone[] {
+    return readState()
+      .projectMilestones.filter(
+        (m) => m.businessId === businessId && (!projectId || m.projectId === projectId),
+      )
+      .sort((a, b) => a.displayOrder - b.displayOrder || a.createdAt.localeCompare(b.createdAt));
+  },
+
+  saveProjectMilestone(
+    businessId: string,
+    input: ProjectMilestoneInput,
+    milestoneId?: string,
+  ): ProjectMilestone {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'projects');
+    assertDemoPermission(state, businessId, 'projects.write');
+    const set = state.settings.find((s) => s.businessId === businessId)!;
+    const proj = state.projects.find(
+      (p) => p.id === input.projectId && p.businessId === businessId && p.deletedAt === null,
+    );
+    if (!proj) throw new Error('Project not found in active business.');
+    const cleanName = input.name.trim();
+    if (!cleanName) throw new Error('Milestone name is required.');
+    if (input.amountType !== 'percent' && input.amountType !== 'fixed') {
+      throw new Error('Milestone amount type must be percent or fixed.');
+    }
+
+    const plannedAmount = computeMilestonePlannedAmount({
+      amountType: input.amountType,
+      percentageValue: input.percentageValue,
+      fixedAmount: input.fixedAmount,
+      contractValue: proj.contractValue,
+      currency: proj.currency,
+      roundingMode: set.roundingMode,
+      decimalPlacesOverride: set.decimalPlacesOverride,
+    });
+    const pctValue =
+      input.amountType === 'percent' ? new Decimal(input.percentageValue || 0).toFixed(4) : null;
+    const fixedValue = input.amountType === 'fixed' ? plannedAmount : null;
+    const ts = nowIso();
+
+    if (milestoneId) {
+      const existing = state.projectMilestones.find(
+        (m) => m.id === milestoneId && m.businessId === businessId && m.projectId === proj.id,
+      );
+      if (!existing) throw new Error('Billing milestone not found in active project.');
+
+      const hasIssued = state.projectMilestoneInvoices.some((l) => {
+        if (l.businessId !== businessId || l.milestoneId !== milestoneId) return false;
+        const inv = state.invoices.find((i) => i.id === l.invoiceId && i.businessId === businessId);
+        return inv?.status === 'issued';
+      });
+      if (
+        hasIssued &&
+        (existing.amountType !== input.amountType ||
+          existing.plannedAmount !== plannedAmount ||
+          existing.percentageValue !== pctValue)
+      ) {
+        throw new Error(
+          'Cannot change the amount of a milestone linked to issued invoices. Add an adjustment milestone instead.',
+        );
+      }
+
+      existing.name = cleanName;
+      existing.description = input.description?.trim() || null;
+      existing.amountType = input.amountType;
+      existing.percentageValue = pctValue;
+      existing.fixedAmount = fixedValue;
+      existing.plannedAmount = plannedAmount;
+      existing.expectedInvoiceDate = input.expectedInvoiceDate || null;
+      existing.expectedPaymentDate = input.expectedPaymentDate || null;
+      if (typeof input.displayOrder === 'number' && input.displayOrder >= 0) {
+        existing.displayOrder = input.displayOrder;
+      }
+      existing.notes = input.notes?.trim() || null;
+      existing.updatedAt = ts;
+      appendAudit(
+        state,
+        businessId,
+        'update_project_milestone',
+        'project_milestones',
+        existing.id,
+        `Updated milestone "${existing.name}" (${proj.currency} ${existing.plannedAmount}) on ${proj.projectCode}`,
+      );
+      writeState(state);
+      return existing;
+    }
+
+    const existingForProj = state.projectMilestones.filter(
+      (m) => m.businessId === businessId && m.projectId === proj.id,
+    );
+    const maxOrder = existingForProj.reduce((max, m) => Math.max(max, m.displayOrder), -1);
+    const created: ProjectMilestone = {
+      id: makeId(),
+      businessId,
+      projectId: proj.id,
+      name: cleanName,
+      description: input.description?.trim() || null,
+      amountType: input.amountType,
+      percentageValue: pctValue,
+      fixedAmount: fixedValue,
+      plannedAmount,
+      expectedInvoiceDate: input.expectedInvoiceDate || null,
+      expectedPaymentDate: input.expectedPaymentDate || null,
+      displayOrder:
+        typeof input.displayOrder === 'number' && input.displayOrder >= 0
+          ? input.displayOrder
+          : maxOrder + 1,
+      notes: input.notes?.trim() || null,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    state.projectMilestones.push(created);
+    appendAudit(
+      state,
+      businessId,
+      'create_project_milestone',
+      'project_milestones',
+      created.id,
+      `Created milestone "${created.name}" (${proj.currency} ${created.plannedAmount}) on ${proj.projectCode}`,
+    );
+    writeState(state);
+    return created;
+  },
+
+  deleteProjectMilestone(businessId: string, projectId: string, milestoneId: string): void {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'projects');
+    assertDemoPermission(state, businessId, 'projects.write');
+    const idx = state.projectMilestones.findIndex(
+      (m) => m.id === milestoneId && m.businessId === businessId && m.projectId === projectId,
+    );
+    if (idx === -1) throw new Error('Billing milestone not found in active project.');
+
+    const hasIssued = state.projectMilestoneInvoices.some((l) => {
+      if (l.businessId !== businessId || l.milestoneId !== milestoneId) return false;
+      const inv = state.invoices.find((i) => i.id === l.invoiceId && i.businessId === businessId);
+      return inv?.status === 'issued';
+    });
+    if (hasIssued) {
+      throw new Error('Cannot delete a milestone linked to issued invoices.');
+    }
+
+    const [removed] = state.projectMilestones.splice(idx, 1);
+    state.projectMilestoneInvoices = state.projectMilestoneInvoices.filter(
+      (l) => !(l.businessId === businessId && l.milestoneId === milestoneId),
+    );
+    appendAudit(
+      state,
+      businessId,
+      'delete_project_milestone',
+      'project_milestones',
+      removed.id,
+      `Deleted milestone "${removed.name}"`,
+    );
+    writeState(state);
+  },
+
+  reorderProjectMilestones(
+    businessId: string,
+    projectId: string,
+    orderedMilestoneIds: string[],
+  ): void {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'projects');
+    assertDemoPermission(state, businessId, 'projects.write');
+    const proj = state.projects.find(
+      (p) => p.id === projectId && p.businessId === businessId && p.deletedAt === null,
+    );
+    if (!proj) throw new Error('Project not found in active business.');
+    const ts = nowIso();
+    orderedMilestoneIds.forEach((id, idx) => {
+      const ms = state.projectMilestones.find(
+        (m) => m.id === id && m.businessId === businessId && m.projectId === projectId,
+      );
+      if (ms) {
+        ms.displayOrder = idx;
+        ms.updatedAt = ts;
+      }
+    });
+    appendAudit(
+      state,
+      businessId,
+      'reorder_project_milestones',
+      'projects',
+      projectId,
+      `Reordered billing milestones on ${proj.projectCode}`,
+    );
+    writeState(state);
+  },
+
+  listProjectMilestoneInvoices(
+    businessId: string,
+    projectId?: string,
+  ): ProjectMilestoneInvoiceLink[] {
+    return readState().projectMilestoneInvoices.filter(
+      (l) => l.businessId === businessId && (!projectId || l.projectId === projectId),
+    );
+  },
+
+  linkInvoiceToMilestone(
+    businessId: string,
+    projectId: string,
+    milestoneId: string,
+    invoiceId: string,
+    allocatedAmount?: string | null,
+    notes?: string | null,
+  ): ProjectMilestoneInvoiceLink {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'projects');
+    assertDemoPermission(state, businessId, 'projects.write');
+    const set = state.settings.find((s) => s.businessId === businessId)!;
+
+    const proj = state.projects.find(
+      (p) => p.id === projectId && p.businessId === businessId && p.deletedAt === null,
+    );
+    if (!proj) throw new Error('Project not found in active business.');
+    const ms = state.projectMilestones.find(
+      (m) => m.id === milestoneId && m.businessId === businessId && m.projectId === projectId,
+    );
+    if (!ms) throw new Error('Billing milestone not found in active project.');
+    const inv = state.invoices.find((i) => i.id === invoiceId && i.businessId === businessId);
+    if (!inv) throw new Error('Invoice not found in active business.');
+    if (inv.status === 'cancelled') {
+      throw new Error('Cancelled invoices cannot be linked to billing milestones.');
+    }
+
+    const existingProjLink = state.projectInvoices.find(
+      (l) => l.businessId === businessId && l.invoiceId === invoiceId,
+    );
+    if (existingProjLink && existingProjLink.projectId !== projectId) {
+      throw new Error('This invoice is already linked to a different project.');
+    }
+    if (!existingProjLink) {
+      state.projectInvoices.push({
+        id: makeId(),
+        businessId,
+        projectId,
+        invoiceId,
+        notes: notes?.trim() || null,
+        createdAt: nowIso(),
+      });
+    }
+
+    const invDecimals = getEffectiveDecimalPlaces(
+      inv.transactionCurrency,
+      set.decimalPlacesOverride,
+    );
+    const invGrand = new Decimal(inv.grandTotal || 0);
+    const otherAlloc = state.projectMilestoneInvoices
+      .filter(
+        (l) =>
+          l.businessId === businessId &&
+          l.invoiceId === invoiceId &&
+          l.milestoneId !== milestoneId,
+      )
+      .reduce((sum, l) => sum.plus(l.allocatedAmount || 0), new Decimal(0));
+
+    const rawAlloc =
+      allocatedAmount !== undefined && allocatedAmount !== null && String(allocatedAmount).trim() !== ''
+        ? new Decimal(allocatedAmount)
+        : Decimal.max(0, invGrand.minus(otherAlloc));
+    const roundedAlloc = roundToStorageString(rawAlloc, invDecimals, set.roundingMode);
+    if (new Decimal(roundedAlloc).lte(0)) {
+      throw new Error('Allocated invoice amount must be greater than zero.');
+    }
+    if (otherAlloc.plus(roundedAlloc).gt(invGrand)) {
+      throw new Error(
+        `Total milestone allocations (${otherAlloc.plus(roundedAlloc).toFixed(invDecimals)}) cannot exceed the invoice amount (${invGrand.toFixed(invDecimals)}).`,
+      );
+    }
+
+    const existingMsLink = state.projectMilestoneInvoices.find(
+      (l) =>
+        l.businessId === businessId &&
+        l.milestoneId === milestoneId &&
+        l.invoiceId === invoiceId,
+    );
+    if (existingMsLink) {
+      existingMsLink.allocatedAmount = roundedAlloc;
+      existingMsLink.notes = notes?.trim() || null;
+      appendAudit(
+        state,
+        businessId,
+        'link_invoice_to_milestone',
+        'project_milestone_invoices',
+        existingMsLink.id,
+        `Updated allocation (${inv.transactionCurrency} ${roundedAlloc}) of ${inv.documentNumber || 'Draft'} on milestone "${ms.name}"`,
+      );
+      writeState(state);
+      return existingMsLink;
+    }
+
+    const link: ProjectMilestoneInvoiceLink = {
+      id: makeId(),
+      businessId,
+      projectId,
+      milestoneId,
+      invoiceId,
+      allocatedAmount: roundedAlloc,
+      notes: notes?.trim() || null,
+      createdAt: nowIso(),
+    };
+    state.projectMilestoneInvoices.push(link);
+    appendAudit(
+      state,
+      businessId,
+      'link_invoice_to_milestone',
+      'project_milestone_invoices',
+      link.id,
+      `Linked ${inv.documentNumber || 'Draft'} (${inv.transactionCurrency} ${roundedAlloc}) to milestone "${ms.name}"`,
+    );
+    writeState(state);
+    return link;
+  },
+
+  unlinkInvoiceFromMilestone(
+    businessId: string,
+    projectId: string,
+    milestoneId: string,
+    invoiceId: string,
+  ): void {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'projects');
+    assertDemoPermission(state, businessId, 'projects.write');
+    const idx = state.projectMilestoneInvoices.findIndex(
+      (l) =>
+        l.businessId === businessId &&
+        l.projectId === projectId &&
+        l.milestoneId === milestoneId &&
+        l.invoiceId === invoiceId,
+    );
+    if (idx === -1) throw new Error('Milestone invoice allocation not found.');
+    const [removed] = state.projectMilestoneInvoices.splice(idx, 1);
+    appendAudit(
+      state,
+      businessId,
+      'unlink_invoice_from_milestone',
+      'project_milestone_invoices',
+      removed.id,
+      `Unlinked invoice from billing milestone`,
+    );
+    writeState(state);
+  },
+
+  getProjectActivity(businessId: string, projectId: string): ProjectActivityEvent[] {
+    const state = readState();
+    const proj = state.projects.find(
+      (p) => p.id === projectId && p.businessId === businessId && p.deletedAt === null,
+    );
+    if (!proj) return [];
+    return deriveProjectActivityTimeline({
+      project: proj,
+      milestones: state.projectMilestones.filter((m) => m.businessId === businessId && m.projectId === projectId),
+      invoiceLinks: state.projectInvoices.filter((l) => l.businessId === businessId && l.projectId === projectId),
+      invoices: state.invoices.filter((i) => i.businessId === businessId),
+      payments: state.payments.filter((p) => p.businessId === businessId),
+      paymentRefunds: state.paymentRefunds.filter((r) => r.businessId === businessId),
+      projectCosts: state.projectCosts.filter((c) => c.businessId === businessId && c.projectId === projectId),
+      expenseLinks: state.projectExpenses.filter((l) => l.businessId === businessId && l.projectId === projectId),
+      expenses: state.expenses.filter((e) => e.businessId === businessId),
+      documents: state.projectDocuments.filter((d) => d.businessId === businessId && d.projectId === projectId),
+      auditLogs: state.auditLogs.filter((a) => a.businessId === businessId),
+    });
   },
 
   getBusinessReport(
@@ -6636,6 +7120,8 @@ export const demoStore = {
       expenses: state.expenses.filter((e) => e.businessId === businessId),
       projects: state.projects.filter((p) => p.businessId === businessId),
       projectInvoices: state.projectInvoices.filter((pi) => pi.businessId === businessId),
+      projectMilestones: state.projectMilestones.filter((pm) => pm.businessId === businessId),
+      projectMilestoneInvoices: state.projectMilestoneInvoices.filter((pmi) => pmi.businessId === businessId),
       projectCosts: state.projectCosts.filter((pc) => pc.businessId === businessId),
       projectExpenses: state.projectExpenses.filter((pe) => pe.businessId === businessId),
       projectDocuments: state.projectDocuments.filter((pd) => pd.businessId === businessId),

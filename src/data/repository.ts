@@ -7,6 +7,7 @@ import {
   deriveStage4BusinessReport,
   type Stage4BusinessReport,
 } from '../lib/salesMath';
+import { deriveProjectActivityTimeline } from '../lib/projectMilestones';
 import { getSupabaseClient } from '../lib/supabase';
 import { demoStore } from './demoStore';
 import type {
@@ -67,6 +68,7 @@ import type {
   ProductInput,
   ProductQueryParams,
   Project,
+  ProjectActivityEvent,
   ProjectCost,
   ProjectCostCategory,
   ProjectCostInput,
@@ -76,6 +78,9 @@ import type {
   ProjectExpenseLink,
   ProjectInput,
   ProjectInvoiceLink,
+  ProjectMilestone,
+  ProjectMilestoneInput,
+  ProjectMilestoneInvoiceLink,
   ProjectProfitabilitySummary,
   ProjectQueryParams,
   ProjectStatus,
@@ -687,12 +692,47 @@ function mapProjectRow(p: Record<string, unknown>): Project {
     actualEndDate: p.actual_end_date ? String(p.actual_end_date) : null,
     currency: String(p.currency),
     exchangeRate: String(p.exchange_rate ?? '1'),
+    contractValue: String(p.contract_value ?? '0'),
+    contractDate: p.contract_date ? String(p.contract_date) : null,
     estimatedRevenue: String(p.estimated_revenue ?? '0'),
     estimatedCost: String(p.estimated_cost ?? '0'),
     notes: p.notes ? String(p.notes) : null,
     createdAt: String(p.created_at),
     updatedAt: String(p.updated_at),
     deletedAt: p.deleted_at ? String(p.deleted_at) : null,
+  };
+}
+
+function mapProjectMilestoneRow(m: Record<string, unknown>): ProjectMilestone {
+  return {
+    id: String(m.id),
+    businessId: String(m.business_id),
+    projectId: String(m.project_id),
+    name: String(m.name),
+    description: m.description ? String(m.description) : null,
+    amountType: m.amount_type === 'percent' ? 'percent' : 'fixed',
+    percentageValue: m.percentage_value !== null && m.percentage_value !== undefined ? String(m.percentage_value) : null,
+    fixedAmount: m.fixed_amount !== null && m.fixed_amount !== undefined ? String(m.fixed_amount) : null,
+    plannedAmount: String(m.planned_amount ?? '0'),
+    expectedInvoiceDate: m.expected_invoice_date ? String(m.expected_invoice_date) : null,
+    expectedPaymentDate: m.expected_payment_date ? String(m.expected_payment_date) : null,
+    displayOrder: Number(m.display_order ?? 0),
+    notes: m.notes ? String(m.notes) : null,
+    createdAt: String(m.created_at),
+    updatedAt: String(m.updated_at),
+  };
+}
+
+function mapProjectMilestoneInvoiceRow(r: Record<string, unknown>): ProjectMilestoneInvoiceLink {
+  return {
+    id: String(r.id),
+    businessId: String(r.business_id),
+    projectId: String(r.project_id),
+    milestoneId: String(r.milestone_id),
+    invoiceId: String(r.invoice_id),
+    allocatedAmount: String(r.allocated_amount ?? '0'),
+    notes: r.notes ? String(r.notes) : null,
+    createdAt: String(r.created_at),
   };
 }
 
@@ -743,6 +783,13 @@ function mapProjectProfitabilityRow(row: Record<string, unknown>): ProjectProfit
     costVariance: String(row.cost_variance ?? '0'),
     profit: String(row.profit ?? '0'),
     profitMarginPercent: String(row.profit_margin_percent ?? '0.00'),
+    contractValueBase: row.contract_value_base !== undefined ? String(row.contract_value_base ?? '0') : undefined,
+    unbilledContractValue: row.unbilled_contract_value !== undefined ? String(row.unbilled_contract_value ?? '0') : undefined,
+    milestoneCount: row.milestone_count !== undefined ? Number(row.milestone_count ?? 0) : undefined,
+    milestonePlannedTotal: row.milestone_planned_total !== undefined ? String(row.milestone_planned_total ?? '0') : undefined,
+    milestoneInvoicedTotal: row.milestone_invoiced_total !== undefined ? String(row.milestone_invoiced_total ?? '0') : undefined,
+    milestoneCollectedTotal: row.milestone_collected_total !== undefined ? String(row.milestone_collected_total ?? '0') : undefined,
+    milestoneOverdueTotal: row.milestone_overdue_total !== undefined ? String(row.milestone_overdue_total ?? '0') : undefined,
   };
 }
 
@@ -986,6 +1033,28 @@ export function createRepository(mode: WorkspaceMode) {
         demoStore.deleteProjectDocument(businessId, documentId),
       getProjectProfitability: async (businessId: string, projectId?: string) =>
         demoStore.getProjectProfitability(businessId, projectId),
+      listProjectMilestones: async (businessId: string, projectId?: string) =>
+        demoStore.listProjectMilestones(businessId, projectId),
+      saveProjectMilestone: async (businessId: string, input: ProjectMilestoneInput, milestoneId?: string) =>
+        demoStore.saveProjectMilestone(businessId, input, milestoneId),
+      deleteProjectMilestone: async (businessId: string, projectId: string, milestoneId: string) =>
+        demoStore.deleteProjectMilestone(businessId, projectId, milestoneId),
+      reorderProjectMilestones: async (businessId: string, projectId: string, orderedMilestoneIds: string[]) =>
+        demoStore.reorderProjectMilestones(businessId, projectId, orderedMilestoneIds),
+      listProjectMilestoneInvoices: async (businessId: string, projectId?: string) =>
+        demoStore.listProjectMilestoneInvoices(businessId, projectId),
+      linkInvoiceToMilestone: async (
+        businessId: string,
+        projectId: string,
+        milestoneId: string,
+        invoiceId: string,
+        allocatedAmount?: string | null,
+        notes?: string | null,
+      ) => demoStore.linkInvoiceToMilestone(businessId, projectId, milestoneId, invoiceId, allocatedAmount, notes),
+      unlinkInvoiceFromMilestone: async (businessId: string, projectId: string, milestoneId: string, invoiceId: string) =>
+        demoStore.unlinkInvoiceFromMilestone(businessId, projectId, milestoneId, invoiceId),
+      getProjectActivity: async (businessId: string, projectId: string) =>
+        demoStore.getProjectActivity(businessId, projectId),
       getBusinessReport: async (businessId: string, params: Stage5ReportFilters = {}) =>
         demoStore.getBusinessReport(businessId, params),
       getDashboardSummary: async (businessId: string, filter: DashboardSummaryFilter = {}) =>
@@ -3597,6 +3666,8 @@ export function createRepository(mode: WorkspaceMode) {
           p_estimated_cost: input.estimatedCost,
           p_description: input.description || null,
           p_notes: input.notes || null,
+          p_contract_value: input.contractValue ?? '0',
+          p_contract_date: input.contractDate || null,
         });
         if (error) throw new Error(error.message);
         return mapProjectRow(data as Record<string, unknown>);
@@ -3615,6 +3686,8 @@ export function createRepository(mode: WorkspaceMode) {
           actual_end_date: input.actualEndDate || null,
           currency: input.currency,
           exchange_rate: input.exchangeRate,
+          contract_value: input.contractValue ?? '0',
+          contract_date: input.contractDate || null,
           estimated_revenue: input.estimatedRevenue,
           estimated_cost: input.estimatedCost,
           notes: input.notes?.trim() || null,
@@ -3850,6 +3923,198 @@ export function createRepository(mode: WorkspaceMode) {
         map[mapped.projectId] = mapped;
       }
       return map;
+    },
+
+    async listProjectMilestones(businessId: string, projectId?: string): Promise<ProjectMilestone[]> {
+      const sb = requireSupabase();
+      let q = sb.from('project_milestones').select('*').eq('business_id', businessId);
+      if (projectId) q = q.eq('project_id', projectId);
+      const { data, error } = await q.order('display_order', { ascending: true }).order('created_at', { ascending: true });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((r) => mapProjectMilestoneRow(r as Record<string, unknown>));
+    },
+
+    async saveProjectMilestone(
+      businessId: string,
+      input: ProjectMilestoneInput,
+      milestoneId?: string,
+    ): Promise<ProjectMilestone> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_upsert_project_milestone', {
+        p_business_id: businessId,
+        p_project_id: input.projectId,
+        p_milestone_id: milestoneId || null,
+        p_name: input.name.trim(),
+        p_description: input.description?.trim() || null,
+        p_amount_type: input.amountType,
+        p_percentage_value: input.amountType === 'percent' ? Number(input.percentageValue || 0) : null,
+        p_fixed_amount: input.amountType === 'fixed' ? Number(input.fixedAmount || 0) : null,
+        p_expected_invoice_date: input.expectedInvoiceDate || null,
+        p_expected_payment_date: input.expectedPaymentDate || null,
+        p_display_order: typeof input.displayOrder === 'number' ? input.displayOrder : null,
+        p_notes: input.notes?.trim() || null,
+      });
+      if (error) throw new Error(error.message);
+      return mapProjectMilestoneRow(data as Record<string, unknown>);
+    },
+
+    async deleteProjectMilestone(businessId: string, projectId: string, milestoneId: string): Promise<void> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_delete_project_milestone', {
+        p_business_id: businessId,
+        p_project_id: projectId,
+        p_milestone_id: milestoneId,
+      });
+      if (error) throw new Error(error.message);
+    },
+
+    async reorderProjectMilestones(
+      businessId: string,
+      projectId: string,
+      orderedMilestoneIds: string[],
+    ): Promise<void> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_reorder_project_milestones', {
+        p_business_id: businessId,
+        p_project_id: projectId,
+        p_ordered_milestone_ids: orderedMilestoneIds,
+      });
+      if (error) throw new Error(error.message);
+    },
+
+    async listProjectMilestoneInvoices(
+      businessId: string,
+      projectId?: string,
+    ): Promise<ProjectMilestoneInvoiceLink[]> {
+      const sb = requireSupabase();
+      let q = sb.from('project_milestone_invoices').select('*').eq('business_id', businessId);
+      if (projectId) q = q.eq('project_id', projectId);
+      const { data, error } = await q.order('created_at', { ascending: true });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((r) => mapProjectMilestoneInvoiceRow(r as Record<string, unknown>));
+    },
+
+    async linkInvoiceToMilestone(
+      businessId: string,
+      projectId: string,
+      milestoneId: string,
+      invoiceId: string,
+      allocatedAmount?: string | null,
+      notes?: string | null,
+    ): Promise<ProjectMilestoneInvoiceLink> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_link_invoice_to_milestone', {
+        p_business_id: businessId,
+        p_project_id: projectId,
+        p_milestone_id: milestoneId,
+        p_invoice_id: invoiceId,
+        p_allocated_amount:
+          allocatedAmount !== undefined && allocatedAmount !== null && String(allocatedAmount).trim() !== ''
+            ? Number(allocatedAmount)
+            : null,
+        p_notes: notes?.trim() || null,
+      });
+      if (error) throw new Error(error.message);
+      return mapProjectMilestoneInvoiceRow(data as Record<string, unknown>);
+    },
+
+    async unlinkInvoiceFromMilestone(
+      businessId: string,
+      projectId: string,
+      milestoneId: string,
+      invoiceId: string,
+    ): Promise<void> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_unlink_invoice_from_milestone', {
+        p_business_id: businessId,
+        p_project_id: projectId,
+        p_milestone_id: milestoneId,
+        p_invoice_id: invoiceId,
+      });
+      if (error) throw new Error(error.message);
+    },
+
+    async getProjectActivity(businessId: string, projectId: string): Promise<ProjectActivityEvent[]> {
+      const sb = requireSupabase();
+      const proj = await this.getProject(businessId, projectId);
+      if (!proj) return [];
+      const [milestones, invoiceLinks, projectCosts, expenseLinks, documents, invRes, paymentsRes, paymentRefunds, expRes, auditRes] =
+        await Promise.all([
+          this.listProjectMilestones(businessId, projectId),
+          this.listProjectInvoices(businessId, projectId),
+          this.listProjectCosts(businessId, projectId),
+          this.listProjectExpenses(businessId, projectId),
+          this.listProjectDocuments(businessId, projectId),
+          sb.from('invoices').select('*').eq('business_id', businessId).order('issue_date', { ascending: false }).limit(500),
+          this.queryCustomerPayments(businessId, { pageSize: 500 }),
+          this.listPaymentRefunds(businessId),
+          sb.from('expenses').select('*').eq('business_id', businessId).order('expense_date', { ascending: false }).limit(500),
+          sb.from('audit_logs').select('*').eq('business_id', businessId).order('created_at', { ascending: false }).limit(200),
+        ]);
+
+      const invoices: Invoice[] = ((invRes.data ?? []) as Array<Record<string, unknown>>).map((r) => ({
+        id: String(r.id),
+        businessId: String(r.business_id),
+        documentNumber: r.document_number ? String(r.document_number) : null,
+        status: r.status as Invoice['status'],
+        partyId: r.party_id ? String(r.party_id) : null,
+        recipientSnapshot: (r.recipient_snapshot as OneTimeRecipientSnapshot | null) ?? null,
+        salespersonId: r.salesperson_id ? String(r.salesperson_id) : null,
+        sourceQuotationId: r.source_quotation_id ? String(r.source_quotation_id) : null,
+        templateId: r.template_id ? String(r.template_id) : null,
+        issueDate: String(r.issue_date),
+        dueDate: r.due_date ? String(r.due_date) : null,
+        transactionCurrency: String(r.transaction_currency),
+        baseCurrency: String(r.base_currency),
+        exchangeRate: String(r.exchange_rate ?? '1'),
+        subtotal: String(r.subtotal ?? '0'),
+        discountTotal: String(r.discount_total ?? '0'),
+        taxTotal: String(r.tax_total ?? '0'),
+        grandTotal: String(r.grand_total ?? '0'),
+        baseGrandTotal: String(r.base_grand_total ?? '0'),
+        notes: r.notes ? String(r.notes) : null,
+        terms: r.terms ? String(r.terms) : null,
+        businessSnapshot: null,
+        partySnapshot: null,
+        lockedAt: r.locked_at ? String(r.locked_at) : null,
+        cancelledAt: r.cancelled_at ? String(r.cancelled_at) : null,
+        cancelReason: r.cancel_reason ? String(r.cancel_reason) : null,
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+        items: [],
+        taxLines: [],
+      }));
+
+      const payments: CustomerPayment[] = paymentsRes.items;
+
+      const expenses: Expense[] = ((expRes.data ?? []) as Array<Record<string, unknown>>).map((e) => mapExpenseRow(e));
+      const auditLogs: AuditLogEntry[] = ((auditRes.data ?? []) as Array<Record<string, unknown>>).map((l) => ({
+        id: String(l.id),
+        businessId: String(l.business_id),
+        actorLabel: l.actor_user_id ? `User ${String(l.actor_user_id).slice(0, 8)}` : 'System',
+        actorUserId: l.actor_user_id ? String(l.actor_user_id) : null,
+        action: String(l.action),
+        entityType: String(l.entity_type),
+        entityId: l.entity_id ? String(l.entity_id) : null,
+        summary: `${String(l.action)} on ${String(l.entity_type)}`,
+        beforeJson: (l.before_json as Record<string, unknown> | null) ?? null,
+        afterJson: (l.after_json as Record<string, unknown> | null) ?? null,
+        createdAt: String(l.created_at),
+      }));
+
+      return deriveProjectActivityTimeline({
+        project: proj,
+        milestones,
+        invoiceLinks,
+        invoices,
+        payments,
+        paymentRefunds,
+        projectCosts,
+        expenseLinks,
+        expenses,
+        documents,
+        auditLogs,
+      });
     },
 
     async getBusinessReport(

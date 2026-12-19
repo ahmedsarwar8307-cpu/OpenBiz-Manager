@@ -20,6 +20,9 @@ import {
 import type { OpenBizRepository } from '../data/repository';
 import { exportRowsToCsv } from '../lib/csvExport';
 import { CURRENCIES, formatCurrency, getEffectiveDecimalPlaces } from '../lib/currency';
+import { ProjectActivityTimeline } from '../components/ProjectActivityTimeline';
+import { ProjectBillingScheduleTab } from '../components/ProjectBillingScheduleTab';
+import type { NavRoute } from '../components/AppShell';
 import type {
   BusinessWorkspaceSnapshot,
   DerivedInvoiceBalanceDetails,
@@ -29,12 +32,15 @@ import type {
   PaginatedResult,
   Party,
   Project,
+  ProjectActivityEvent,
   ProjectCost,
   ProjectCostCategory,
   ProjectDocumentRecord,
   ProjectDocumentType,
   ProjectExpenseLink,
   ProjectInvoiceLink,
+  ProjectMilestone,
+  ProjectMilestoneInvoiceLink,
   ProjectProfitabilitySummary,
   ProjectStatus,
   PurchaseBill,
@@ -45,6 +51,7 @@ interface ProjectsViewProps {
   snapshot: BusinessWorkspaceSnapshot;
   onRefreshSnapshot: () => Promise<void>;
   navigationIntent?: NavigationIntent | null;
+  onNavigate?: (route: NavRoute, intent?: NavigationIntent) => void;
 }
 
 const PROJECT_STATUSES: Array<{ value: ProjectStatus; label: string }> = [
@@ -89,6 +96,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   snapshot,
   onRefreshSnapshot,
   navigationIntent,
+  onNavigate,
 }) => {
   const projectsEnabled = snapshot.modules.some((m) => m.moduleKey === 'projects' && m.isEnabled);
   const baseCurrency = snapshot.business.defaultCurrency;
@@ -118,9 +126,14 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [allBills, setAllBills] = useState<PurchaseBill[]>([]);
 
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
-  const [detailTab, setDetailTab] = useState<'overview' | 'invoices' | 'costs' | 'expenses'>('overview');
+  const [detailTab, setDetailTab] = useState<
+    'overview' | 'milestones' | 'invoices' | 'costs' | 'expenses' | 'activity'
+  >('overview');
   const [projectCosts, setProjectCosts] = useState<ProjectCost[]>([]);
   const [projectDocuments, setProjectDocuments] = useState<ProjectDocumentRecord[]>([]);
+  const [projectMilestones, setProjectMilestones] = useState<ProjectMilestone[]>([]);
+  const [projectMilestoneLinks, setProjectMilestoneLinks] = useState<ProjectMilestoneInvoiceLink[]>([]);
+  const [projectActivity, setProjectActivity] = useState<ProjectActivityEvent[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -139,6 +152,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [projActualEndDate, setProjActualEndDate] = useState('');
   const [projCurrency, setProjCurrency] = useState(baseCurrency);
   const [projRate, setProjRate] = useState('1');
+  const [projContractValue, setProjContractValue] = useState('0');
+  const [projContractDate, setProjContractDate] = useState('');
   const [projEstRev, setProjEstRev] = useState('0');
   const [projEstCost, setProjEstCost] = useState('0');
   const [projDesc, setProjDesc] = useState('');
@@ -266,6 +281,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       setProjActualEndDate('');
       setProjCurrency(baseCurrency);
       setProjRate('1');
+      setProjContractValue('0');
+      setProjContractDate('');
       setProjEstRev('0');
       setProjEstCost('0');
       setProjDesc('');
@@ -273,7 +290,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       setProjectModalOpen(true);
     } else if (navigationIntent.recordId) {
       setSelectedProjectId(navigationIntent.recordId);
-      setDetailTab('overview');
+      setDetailTab(
+        navigationIntent.subTab === 'milestones' || navigationIntent.subTab === 'activity'
+          ? navigationIntent.subTab
+          : 'overview',
+      );
     }
   }, [navigationIntent, loading, customerParties, today, baseCurrency]);
 
@@ -281,15 +302,24 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     if (!selectedProjectId) {
       setProjectCosts([]);
       setProjectDocuments([]);
+      setProjectMilestones([]);
+      setProjectMilestoneLinks([]);
+      setProjectActivity([]);
       return;
     }
     try {
-      const [costs, docs] = await Promise.all([
+      const [costs, docs, ms, msLinks, activity] = await Promise.all([
         repo.listProjectCosts(snapshot.business.id, selectedProjectId),
         repo.listProjectDocuments(snapshot.business.id, selectedProjectId),
+        repo.listProjectMilestones(snapshot.business.id, selectedProjectId),
+        repo.listProjectMilestoneInvoices(snapshot.business.id, selectedProjectId),
+        repo.getProjectActivity(snapshot.business.id, selectedProjectId),
       ]);
       setProjectCosts(costs);
       setProjectDocuments(docs);
+      setProjectMilestones(ms);
+      setProjectMilestoneLinks(msLinks);
+      setProjectActivity(activity);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load project details.');
     }
@@ -378,6 +408,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     setProjActualEndDate('');
     setProjCurrency(baseCurrency);
     setProjRate('1');
+    setProjContractValue('0');
+    setProjContractDate('');
     setProjEstRev('0');
     setProjEstCost('0');
     setProjDesc('');
@@ -396,6 +428,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     setProjActualEndDate(project.actualEndDate ?? '');
     setProjCurrency(project.currency);
     setProjRate(project.exchangeRate);
+    setProjContractValue(project.contractValue ?? '0');
+    setProjContractDate(project.contractDate ?? '');
     setProjEstRev(project.estimatedRevenue);
     setProjEstCost(project.estimatedCost);
     setProjDesc(project.description ?? '');
@@ -425,6 +459,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           actualEndDate: projActualEndDate || null,
           currency: projCurrency,
           exchangeRate: projCurrency === baseCurrency ? '1' : projRate || '1',
+          contractValue: projContractValue || '0',
+          contractDate: projContractDate || null,
           estimatedRevenue: projEstRev || '0',
           estimatedCost: projEstCost || '0',
           notes: projNotes.trim() || null,
@@ -434,7 +470,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       setProjectModalOpen(false);
       setSelectedProjectId(saved.id);
       setNotice(`${editingProject ? 'Updated' : 'Created'} project ${saved.projectCode} · ${saved.name}.`);
-      await Promise.all([loadWorkspaceData(), onRefreshSnapshot()]);
+      await Promise.all([loadWorkspaceData(), loadSelectedProjectDetails(), onRefreshSnapshot()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save project.');
     } finally {
@@ -473,7 +509,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       setInvoiceToLink('');
       setInvoiceLinkNotes('');
       setNotice('Linked invoice to project.');
-      await Promise.all([loadWorkspaceData(), onRefreshSnapshot()]);
+      await Promise.all([loadWorkspaceData(), loadSelectedProjectDetails(), onRefreshSnapshot()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to link invoice.');
     } finally {
@@ -488,7 +524,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     try {
       await repo.unlinkProjectInvoice(snapshot.business.id, selectedProject.id, invoiceId);
       setNotice('Unlinked invoice from project.');
-      await Promise.all([loadWorkspaceData(), onRefreshSnapshot()]);
+      await Promise.all([loadWorkspaceData(), loadSelectedProjectDetails(), onRefreshSnapshot()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to unlink invoice.');
     } finally {
@@ -998,9 +1034,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             {(
               [
                 { id: 'overview', label: 'Overview & Profitability' },
+                { id: 'milestones', label: `Billing Schedule (${projectMilestones.length})` },
                 { id: 'invoices', label: `Linked Invoices (${selectedInvoiceLinks.length})` },
                 { id: 'costs', label: `Direct Costs (${projectCosts.filter((c) => c.status === 'recorded').length})` },
                 { id: 'expenses', label: `Expenses (${selectedExpenseLinks.length}) & Docs (${projectDocuments.length})` },
+                { id: 'activity', label: `Activity (${projectActivity.length})` },
               ] as const
             ).map((tab) => (
               <button
@@ -1023,9 +1061,39 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               <div className="lg:col-span-6 space-y-4">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                  Billing vs. Cash Collection (Ex-Tax Profitability Basis)
+                  Contract, Billing &amp; Cash Collection (Ex-Tax Profitability Basis)
                 </h3>
                 <div className="rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  <div className="flex justify-between px-4 py-2.5 bg-blue-50/40 dark:bg-blue-950/20">
+                    <span className="text-slate-700 dark:text-slate-300 font-medium">
+                      Agreed Contract Value
+                      {selectedProject.contractDate ? (
+                        <span className="ml-1.5 text-[10px] font-normal text-slate-400">
+                          ({selectedProject.contractDate})
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="tabular-nums-mono font-semibold text-slate-900 dark:text-slate-100">
+                      {formatCurrency(
+                        selectedSummary.contractValueBase ?? selectedProject.contractValue ?? '0',
+                        baseCurrency,
+                        currencyOpts,
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex justify-between px-4 py-2.5">
+                    <span className="text-slate-600 dark:text-slate-400">
+                      Unbilled Contract Value
+                      <span className="ml-1 text-[10px] text-slate-400">(not earned revenue)</span>
+                    </span>
+                    <span className="tabular-nums-mono font-medium text-slate-700 dark:text-slate-300">
+                      {formatCurrency(
+                        selectedSummary.unbilledContractValue ?? '0',
+                        baseCurrency,
+                        currencyOpts,
+                      )}
+                    </span>
+                  </div>
                   <div className="flex justify-between px-4 py-2.5">
                     <span className="text-slate-600 dark:text-slate-400">Estimated Revenue (Budget)</span>
                     <span className="tabular-nums-mono font-medium">
@@ -1062,6 +1130,20 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                       {formatCurrency(selectedSummary.receivableDue, baseCurrency, currencyOpts)}
                     </span>
                   </div>
+                  {projectMilestones.length > 0 ? (
+                    <div className="flex justify-between items-center px-4 py-2.5">
+                      <span className="text-slate-600 dark:text-slate-400">
+                        Billing Schedule ({projectMilestones.length} milestones)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setDetailTab('milestones')}
+                        className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                      >
+                        Manage Schedule →
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               </div>
 
@@ -1124,6 +1206,42 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   </div>
                 </div>
               </div>
+            </div>
+          ) : null}
+
+          {/* Tab: Optional Billing Schedule */}
+          {detailTab === 'milestones' ? (
+            <ProjectBillingScheduleTab
+              repo={repo}
+              snapshot={snapshot}
+              project={selectedProject}
+              milestones={projectMilestones}
+              milestoneLinks={projectMilestoneLinks}
+              allProjectInvoiceLinks={allInvoiceLinks}
+              allInvoices={allInvoices}
+              invoiceBalances={invoiceBalances}
+              projectsEnabled={projectsEnabled}
+              onChanged={async () => {
+                await Promise.all([loadWorkspaceData(), loadSelectedProjectDetails(), onRefreshSnapshot()]);
+              }}
+              onNavigate={onNavigate}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          ) : null}
+
+          {/* Tab: Activity Timeline */}
+          {detailTab === 'activity' ? (
+            <div className="space-y-3">
+              <div>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                  Chronological Project Activity
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Sourced strictly from saved project records, milestones, invoices, customer payments, refunds, direct costs, expenses, attachments, and audit logs.
+                </p>
+              </div>
+              <ProjectActivityTimeline events={projectActivity} currencyOpts={currencyOpts} />
             </div>
           ) : null}
 
@@ -1606,6 +1724,30 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   value={projCurrency === baseCurrency ? '1' : projRate}
                   onChange={(e) => setProjRate(e.target.value)}
                   className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 tabular-nums-mono disabled:opacity-50"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Contract / Agreed Value ({projCurrency})
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step={String(10 ** -getEffectiveDecimalPlaces(projCurrency, snapshot.settings.decimalPlacesOverride))}
+                  value={projContractValue}
+                  onChange={(e) => setProjContractValue(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 tabular-nums-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Contract Date (optional)
+                </label>
+                <input
+                  type="date"
+                  value={projContractDate}
+                  onChange={(e) => setProjContractDate(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
                 />
               </div>
               <div>
