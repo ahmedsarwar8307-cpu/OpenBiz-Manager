@@ -33,17 +33,23 @@ describe('Projects Restoration & Billing Milestones', () => {
     expect(snap.modules.find((m) => m.moduleKey === 'employee_rbac')?.isEnabled).toBe(false);
   });
 
-  it('hydrates missing projects module idempotently while preserving explicit user opt-out and other disabled modules', () => {
-    const raw: any = {
+  it('hydrates missing and untouched old-default projects module idempotently while preserving explicit user opt-outs and other disabled modules', () => {
+    const raw = {
       businesses: [
         { id: 'biz-missing', name: 'Legacy Missing', createdAt: '2025-01-01T00:00:00.000Z', defaultCurrency: 'USD' },
+        { id: 'biz-old-default', name: 'Old Default Biz', createdAt: '2026-12-17T08:00:00.000Z', defaultCurrency: 'PKR' },
         { id: 'biz-optout', name: 'Explicit Opt-Out', createdAt: '2025-01-01T00:00:00.000Z', defaultCurrency: 'USD' },
+        { id: 'biz-audit-optout', name: 'Audit Opt-Out', createdAt: '2025-01-01T00:00:00.000Z', defaultCurrency: 'USD' },
       ],
       settings: [],
       modules: [
-        // biz-missing has NO projects row and salespeople is explicitly disabled
+        // biz-missing has NO projects row and salespeople is disabled
         { id: 'm1', businessId: 'biz-missing', moduleKey: 'salespeople', isEnabled: false, enabledAt: null, disabledAt: null },
-        // biz-optout explicitly disabled projects
+        // biz-old-default mirrors a business created under old projects.defaultEnabled = false
+        { id: 'm-old-proj', businessId: 'biz-old-default', moduleKey: 'projects', isEnabled: false, enabledAt: null, disabledAt: null },
+        { id: 'm-old-sales', businessId: 'biz-old-default', moduleKey: 'salespeople', isEnabled: false, enabledAt: null, disabledAt: null },
+        { id: 'm-old-rbac', businessId: 'biz-old-default', moduleKey: 'employee_rbac', isEnabled: false, enabledAt: null, disabledAt: null },
+        // biz-optout explicitly disabled projects (has enabledAt & disabledAt)
         {
           id: 'm2',
           businessId: 'biz-optout',
@@ -53,6 +59,36 @@ describe('Projects Restoration & Billing Milestones', () => {
           disabledAt: '2025-02-01T00:00:00.000Z',
         },
         { id: 'm3', businessId: 'biz-optout', moduleKey: 'employee_rbac', isEnabled: false, enabledAt: null, disabledAt: null },
+        // biz-audit-optout has no timestamps but DOES have a toggle_module audit record
+        { id: 'm4', businessId: 'biz-audit-optout', moduleKey: 'projects', isEnabled: false, enabledAt: null, disabledAt: null },
+      ],
+      auditLogs: [
+        {
+          id: 'a1',
+          businessId: 'biz-old-default',
+          actorLabel: 'Demo Owner',
+          actorUserId: 'demo-owner-user',
+          action: 'create_business',
+          entityType: 'businesses',
+          entityId: 'biz-old-default',
+          summary: 'Created business Old Default Biz (PKR)',
+          beforeJson: null,
+          afterJson: null,
+          createdAt: '2026-12-17T08:00:00.000Z',
+        },
+        {
+          id: 'a2',
+          businessId: 'biz-audit-optout',
+          actorLabel: 'Demo Owner',
+          actorUserId: 'demo-owner-user',
+          action: 'toggle_module',
+          entityType: 'business_modules',
+          entityId: 'm4',
+          summary: 'Disabled module Projects (historical records preserved).',
+          beforeJson: null,
+          afterJson: null,
+          createdAt: '2025-02-10T00:00:00.000Z',
+        },
       ],
       templates: [],
       projects: [
@@ -67,19 +103,29 @@ describe('Projects Restoration & Billing Milestones', () => {
           estimatedCost: '7000.00',
         },
       ],
-    };
+    } as unknown as Parameters<typeof hydrateStageDefaults>[0];
 
     const first = hydrateStageDefaults(raw);
     const missingProjMod = first.modules.find((m) => m.businessId === 'biz-missing' && m.moduleKey === 'projects');
+    const oldDefaultProjMod = first.modules.find((m) => m.businessId === 'biz-old-default' && m.moduleKey === 'projects');
     const optOutProjMod = first.modules.find((m) => m.businessId === 'biz-optout' && m.moduleKey === 'projects');
+    const auditOptOutProjMod = first.modules.find((m) => m.businessId === 'biz-audit-optout' && m.moduleKey === 'projects');
     const otherDisabled = first.modules.find((m) => m.businessId === 'biz-missing' && m.moduleKey === 'salespeople');
     const otherDisabled2 = first.modules.find((m) => m.businessId === 'biz-optout' && m.moduleKey === 'employee_rbac');
+    const oldDefaultSales = first.modules.find((m) => m.businessId === 'biz-old-default' && m.moduleKey === 'salespeople');
+    const oldDefaultRbac = first.modules.find((m) => m.businessId === 'biz-old-default' && m.moduleKey === 'employee_rbac');
 
     expect(missingProjMod?.isEnabled).toBe(true);
+    expect(oldDefaultProjMod?.isEnabled).toBe(true);
+    expect(oldDefaultProjMod?.enabledAt).toBe('2026-12-17T08:00:00.000Z');
+    expect(oldDefaultProjMod?.disabledAt).toBeNull();
     expect(optOutProjMod?.isEnabled).toBe(false);
     expect(optOutProjMod?.disabledAt).toBe('2025-02-01T00:00:00.000Z');
+    expect(auditOptOutProjMod?.isEnabled).toBe(false);
     expect(otherDisabled?.isEnabled).toBe(false);
     expect(otherDisabled2?.isEnabled).toBe(false);
+    expect(oldDefaultSales?.isEnabled).toBe(false);
+    expect(oldDefaultRbac?.isEnabled).toBe(false);
 
     // Existing legacy project retains estimatedRevenue and gets safe contractValue/contractDate defaults
     expect(first.projects[0].estimatedRevenue).toBe('12000.00');
@@ -93,6 +139,7 @@ describe('Projects Restoration & Billing Milestones', () => {
     const second = hydrateStageDefaults(first);
     expect(second.modules.length).toBe(moduleCountAfterFirst);
     expect(second.modules.find((m) => m.businessId === 'biz-optout' && m.moduleKey === 'projects')?.isEnabled).toBe(false);
+    expect(second.modules.find((m) => m.businessId === 'biz-audit-optout' && m.moduleKey === 'projects')?.isEnabled).toBe(false);
   });
 
   it('computes percentage and fixed milestones with Decimal.js currency precision (USD, KWD, JPY)', () => {

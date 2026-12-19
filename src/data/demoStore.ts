@@ -1830,14 +1830,19 @@ export function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState 
     raw.modules = [];
   }
   // Safe, idempotent compatibility fix for existing Demo workspaces:
-  // If a business is missing the 'projects' module entry entirely (older default / incomplete init),
-  // insert it enabled once. NEVER override an existing 'projects' entry (preserves explicit user opt-out)
-  // and NEVER touch other optional modules.
+  // 1. If a business is missing the 'projects' module entry entirely, insert it enabled once.
+  // 2. If a business has an untouched old-default 'projects' entry created while
+  //    projects.defaultEnabled was false (isEnabled: false, enabledAt: null, disabledAt: null)
+  //    AND there is no 'toggle_module' audit record disabling Projects for that business,
+  //    upgrade it to enabled once.
+  // 3. NEVER override genuine user opt-outs (disabledAt set, enabledAt previously set, or
+  //    toggle_module audit log present) and NEVER touch other optional modules.
+  const auditLogs = Array.isArray(raw.auditLogs) ? raw.auditLogs : [];
   for (const biz of raw.businesses ?? []) {
-    const hasProjectsEntry = raw.modules.some(
+    const existingProjects = raw.modules.find(
       (m) => m.businessId === biz.id && m.moduleKey === 'projects',
     );
-    if (!hasProjectsEntry) {
+    if (!existingProjects) {
       raw.modules.push({
         id: makeId(),
         businessId: biz.id,
@@ -1846,6 +1851,24 @@ export function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState 
         enabledAt: biz.createdAt || nowIso(),
         disabledAt: null,
       });
+      continue;
+    }
+    if (existingProjects.isEnabled) {
+      continue;
+    }
+    const hasToggleAudit = auditLogs.some(
+      (entry) =>
+        entry.businessId === biz.id &&
+        entry.action === 'toggle_module' &&
+        (entry.entityId === existingProjects.id ||
+          (typeof entry.summary === 'string' && /\bprojects\b/i.test(entry.summary))),
+    );
+    const isUntouchedOldDefault =
+      !existingProjects.enabledAt && !existingProjects.disabledAt && !hasToggleAudit;
+    if (isUntouchedOldDefault) {
+      existingProjects.isEnabled = true;
+      existingProjects.enabledAt = biz.createdAt || nowIso();
+      existingProjects.disabledAt = null;
     }
   }
   if (!Array.isArray(raw.templates)) {

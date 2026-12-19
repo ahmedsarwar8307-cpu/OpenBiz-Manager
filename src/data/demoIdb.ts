@@ -372,7 +372,26 @@ export async function loadOrMigrateDemoState<T>(
       if (fallbackInfo.kind === 'valid') {
         clearDemoFallbackLocalStorage();
       }
+      const beforeHydrateJson = JSON.stringify(decoded);
       const hydrated = hydrate(decoded as T);
+      const afterHydrateJson = JSON.stringify(hydrated);
+      let persistedUpdatedAt = idbUpdatedAt;
+      if (afterHydrateJson !== beforeHydrateJson) {
+        const syncedAt = new Date().toISOString();
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const tx = db!.transaction([STORE_STATE, STORE_META], 'readwrite');
+            tx.objectStore(STORE_STATE).put(JSON.parse(afterHydrateJson), STATE_KEY);
+            tx.objectStore(STORE_META).put({ updatedAt: syncedAt }, STATE_UPDATED_AT_KEY);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error ?? new Error('Failed persisting hydrated Demo state to IndexedDB.'));
+            tx.onabort = () => reject(tx.error ?? new Error('Aborted persisting hydrated Demo state to IndexedDB.'));
+          });
+          persistedUpdatedAt = syncedAt;
+        } catch {
+          // Keep hydrated in-memory state usable even if IDB writeback is blocked; next write will persist.
+        }
+      }
       return {
         state: hydrated,
         health: {
@@ -383,7 +402,7 @@ export async function loadOrMigrateDemoState<T>(
           corruptionError: null,
           corruptedRawPayload: null,
           lastWriteError: null,
-          idbUpdatedAt,
+          idbUpdatedAt: persistedUpdatedAt,
           fallbackUpdatedAt: null,
         },
       };

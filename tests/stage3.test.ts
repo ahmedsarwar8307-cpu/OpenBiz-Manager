@@ -31,7 +31,18 @@ describe('Stage 3 — Customer Payments, Multi-Invoice Allocations, Refunds, Rev
     const bill1 = bills.find((b) => b.documentNumber === 'BILL-2026-0001')!;
     expect(bill1).toBeDefined();
     expect(billBalances[bill1.id].netAmountPaid).toBe('25000.00');
-    expect(billBalances[bill1.id].paymentStatus).toBe('partially_paid');
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const expectedTodayStatus =
+      bill1.dueDate && bill1.dueDate < todayIso ? 'overdue' : 'partially_paid';
+    expect(billBalances[bill1.id].paymentStatus).toBe(expectedTodayStatus);
+
+    const vendorPayments = demoStore.queryVendorPayments(biz.id, { pageSize: 100 }).items;
+    expect(
+      derivePurchaseBillBalance(bill1, { vendorPayments }, '2026-12-10').paymentStatus,
+    ).toBe('partially_paid');
+    expect(
+      derivePurchaseBillBalance(bill1, { vendorPayments }, '2026-12-20').paymentStatus,
+    ).toBe('overdue');
   });
 
   it('supports partial payment, multi-invoice allocation, overpayment credit allocation, and rejects duplicates or over-allocation', () => {
