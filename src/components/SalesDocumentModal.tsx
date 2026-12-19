@@ -46,6 +46,7 @@ interface SalesDocumentModalProps {
   initialPartyId?: string | null;
   initialRecipientSnapshot?: OneTimeRecipientSnapshot | null;
   initialCurrency?: string | null;
+  initialNotes?: string | null;
   contextBannerLabel?: string | null;
 }
 
@@ -86,6 +87,7 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
   initialPartyId,
   initialRecipientSnapshot,
   initialCurrency,
+  initialNotes,
   contextBannerLabel,
 }) => {
   const today = new Date().toISOString().slice(0, 10);
@@ -202,7 +204,7 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
     existingDocument?.transactionCurrency ?? snapshot.business.defaultCurrency,
   );
   const [exchangeRate, setExchangeRate] = useState(existingDocument?.exchangeRate ?? '1');
-  const [notes, setNotes] = useState(existingDocument?.notes ?? '');
+  const [notes, setNotes] = useState(existingDocument?.notes ?? initialNotes ?? '');
   const [terms, setTerms] = useState(
     existingDocument?.terms ??
       (documentType === 'invoice'

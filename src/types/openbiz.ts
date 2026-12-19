@@ -1175,6 +1175,8 @@ export interface ExpenseCategory {
   isActive: boolean;
 }
 
+export type ExpenseSource = 'general' | 'daily_register';
+
 export interface Expense {
   id: string;
   businessId: string;
@@ -1197,6 +1199,10 @@ export interface Expense {
   receiptFileName: string | null;
   receiptStoragePath: string | null;
   status: ExpenseStatus;
+  source?: ExpenseSource;
+  dailyRegisterId?: string | null;
+  payeeName?: string | null;
+  notes?: string | null;
   voidedAt: string | null;
   voidReason: string | null;
   createdAt: string;
@@ -1215,6 +1221,8 @@ export interface ExpenseInput {
   taxRateId?: string | null;
   taxAmount: string;
   description: string;
+  payeeName?: string | null;
+  notes?: string | null;
   receiptFileName?: string | null;
   receiptStoragePath?: string | null;
   receiptFile?: File | null;
@@ -1225,10 +1233,50 @@ export interface ExpenseQueryParams {
   categoryId?: string;
   partyId?: string;
   status?: ExpenseStatus | 'all';
+  source?: ExpenseSource | 'all';
+  dailyRegisterId?: string;
   dateFrom?: string;
   dateTo?: string;
   page?: number;
   pageSize?: number;
+}
+
+export interface DailyExpenseRegister {
+  id: string;
+  businessId: string;
+  registerDate: string;
+  currency: string;
+  notes: string | null;
+  status: 'saved';
+  clientRequestId: string | null;
+  entryCount: number;
+  createdByLabel?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DailyExpenseRowInput {
+  expenseDate?: string;
+  description: string;
+  categoryId: string;
+  payeeName?: string | null;
+  amount: string;
+  paymentMethod: PaymentMethod;
+  referenceNo?: string | null;
+  notes?: string | null;
+}
+
+export interface SaveDailyExpenseRegisterInput {
+  registerDate: string;
+  notes?: string | null;
+  clientRequestId?: string | null;
+  rows: DailyExpenseRowInput[];
+}
+
+export interface SaveDailyExpenseRegisterResult {
+  register: DailyExpenseRegister;
+  expenses: Expense[];
+  idempotentReplay: boolean;
 }
 
 export interface PartyLedgerSummary {
@@ -1685,6 +1733,7 @@ export interface NavigationIntent {
   preselectedPartyId?: string | null;
   preselectedRecipientSnapshot?: OneTimeRecipientSnapshot | null;
   preselectedCurrency?: string | null;
+  preselectedNotes?: string | null;
   sourceLabel?: string | null;
   token: number;
 }

@@ -6,6 +6,8 @@ import {
   Building2,
   Download,
   Edit3,
+  ExternalLink,
+  Eye,
   FileSpreadsheet,
   FileText,
   Link2,
@@ -24,6 +26,7 @@ import type { OpenBizRepository } from '../data/repository';
 import { exportRowsToCsv } from '../lib/csvExport';
 import { CURRENCIES, formatCurrency, getEffectiveDecimalPlaces } from '../lib/currency';
 import { validateProjectRecipient } from '../lib/validation';
+import { DocumentPrintPreviewModal } from '../components/DocumentPrintPreviewModal';
 import { ProjectActivityTimeline } from '../components/ProjectActivityTimeline';
 import { ProjectBillingScheduleTab } from '../components/ProjectBillingScheduleTab';
 import { SearchableRecordPicker, type PickerOption } from '../components/SearchableRecordPicker';
@@ -204,6 +207,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [invoiceLinkNotes, setInvoiceLinkNotes] = useState('');
   const [expenseToLink, setExpenseToLink] = useState('');
   const [expenseLinkNotes, setExpenseLinkNotes] = useState('');
+  const [previewInvoice, setPreviewInvoice] = useState<Invoice | null>(null);
+  const [unlinkingInvoice, setUnlinkingInvoice] = useState<Invoice | null>(null);
 
   const [docModalOpen, setDocModalOpen] = useState(false);
   const [docTitle, setDocTitle] = useState('');
@@ -608,9 +613,27 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     }
   };
 
+  const handleCreateProjectInvoice = (proj: Project) => {
+    if (!onNavigate) return;
+    onNavigate('invoices', {
+      action: 'create',
+      projectId: proj.id,
+      preselectedPartyId: proj.partyId,
+      preselectedRecipientSnapshot: proj.partyId ? null : proj.recipientSnapshot,
+      preselectedCurrency: proj.currency,
+      preselectedNotes: `Project Reference: ${proj.projectCode}`,
+      sourceLabel: `${proj.projectCode} · ${proj.name}`,
+      token: Date.now(),
+    });
+  };
+
   const handleLinkInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedProject || !invoiceToLink) return;
+    if (linkedInvoiceIdsAnyProject.has(invoiceToLink)) {
+      setError('This invoice is already linked to a project. Unlink it from its current project before linking it here.');
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -621,8 +644,9 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         invoiceLinkNotes.trim() || undefined,
       );
       setInvoiceToLink('');
+      setInvoiceToLinkLabel('');
       setInvoiceLinkNotes('');
-      setNotice('Linked invoice to project.');
+      setNotice(`Linked invoice to ${selectedProject.projectCode}.`);
       await Promise.all([loadWorkspaceData(), loadSelectedProjectDetails(), onRefreshSnapshot()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to link invoice.');
@@ -631,13 +655,14 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     }
   };
 
-  const handleUnlinkInvoice = async (invoiceId: string) => {
-    if (!selectedProject) return;
+  const handleConfirmUnlinkInvoice = async () => {
+    if (!selectedProject || !unlinkingInvoice) return;
     setBusy(true);
     setError(null);
     try {
-      await repo.unlinkProjectInvoice(snapshot.business.id, selectedProject.id, invoiceId);
-      setNotice('Unlinked invoice from project.');
+      await repo.unlinkProjectInvoice(snapshot.business.id, selectedProject.id, unlinkingInvoice.id);
+      setNotice(`Unlinked ${unlinkingInvoice.documentNumber || 'draft invoice'} from ${selectedProject.projectCode}. The invoice record remains unchanged.`);
+      setUnlinkingInvoice(null);
       await Promise.all([loadWorkspaceData(), loadSelectedProjectDetails(), onRefreshSnapshot()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to unlink invoice.');
@@ -1158,6 +1183,17 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onNavigate ? (
+                <button
+                  type="button"
+                  disabled={!projectsEnabled}
+                  onClick={() => handleCreateProjectInvoice(selectedProject)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 dark:hover:bg-blue-500 disabled:opacity-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Create Invoice
+                </button>
+              ) : null}
               <button
                 type="button"
                 disabled={!projectsEnabled}
@@ -1398,6 +1434,23 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           {/* Tab 2: Linked Invoices */}
           {detailTab === 'invoices' ? (
             <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Create a new invoice prefilled for {selectedProject.projectCode} (no milestone required), or link an existing unassigned invoice below. Linking never alters invoice totals, taxes, snapshots, or payments.
+                </p>
+                {onNavigate ? (
+                  <button
+                    type="button"
+                    disabled={!projectsEnabled}
+                    onClick={() => handleCreateProjectInvoice(selectedProject)}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 dark:hover:bg-blue-500 disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Create Invoice
+                  </button>
+                ) : null}
+              </div>
+
               <form onSubmit={handleLinkInvoice} className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-3">
                 <div className="flex-1 min-w-[240px]">
                   <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
@@ -1519,16 +1572,38 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                                 Due: {formatCurrency(bal?.balanceDue ?? inv.grandTotal, inv.transactionCurrency, currencyOpts)}
                               </div>
                             </td>
-                            <td className="px-4 py-2.5 text-right">
-                              <button
-                                type="button"
-                                disabled={!projectsEnabled || busy}
-                                onClick={() => handleUnlinkInvoice(inv.id)}
-                                className="inline-flex items-center gap-1 text-xs text-red-600 dark:text-red-400 hover:underline disabled:opacity-40"
-                              >
-                                <Unlink className="h-3 w-3" />
-                                Unlink
-                              </button>
+                            <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-2">
+                                {onNavigate ? (
+                                  <button
+                                    type="button"
+                                    title="Open in Invoices"
+                                    onClick={() => onNavigate('invoices', { recordId: inv.id, token: Date.now() })}
+                                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                  >
+                                    <ExternalLink className="h-3 w-3" />
+                                    Open
+                                  </button>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  title="View A4 / Print"
+                                  onClick={() => setPreviewInvoice(inv)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                >
+                                  <Eye className="h-3 w-3" />
+                                  View A4
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!projectsEnabled || busy}
+                                  onClick={() => setUnlinkingInvoice(inv)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-red-200 dark:border-red-900 px-2 py-1 text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-40"
+                                >
+                                  <Unlink className="h-3 w-3" />
+                                  Unlink
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -2559,6 +2634,53 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      ) : null}
+
+      {previewInvoice ? (
+        <DocumentPrintPreviewModal
+          documentType="invoice"
+          document={previewInvoice}
+          party={previewInvoice.partyId ? partyMap.get(previewInvoice.partyId) : undefined}
+          repo={repo}
+          snapshot={snapshot}
+          onClose={() => setPreviewInvoice(null)}
+          onPdfGenerated={onRefreshSnapshot}
+        />
+      ) : null}
+
+      {unlinkingInvoice && selectedProject ? (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-xl">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Unlink Invoice from {selectedProject.projectCode}?
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              This will remove the association between{' '}
+              <strong>{unlinkingInvoice.documentNumber || 'Draft Invoice'}</strong> and{' '}
+              <strong>{selectedProject.projectCode} · {selectedProject.name}</strong>.
+              Any milestone allocations referencing this invoice on this project will also be unlinked.
+              The invoice itself, its numbering, snapshots, taxes, and payment balances remain intact. This action is audited.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setUnlinkingInvoice(null)}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleConfirmUnlinkInvoice}
+                className="rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
+              >
+                {busy ? 'Unlinking...' : 'Confirm Unlink'}
+              </button>
+            </div>
+          </div>
         </div>
       ) : null}
     </div>

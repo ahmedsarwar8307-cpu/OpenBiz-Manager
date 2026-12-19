@@ -18,14 +18,16 @@ It is engineered for small-to-medium businesses running on modest hardware (incl
    - Support for both saved customers and one-time unregistered recipients with immutable snapshots upon issuance, direct payments/refunds/credit notes on one-time invoices, and optional "Save as Customer".
    - Business branding settings: logo, letterhead, transparent PNG digital/e-stamp, authorized signature, margins, header/footer copy, and independent quotation/invoice placement controls rendered in print previews and server-side `PDFKit` PDF exports.
 
-3. **Payments, Purchase Bills & Expenses (Stage 3)**
+3. **Payments, Purchase Bills & Expenses (Stage 3 + Daily Expenses Register)**
    - Customer payments, multi-invoice partial allocations, over-allocation prevention, customer refunds, and immutable financial reversal/void workflows.
    - Completely separated Vendor Purchase Bills, vendor payments, vendor refunds, and general expenses with optional receipt attachment references.
+   - Spreadsheet-style **Daily Expenses** register inside the Expenses module with keyboard navigation, Excel/TSV paste, running totals, idempotent atomic batch saves, saved date history, CSV export, and printable reports stored directly in the canonical `expenses` ledger.
 
 4. **Projects, Billing Milestones & Business Reports (Stage 4 + Projects Upgrade)**
    - Projects supporting three explicit customer modes: **Saved Customer** (searchable selector), **One-Time Customer** (`recipient_snapshot` with no permanent party created), and **Internal Project**.
+   - Direct **Create Invoice** from project details (no billing milestone required) and bidirectional **Link to Project** workflow from Invoices, with searchable/paginated selectors, open/A4 print actions, and audited unlink confirmations.
    - Optional contract values, phased billing milestones (`percent` / `fixed`), invoice-to-milestone split allocations, **Create Invoice** prefill workflow (without auto-issuing or auto-paying), project-specific cost items, estimated vs. actual cost tracking, real-record activity timeline, and project profitability.
-   - Financial & operational reporting (Sales Summary, Expense Summary, Aging Receivables/Payables, Project Profitability) computed with `decimal.js` and `NUMERIC` precision.
+   - Financial & operational reporting (Sales Summary, Expense Summary with General vs. Daily Register breakdown, Aging Receivables/Payables, Project Profitability) computed with `decimal.js` and `NUMERIC` precision.
 
 5. **Global Search & Multi-Format Exports (Stage 5)**
    - Cross-entity live search (`Ctrl/Cmd + K`) across parties, products, quotations, invoices, purchase bills, payments, expenses, and projects.
@@ -40,7 +42,7 @@ It is engineered for small-to-medium businesses running on modest hardware (incl
 
 - **Frontend**: React 19 SPA with Vite 8 and Tailwind CSS v4 (no heavy runtime bundles or browser Chromium processes).
 - **Backend API**: Express 5 server (`server.ts`) providing `/api/health`, server-side PDF generation (`PDFKit`), and authenticated caller-JWT backup export.
-- **Database**: 17 portable forward-only PostgreSQL migrations (`supabase/migrations/001` through `017`) using `NUMERIC` / `BIGINT` arithmetic, composite `(business_id, id)` tenant foreign keys, `ENABLE` + `FORCE ROW LEVEL SECURITY`, `SECURITY DEFINER` helpers locked down with `SET search_path = ''`, authoritative full-dataset dashboard aggregation (`rpc_get_dashboard_summary`), project billing milestones, project one-time customer snapshots, and aligned multi-tax validation.
+- **Database**: 18 portable forward-only PostgreSQL migrations (`supabase/migrations/001` through `018`) using `NUMERIC` / `BIGINT` arithmetic, composite `(business_id, id)` tenant foreign keys, `ENABLE` + `FORCE ROW LEVEL SECURITY`, `SECURITY DEFINER` helpers locked down with `SET search_path = ''`, authoritative full-dataset dashboard aggregation (`rpc_get_dashboard_summary`), project billing milestones, project one-time customer snapshots, daily expense registers, and aligned multi-tax validation.
 - **Toolchain**: **Node.js 22+ and `npm`** are the exclusive package manager and runtime (`npm ci`, `npm run lint`, `npm test`, `npm run build`, `npm run test:e2e`, `NODE_ENV=production npm start`). Legacy `bun.lock` has been removed so dependency installation is reproducible via `package-lock.json`.
 
 ## Quick Start
@@ -58,7 +60,7 @@ Open `http://localhost:3000` and click **Enter Demo Workspace** to evaluate all 
 ### Live Supabase Mode
 
 1. Copy `.env.example` to `.env` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (standard app routes authenticate solely with the user's caller JWT—never expose service-role keys).
-2. Apply migrations `001_stage1_extensions_and_helpers.sql` through `017_project_one_time_recipient_snapshot.sql` in exact order (see `docs/DATABASE_MIGRATIONS.md`).
+2. Apply migrations `001_stage1_extensions_and_helpers.sql` through `018_daily_expense_registers.sql` in exact order (see `docs/DATABASE_MIGRATIONS.md`).
 3. Start the server (`npm run dev` for development, or `npm run build && NODE_ENV=production npm start` for production).
 
 ## Verification Commands
@@ -73,8 +75,9 @@ npm run test:e2e  # Headless Playwright Chromium smoke tests (run `npx playwrigh
 ## Documentation
 
 - `SANDBOX_TESTING.md` — Isolated local setup, Demo seed verification, Playwright E2E, and production smoke runbook
-- `docs/DATABASE_MIGRATIONS.md` — Migration order and schema overview (`001`–`017`)
-- `docs/PROJECTS_AND_MILESTONES.md` — Projects restoration, billing milestones, 3 customer modes, and large-dataset searchable pickers
+- `docs/DATABASE_MIGRATIONS.md` — Migration order and schema overview (`001`–`018`)
+- `docs/PROJECTS_AND_MILESTONES.md` — Projects restoration, billing milestones, direct invoice creation/linking, 3 customer modes, and large-dataset searchable pickers
+- `docs/DAILY_EXPENSES.md` — Daily Expenses Register spreadsheet workflow, TSV paste, idempotent saves, void/audit rules, and reporting integration
 - `BACKUP_AND_RECOVERY.md` — Free-tier caveats, manual JSON export verification, `pg_dump`/`pg_restore`, and storage mirroring
 - `SECURITY.md` — Tenant isolation, RBAC enforcement, immutable ledger rules, and vulnerability reporting
 - `CONTRIBUTING.md` — Engineering standards and PR verification checklist

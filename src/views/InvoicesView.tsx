@@ -2,20 +2,25 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Decimal from 'decimal.js';
 import {
   Ban,
+  Briefcase,
   CheckCircle2,
   CreditCard,
   Download,
   Edit2,
   Eye,
+  Link2,
   Lock,
   Plus,
   Printer,
   Search,
   Trash2,
+  Unlink,
   UserPlus,
 } from 'lucide-react';
 import { DocumentPrintPreviewModal } from '../components/DocumentPrintPreviewModal';
 import { SalesDocumentModal } from '../components/SalesDocumentModal';
+import { SearchableRecordPicker, type PickerOption } from '../components/SearchableRecordPicker';
+import type { NavRoute } from '../components/AppShell';
 import type { OpenBizRepository } from '../data/repository';
 import { exportRowsToCsv } from '../lib/csvExport';
 import { formatCurrency } from '../lib/currency';
@@ -31,12 +36,15 @@ import type {
   NavigationIntent,
   PaginatedResult,
   Party,
+  Project,
+  ProjectInvoiceLink,
 } from '../types/openbiz';
 
 interface InvoicesViewProps {
   repo: OpenBizRepository;
   snapshot: BusinessWorkspaceSnapshot;
   onRefreshSnapshot: () => Promise<void>;
+  onNavigate?: (route: NavRoute, intent?: NavigationIntent) => void;
   onRecordPayment?: (invoice: Invoice) => void;
   onManageTaxRates?: () => void;
   navigationIntent?: NavigationIntent | null;
@@ -55,11 +63,13 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
   repo,
   snapshot,
   onRefreshSnapshot,
+  onNavigate,
   onRecordPayment,
   onManageTaxRates,
   navigationIntent,
 }) => {
   const paymentsEnabled = snapshot.modules.some((m) => m.moduleKey === 'payments' && m.isEnabled);
+  const projectsEnabled = snapshot.modules.some((m) => m.moduleKey === 'projects' && m.isEnabled);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<InvoiceLifecycleStatus | 'all'>('all');
   const [dateFrom, setDateFrom] = useState('');
@@ -89,6 +99,16 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
   const [cancelReason, setCancelReason] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  const [projectLinkByInvoice, setProjectLinkByInvoice] = useState<Map<string, ProjectInvoiceLink>>(new Map());
+  const [projectsById, setProjectsById] = useState<Map<string, Project>>(new Map());
+  const [linkingInvoice, setLinkingInvoice] = useState<Invoice | null>(null);
+  const [linkProjectId, setLinkProjectId] = useState('');
+  const [linkProjectLabel, setLinkProjectLabel] = useState('');
+  const [linkProjectPreview, setLinkProjectPreview] = useState<Project | null>(null);
+  const [linkProjectNotes, setLinkProjectNotes] = useState('');
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [unlinkingProjectRef, setUnlinkingProjectRef] = useState<{ invoice: Invoice; project: Project } | null>(null);
+
   const getRecipientDisplayName = (inv: Invoice): string =>
     inv.partySnapshot?.displayName ||
     inv.recipientSnapshot?.displayName ||
@@ -99,7 +119,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const [res, partiesRes] = await Promise.all([
+      const [res, partiesRes, projLinksRes, projectsRes] = await Promise.all([
         repo.queryInvoices(snapshot.business.id, {
           search,
           status,
@@ -111,11 +131,36 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
           pageSize: 12,
         }),
         repo.queryParties(snapshot.business.id, { role: 'all', status: 'all', pageSize: 200 }),
+        projectsEnabled ? repo.listProjectInvoices(snapshot.business.id).catch(() => [] as ProjectInvoiceLink[]) : Promise.resolve([] as ProjectInvoiceLink[]),
+        projectsEnabled
+          ? repo.queryProjects(snapshot.business.id, { pageSize: 200 }).catch(() => null)
+          : Promise.resolve(null),
       ]);
       const balances = await repo.getInvoiceBalances(
         snapshot.business.id,
         res.items.map((i) => i.id),
       );
+      const linkMap = new Map<string, ProjectInvoiceLink>();
+      projLinksRes.forEach((l) => linkMap.set(l.invoiceId, l));
+      const pMap = new Map<string, Project>();
+      projectsRes?.items.forEach((p) => pMap.set(p.id, p));
+      const missingProjIds = Array.from(
+        new Set(
+          res.items
+            .map((inv) => linkMap.get(inv.id)?.projectId)
+            .filter((pid): pid is string => Boolean(pid) && !pMap.has(pid!)),
+        ),
+      );
+      if (missingProjIds.length > 0) {
+        const fetched = await Promise.all(
+          missingProjIds.map((pid) => repo.getProject(snapshot.business.id, pid).catch(() => null)),
+        );
+        fetched.forEach((p) => {
+          if (p) pMap.set(p.id, p);
+        });
+      }
+      setProjectLinkByInvoice(linkMap);
+      setProjectsById(pMap);
       setResult(res);
       setBalanceMap(balances);
       const map = new Map<string, Party>();
@@ -126,18 +171,19 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [repo, snapshot.business.id, search, status, dateFrom, dateTo, sortBy, sortDir, page]);
+  }, [repo, snapshot.business.id, projectsEnabled, search, status, dateFrom, dateTo, sortBy, sortDir, page]);
 
   useEffect(() => {
     loadInvoices();
   }, [loadInvoices]);
 
-  const [pendingMilestoneLink, setPendingMilestoneLink] = useState<{
+  const [pendingProjectLink, setPendingProjectLink] = useState<{
     projectId: string;
-    milestoneId: string;
+    milestoneId?: string | null;
     partyId?: string | null;
     recipientSnapshot?: Invoice['recipientSnapshot'];
     currency?: string | null;
+    notes?: string | null;
     sourceLabel?: string | null;
   } | null>(null);
 
@@ -147,17 +193,18 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
     if (navigationIntent.action === 'create') {
       handledIntentRef.current = navigationIntent.token;
       setEditingInvoice(null);
-      if (navigationIntent.projectId && navigationIntent.milestoneId) {
-        setPendingMilestoneLink({
+      if (navigationIntent.projectId) {
+        setPendingProjectLink({
           projectId: navigationIntent.projectId,
-          milestoneId: navigationIntent.milestoneId,
+          milestoneId: navigationIntent.milestoneId ?? null,
           partyId: navigationIntent.preselectedPartyId ?? null,
           recipientSnapshot: navigationIntent.preselectedRecipientSnapshot ?? null,
           currency: navigationIntent.preselectedCurrency ?? null,
+          notes: navigationIntent.preselectedNotes ?? null,
           sourceLabel: navigationIntent.sourceLabel ?? null,
         });
       } else {
-        setPendingMilestoneLink(null);
+        setPendingProjectLink(null);
       }
       setEditorOpen(true);
     } else if (navigationIntent.recordId) {
@@ -249,6 +296,68 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
       setError(err instanceof Error ? err.message : 'Failed to delete draft invoice.');
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const openLinkToProjectModal = (inv: Invoice) => {
+    setLinkingInvoice(inv);
+    setLinkProjectId('');
+    setLinkProjectLabel('');
+    setLinkProjectPreview(null);
+    setLinkProjectNotes('');
+    setError(null);
+  };
+
+  const handleConfirmLinkToProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!linkingInvoice || !linkProjectId) return;
+    if (projectLinkByInvoice.has(linkingInvoice.id)) {
+      setError('This invoice is already linked to a project. Unlink it first before linking it elsewhere.');
+      return;
+    }
+    setLinkBusy(true);
+    setError(null);
+    try {
+      await repo.linkProjectInvoice(
+        snapshot.business.id,
+        linkProjectId,
+        linkingInvoice.id,
+        linkProjectNotes.trim() || undefined,
+      );
+      const projLabel = linkProjectPreview ? `${linkProjectPreview.projectCode} · ${linkProjectPreview.name}` : 'project';
+      setNotice(`Linked ${linkingInvoice.documentNumber || 'draft invoice'} to ${projLabel}. Invoice financials and snapshots were not modified.`);
+      setLinkingInvoice(null);
+      setLinkProjectId('');
+      setLinkProjectLabel('');
+      setLinkProjectPreview(null);
+      setLinkProjectNotes('');
+      await Promise.all([loadInvoices(), onRefreshSnapshot()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to link invoice to project.');
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+
+  const handleConfirmUnlinkProject = async () => {
+    if (!unlinkingProjectRef) return;
+    setLinkBusy(true);
+    setError(null);
+    try {
+      await repo.unlinkProjectInvoice(
+        snapshot.business.id,
+        unlinkingProjectRef.project.id,
+        unlinkingProjectRef.invoice.id,
+      );
+      setNotice(
+        `Unlinked ${unlinkingProjectRef.invoice.documentNumber || 'draft invoice'} from ${unlinkingProjectRef.project.projectCode}. The invoice record remains unchanged.`,
+      );
+      setUnlinkingProjectRef(null);
+      await Promise.all([loadInvoices(), onRefreshSnapshot()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to unlink invoice from project.');
+    } finally {
+      setLinkBusy(false);
     }
   };
 
@@ -582,6 +691,37 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                           {inv.sourceQuotationId ? 'From Quotation · ' : ''}
                           {inv.items.length} line{inv.items.length === 1 ? '' : 's'}
                         </div>
+                        {(() => {
+                          const pLink = projectLinkByInvoice.get(inv.id);
+                          const proj = pLink ? projectsById.get(pLink.projectId) : null;
+                          if (!pLink || !proj) return null;
+                          return (
+                            <div className="mt-1 inline-flex items-center gap-1 rounded border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
+                              <Briefcase className="h-2.5 w-2.5" />
+                              {onNavigate ? (
+                                <button
+                                  type="button"
+                                  title={`Open project ${proj.projectCode} · ${proj.name}`}
+                                  onClick={() => onNavigate('projects', { recordId: proj.id, token: Date.now() })}
+                                  className="hover:underline"
+                                >
+                                  {proj.projectCode}
+                                </button>
+                              ) : (
+                                <span>{proj.projectCode}</span>
+                              )}
+                              <button
+                                type="button"
+                                title={`Unlink from ${proj.projectCode}`}
+                                aria-label={`Unlink ${inv.documentNumber ?? 'draft invoice'} from ${proj.projectCode}`}
+                                onClick={() => setUnlinkingProjectRef({ invoice: inv, project: proj })}
+                                className="ml-0.5 text-indigo-500 hover:text-red-600 dark:hover:text-red-400"
+                              >
+                                <Unlink className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="py-3 px-4">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -705,6 +845,19 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                               Save Customer
                             </button>
                           ) : null}
+                          {projectsEnabled && inv.status !== 'cancelled' && !projectLinkByInvoice.has(inv.id) ? (
+                            <button
+                              type="button"
+                              title="Link invoice to a project"
+                              aria-label={`Link ${inv.documentNumber ?? 'draft invoice'} to project`}
+                              disabled={isBusy}
+                              onClick={() => openLinkToProjectModal(inv)}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                            >
+                              <Link2 className="h-3 w-3" />
+                              <span className="hidden xl:inline">Link Project</span>
+                            </button>
+                          ) : null}
                           {canQuickPay ? (
                             <button
                               type="button"
@@ -804,45 +957,56 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
           repo={repo}
           snapshot={snapshot}
           existingDocument={editingInvoice}
-          initialPartyId={pendingMilestoneLink?.partyId ?? null}
-          initialRecipientSnapshot={pendingMilestoneLink?.recipientSnapshot ?? null}
-          initialCurrency={pendingMilestoneLink?.currency ?? null}
-          contextBannerLabel={pendingMilestoneLink?.sourceLabel ?? null}
+          initialPartyId={pendingProjectLink?.partyId ?? null}
+          initialRecipientSnapshot={pendingProjectLink?.recipientSnapshot ?? null}
+          initialCurrency={pendingProjectLink?.currency ?? null}
+          initialNotes={pendingProjectLink?.notes ?? null}
+          contextBannerLabel={pendingProjectLink?.sourceLabel ?? null}
           onRefreshSnapshot={onRefreshSnapshot}
           onManageTaxRates={onManageTaxRates}
           onClose={() => {
             setEditorOpen(false);
             setEditingInvoice(null);
-            setPendingMilestoneLink(null);
+            setPendingProjectLink(null);
           }}
           onSaved={async (saved, issuedNow, initialPayment) => {
-            const msIntent = pendingMilestoneLink;
+            const pIntent = pendingProjectLink;
             setEditorOpen(false);
             setEditingInvoice(null);
-            setPendingMilestoneLink(null);
+            setPendingProjectLink(null);
             let linkError: string | null = null;
-            if (msIntent) {
+            if (pIntent) {
               try {
-                await repo.linkInvoiceToMilestone(
-                  snapshot.business.id,
-                  msIntent.projectId,
-                  msIntent.milestoneId,
-                  saved.id,
-                  (saved as Invoice).grandTotal,
-                  msIntent.sourceLabel ? `Created from ${msIntent.sourceLabel}` : 'Created from billing milestone',
-                );
+                if (pIntent.milestoneId) {
+                  await repo.linkInvoiceToMilestone(
+                    snapshot.business.id,
+                    pIntent.projectId,
+                    pIntent.milestoneId,
+                    saved.id,
+                    (saved as Invoice).grandTotal,
+                    pIntent.sourceLabel ? `Created from ${pIntent.sourceLabel}` : 'Created from billing milestone',
+                  );
+                } else {
+                  await repo.linkProjectInvoice(
+                    snapshot.business.id,
+                    pIntent.projectId,
+                    saved.id,
+                    pIntent.sourceLabel ? `Created from ${pIntent.sourceLabel}` : 'Created from project',
+                  );
+                }
               } catch (err) {
-                linkError = err instanceof Error ? err.message : 'Invoice saved, but linking to milestone failed.';
+                linkError = err instanceof Error ? err.message : 'Invoice saved, but linking to project failed.';
               }
             }
             await Promise.all([loadInvoices(), onRefreshSnapshot()]);
+            const targetDesc = pIntent?.milestoneId ? 'billing milestone' : 'project';
             if (linkError) {
-              setError(`Invoice saved, but linking to milestone failed: ${linkError}`);
+              setError(`Invoice saved, but linking to ${targetDesc} failed: ${linkError}`);
             }
             if (issuedNow) {
               setNotice(
-                msIntent && !linkError
-                  ? `Invoice issued and linked to ${msIntent.sourceLabel || 'billing milestone'}.`
+                pIntent && !linkError
+                  ? `Invoice issued and linked to ${pIntent.sourceLabel || targetDesc}.`
                   : null,
               );
               setPostIssueBanner({
@@ -852,10 +1016,10 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
             } else {
               setPostIssueBanner(null);
               setNotice(
-                msIntent && !linkError
-                  ? `Saved draft invoice and linked to ${msIntent.sourceLabel || 'billing milestone'}.`
+                pIntent && !linkError
+                  ? `Saved draft invoice and linked to ${pIntent.sourceLabel || targetDesc}.`
                   : linkError
-                    ? 'Saved draft invoice (not linked to milestone).'
+                    ? `Saved draft invoice (not linked to ${targetDesc}).`
                     : 'Saved draft invoice.',
               );
             }
@@ -943,6 +1107,166 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                 className="rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-red-500"
               >
                 Delete Draft
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {linkingInvoice ? (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmLinkToProject}
+            className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-xl"
+          >
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Link Invoice to Project
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                Invoice <strong>{linkingInvoice.documentNumber ?? 'DRAFT'}</strong> ({getRecipientDisplayName(linkingInvoice)} ·{' '}
+                {formatCurrency(linkingInvoice.grandTotal, linkingInvoice.transactionCurrency, {
+                  decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                  roundingMode: snapshot.settings.roundingMode,
+                })}
+                ). Linking never alters invoice totals, taxes, snapshots, dates, numbering, or payment balances.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Select Project *
+              </label>
+              <SearchableRecordPicker
+                value={linkProjectId}
+                selectedLabel={linkProjectLabel}
+                disabled={linkBusy}
+                placeholder="Search & choose a project..."
+                searchPlaceholder="Search by project code, name, or customer..."
+                emptyText="No active projects match your search."
+                allowClear
+                onChange={async (id, opt) => {
+                  setLinkProjectId(id);
+                  setLinkProjectLabel(opt?.label ?? '');
+                  if (!id) {
+                    setLinkProjectPreview(null);
+                    return;
+                  }
+                  const cached = projectsById.get(id);
+                  if (cached) {
+                    setLinkProjectPreview(cached);
+                  } else {
+                    const fetched = await repo.getProject(snapshot.business.id, id).catch(() => null);
+                    setLinkProjectPreview(fetched);
+                  }
+                }}
+                onSearch={async (q, p) => {
+                  const res = await repo.queryProjects(snapshot.business.id, {
+                    search: q || undefined,
+                    page: p,
+                    pageSize: 20,
+                  });
+                  const items: PickerOption[] = res.items.map((proj) => {
+                    const cust = proj.partyId
+                      ? partyMap.get(proj.partyId)?.displayName || 'Saved Customer'
+                      : proj.recipientSnapshot?.displayName
+                        ? `${proj.recipientSnapshot.displayName} (One-Time)`
+                        : 'Internal Project';
+                    return {
+                      id: proj.id,
+                      label: `${proj.projectCode} · ${proj.name}`,
+                      sublabel: `${cust} · ${proj.status} · ${proj.currency}`,
+                    };
+                  });
+                  return { items, total: res.total, page: res.page, totalPages: res.totalPages };
+                }}
+              />
+            </div>
+
+            {linkProjectPreview ? (
+              <div className="rounded-lg border border-indigo-200 dark:border-indigo-900 bg-indigo-50/60 dark:bg-indigo-950/30 p-3 text-xs space-y-1">
+                <div className="font-semibold text-indigo-900 dark:text-indigo-200">
+                  {linkProjectPreview.projectCode} · {linkProjectPreview.name}
+                </div>
+                <div className="text-indigo-800/80 dark:text-indigo-300/80">
+                  Customer:{' '}
+                  {linkProjectPreview.partyId
+                    ? partyMap.get(linkProjectPreview.partyId)?.displayName || 'Saved Customer'
+                    : linkProjectPreview.recipientSnapshot?.displayName
+                      ? `${linkProjectPreview.recipientSnapshot.displayName} (One-Time)`
+                      : 'Internal Project'}{' '}
+                  · Status: <span className="capitalize">{linkProjectPreview.status.replace('_', ' ')}</span> · Currency: {linkProjectPreview.currency}
+                </div>
+              </div>
+            ) : null}
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Link Note (optional)</span>
+              <input
+                type="text"
+                value={linkProjectNotes}
+                onChange={(e) => setLinkProjectNotes(e.target.value)}
+                disabled={linkBusy}
+                placeholder="e.g., Phase 1 delivery billing"
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={linkBusy}
+                onClick={() => {
+                  setLinkingInvoice(null);
+                  setLinkProjectPreview(null);
+                }}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={linkBusy || !linkProjectId}
+                className="rounded-lg bg-slate-900 dark:bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 dark:hover:bg-blue-500 disabled:opacity-50"
+              >
+                {linkBusy ? 'Linking...' : 'Confirm Link'}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
+      {unlinkingProjectRef ? (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-xl">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Unlink Invoice from {unlinkingProjectRef.project.projectCode}?
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Removing the link between{' '}
+              <strong>{unlinkingProjectRef.invoice.documentNumber ?? 'Draft Invoice'}</strong> and{' '}
+              <strong>
+                {unlinkingProjectRef.project.projectCode} · {unlinkingProjectRef.project.name}
+              </strong>{' '}
+              will also remove any milestone allocations for this invoice on that project.
+              Invoice totals, snapshots, numbering, and payments remain completely unchanged. This action is audited.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={linkBusy}
+                onClick={() => setUnlinkingProjectRef(null)}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={linkBusy}
+                onClick={handleConfirmUnlinkProject}
+                className="rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
+              >
+                {linkBusy ? 'Unlinking...' : 'Confirm Unlink'}
               </button>
             </div>
           </div>

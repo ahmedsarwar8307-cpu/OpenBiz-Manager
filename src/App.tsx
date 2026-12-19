@@ -376,6 +376,7 @@ export const App: React.FC = () => {
             repo={repo}
             snapshot={snapshot}
             onRefreshSnapshot={refreshSnapshot}
+            onNavigate={navigateTo}
             onManageTaxRates={() => openSettingsTab('currency_taxes')}
             navigationIntent={navigationIntent}
             onRecordPayment={(inv) => {

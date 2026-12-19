@@ -52,6 +52,10 @@ This project keeps all PostgreSQL schema definitions, currency rounding function
 
 17. `supabase/migrations/017_project_one_time_recipient_snapshot.sql` — Forward-only upgrade adding nullable `recipient_snapshot JSONB` to `projects`, `chk_projects_recipient_mode` enforcing mutual exclusion between `party_id` and `recipient_snapshot` (plus non-empty `displayName`), trigram index `idx_projects_recipient_display_name_trgm`, replacing `rpc_create_project` with a 16-argument signature (`p_recipient_snapshot JSONB DEFAULT NULL`), and adding `rpc_update_project` (validating customer mode transitions, writing audit logs, and never modifying snapshots on already-issued invoices). Both RPCs enforce `SET search_path = ''` and explicit `REVOKE`/`GRANT`.
 
+## Daily Expenses Register
+
+18. `supabase/migrations/018_daily_expense_registers.sql` — Forward-only upgrade creating `daily_expense_registers` (batch header with `client_request_id` partial unique index for idempotency, forced RLS, and 4 explicit policies gated by `expenses` module and `expenses.write`), adding backward-compatible columns `source` (`'general' | 'daily_register'`, default `'general'`), `daily_register_id` (composite FK), `payee_name`, and `notes` to `expenses` with indexes, and adding atomic, idempotent `rpc_save_daily_expense_register` (`SET search_path = ''`, explicit `REVOKE`/`GRANT`, two-pass validate-then-insert, `next_document_number`, `round_currency`, and audit logging).
+
 ## Applying Migrations via Supabase CLI
 
 ```bash

@@ -56,6 +56,7 @@ import {
   type CustomerPayment,
   type CustomerPaymentInput,
   type CustomerPaymentQueryParams,
+  type DailyExpenseRegister,
   type DashboardSummary,
   type DashboardSummaryFilter,
   type DerivedInvoiceBalanceDetails,
@@ -72,6 +73,8 @@ import {
   type ExpenseInput,
   type ExpenseQueryParams,
   type InitialPaymentInput,
+  type SaveDailyExpenseRegisterInput,
+  type SaveDailyExpenseRegisterResult,
   type Invoice,
   type InvoiceInput,
   type InvoicePaymentReceiptItem,
@@ -169,6 +172,7 @@ interface DemoDatabaseState {
   vendorPayments: VendorPayment[];
   vendorPaymentRefunds: VendorPaymentRefund[];
   expenses: Expense[];
+  dailyExpenseRegisters: DailyExpenseRegister[];
   projects: Project[];
   projectInvoices: ProjectInvoiceLink[];
   projectMilestones: ProjectMilestone[];
@@ -1784,6 +1788,7 @@ export function createSeedDemoState(): DemoDatabaseState {
     vendorPayments,
     vendorPaymentRefunds: [],
     expenses,
+    dailyExpenseRegisters: [],
     projects,
     projectInvoices,
     projectMilestones,
@@ -2010,7 +2015,18 @@ export function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState 
   }
   if (!Array.isArray(raw.vendorPayments)) raw.vendorPayments = [];
   if (!Array.isArray(raw.vendorPaymentRefunds)) raw.vendorPaymentRefunds = [];
-  if (!Array.isArray(raw.expenses)) raw.expenses = [];
+  if (!Array.isArray(raw.expenses)) {
+    raw.expenses = [];
+  } else {
+    raw.expenses = raw.expenses.map((e) => ({
+      ...e,
+      source: e.source ?? 'general',
+      dailyRegisterId: e.dailyRegisterId ?? null,
+      payeeName: e.payeeName ?? null,
+      notes: e.notes ?? null,
+    }));
+  }
+  if (!Array.isArray(raw.dailyExpenseRegisters)) raw.dailyExpenseRegisters = [];
   if (!Array.isArray(raw.projects)) {
     raw.projects = [];
   } else {
@@ -5672,6 +5688,10 @@ export const demoStore = {
     const state = readState();
     let list = state.expenses.filter((e) => e.businessId === businessId);
     if (params.status && params.status !== 'all') list = list.filter((e) => e.status === params.status);
+    if (params.source && params.source !== 'all') {
+      list = list.filter((e) => (e.source ?? 'general') === params.source);
+    }
+    if (params.dailyRegisterId) list = list.filter((e) => e.dailyRegisterId === params.dailyRegisterId);
     if (params.categoryId && params.categoryId !== 'all') list = list.filter((e) => e.categoryId === params.categoryId);
     if (params.partyId && params.partyId !== 'all') list = list.filter((e) => e.partyId === params.partyId);
     if (params.dateFrom) list = list.filter((e) => e.expenseDate >= params.dateFrom!);
@@ -5685,6 +5705,8 @@ export const demoStore = {
           e.documentNumber.toLowerCase().includes(qLower) ||
           e.description.toLowerCase().includes(qLower) ||
           (e.referenceNo?.toLowerCase().includes(qLower) ?? false) ||
+          (e.payeeName?.toLowerCase().includes(qLower) ?? false) ||
+          (e.notes?.toLowerCase().includes(qLower) ?? false) ||
           (cat?.name.toLowerCase().includes(qLower) ?? false) ||
           (party?.displayName.toLowerCase().includes(qLower) ?? false)
         );
@@ -5756,6 +5778,10 @@ export const demoStore = {
       receiptFileName: input.receiptFileName ?? input.receiptFile?.name ?? null,
       receiptStoragePath: input.receiptStoragePath ?? null,
       status: 'recorded',
+      source: 'general',
+      dailyRegisterId: null,
+      payeeName: input.payeeName?.trim() || null,
+      notes: input.notes?.trim() || null,
       voidedAt: null,
       voidReason: null,
       createdAt: ts,
@@ -5788,6 +5814,203 @@ export const demoStore = {
     appendAudit(state, businessId, 'void_expense', 'expenses', exp.id, `Voided expense ${exp.documentNumber}: ${cleanReason}`);
     writeState(state);
     return exp;
+  },
+
+  listDailyExpenseRegisters(businessId: string, registerDate?: string): DailyExpenseRegister[] {
+    const state = readState();
+    let list = (state.dailyExpenseRegisters ?? []).filter((r) => r.businessId === businessId);
+    if (registerDate) list = list.filter((r) => r.registerDate === registerDate);
+    return [...list]
+      .sort((a, b) => b.registerDate.localeCompare(a.registerDate) || b.createdAt.localeCompare(a.createdAt))
+      .map((reg) => {
+        if (reg.createdByLabel) return reg;
+        const audit = state.auditLogs.find(
+          (a) =>
+            a.businessId === businessId &&
+            a.entityType === 'daily_expense_registers' &&
+            a.entityId === reg.id,
+        );
+        return {
+          ...reg,
+          createdByLabel: audit?.actorLabel ?? 'Demo Owner',
+        };
+      });
+  },
+
+  saveDailyExpenseRegister(
+    businessId: string,
+    input: SaveDailyExpenseRegisterInput,
+  ): SaveDailyExpenseRegisterResult {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'expenses');
+    assertDemoPermission(state, businessId, 'expenses.write');
+
+    const biz = state.businesses.find((b) => b.id === businessId);
+    const set = state.settings.find((s) => s.businessId === businessId);
+    if (!biz || !set) throw new Error('Active business not found.');
+
+    const cleanDate = (input.registerDate || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      throw new Error('Register date must be a valid YYYY-MM-DD date.');
+    }
+
+    const cleanClientReqId = input.clientRequestId?.trim() || null;
+    if (cleanClientReqId) {
+      const existingReg = (state.dailyExpenseRegisters ?? []).find(
+        (r) => r.businessId === businessId && r.clientRequestId === cleanClientReqId,
+      );
+      if (existingReg) {
+        const existingExpenses = state.expenses.filter(
+          (e) => e.businessId === businessId && e.dailyRegisterId === existingReg.id,
+        );
+        return {
+          register: existingReg,
+          expenses: existingExpenses,
+          idempotentReplay: true,
+        };
+      }
+    }
+
+    if (!Array.isArray(input.rows) || input.rows.length === 0) {
+      throw new Error('Add at least one daily expense row before saving.');
+    }
+
+    const validMethods: PaymentMethod[] = ['bank_transfer', 'cash', 'card', 'cheque', 'online', 'other'];
+    const baseDecimals = getEffectiveDecimalPlaces(biz.defaultCurrency, set.decimalPlacesOverride);
+
+    // Pass 1: Validate every row completely before mutating any state or consuming document numbers.
+    const validated: Array<{
+      expenseDate: string;
+      description: string;
+      categoryId: string;
+      payeeName: string | null;
+      amount: string;
+      paymentMethod: PaymentMethod;
+      referenceNo: string | null;
+      notes: string | null;
+    }> = [];
+
+    for (let i = 0; i < input.rows.length; i += 1) {
+      const row = input.rows[i];
+      const rowNo = i + 1;
+      const rowDate = (row.expenseDate || cleanDate).trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(rowDate)) {
+        throw new Error(`Row ${rowNo}: Invalid expense date.`);
+      }
+      const desc = (row.description || '').trim();
+      if (!desc) {
+        throw new Error(`Row ${rowNo}: Description is required.`);
+      }
+      const cat = state.expenseCategories.find(
+        (c) => c.businessId === businessId && c.id === row.categoryId && c.isActive,
+      );
+      if (!cat) {
+        throw new Error(`Row ${rowNo}: Choose a valid active expense category.`);
+      }
+      let amtDec: Decimal;
+      try {
+        amtDec = new Decimal((row.amount || '').trim());
+      } catch {
+        throw new Error(`Row ${rowNo}: Amount must be a valid number.`);
+      }
+      if (!amtDec.isFinite() || amtDec.lte(0)) {
+        throw new Error(`Row ${rowNo}: Amount must be greater than zero.`);
+      }
+      const roundedAmt = roundToStorageString(amtDec, baseDecimals, set.roundingMode);
+      if (new Decimal(roundedAmt).lte(0)) {
+        throw new Error(`Row ${rowNo}: Amount rounds to zero in ${biz.defaultCurrency}.`);
+      }
+      const method: PaymentMethod = validMethods.includes(row.paymentMethod) ? row.paymentMethod : 'cash';
+
+      validated.push({
+        expenseDate: rowDate,
+        description: desc,
+        categoryId: cat.id,
+        payeeName: row.payeeName?.trim() || null,
+        amount: roundedAmt,
+        paymentMethod: method,
+        referenceNo: row.referenceNo?.trim() || null,
+        notes: row.notes?.trim() || null,
+      });
+    }
+
+    // Pass 2: Atomic in-memory creation + single writeState.
+    const ts = nowIso();
+    const actorRole = getDemoActorRole(state, businessId);
+    const register: DailyExpenseRegister = {
+      id: makeId(),
+      businessId,
+      registerDate: cleanDate,
+      currency: biz.defaultCurrency,
+      notes: input.notes?.trim() || null,
+      status: 'saved',
+      clientRequestId: cleanClientReqId,
+      entryCount: validated.length,
+      createdByLabel: ROLE_LABELS[actorRole] ?? 'Demo Owner',
+      createdAt: ts,
+      updatedAt: ts,
+    };
+
+    if (!Array.isArray(state.dailyExpenseRegisters)) state.dailyExpenseRegisters = [];
+    state.dailyExpenseRegisters.unshift(register);
+
+    const createdExpenses: Expense[] = [];
+    let batchTotal = new Decimal(0);
+
+    for (const v of validated) {
+      const docNumber = consumeNextDocumentNumber(state, businessId, 'expense');
+      const exp: Expense = {
+        id: makeId(),
+        businessId,
+        documentNumber: docNumber,
+        categoryId: v.categoryId,
+        partyId: null,
+        expenseDate: v.expenseDate,
+        paymentMethod: v.paymentMethod,
+        referenceNo: v.referenceNo,
+        transactionCurrency: biz.defaultCurrency,
+        baseCurrency: biz.defaultCurrency,
+        exchangeRate: '1.00000000',
+        subtotal: v.amount,
+        taxRateId: null,
+        taxRateName: null,
+        taxAmount: roundToStorageString(0, baseDecimals, set.roundingMode),
+        totalAmount: v.amount,
+        baseTotalAmount: v.amount,
+        description: v.description,
+        receiptFileName: null,
+        receiptStoragePath: null,
+        status: 'recorded',
+        source: 'daily_register',
+        dailyRegisterId: register.id,
+        payeeName: v.payeeName,
+        notes: v.notes,
+        voidedAt: null,
+        voidReason: null,
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      createdExpenses.push(exp);
+      state.expenses.unshift(exp);
+      batchTotal = batchTotal.plus(v.amount);
+    }
+
+    const totalFormatted = roundToStorageString(batchTotal, baseDecimals, set.roundingMode);
+    appendAudit(
+      state,
+      businessId,
+      'save_daily_expense_register',
+      'daily_expense_registers',
+      register.id,
+      `Saved daily expense register for ${cleanDate} (${createdExpenses.length} entries, ${biz.defaultCurrency} ${totalFormatted})`,
+    );
+    writeState(state);
+
+    return {
+      register,
+      expenses: createdExpenses,
+      idempotentReplay: false,
+    };
   },
 
   getPartyLedgerSummary(businessId: string): Record<string, PartyLedgerSummary> {
@@ -6629,6 +6852,7 @@ export const demoStore = {
       projectCosts: state.projectCosts.filter((c) => c.businessId === businessId && c.projectId === projectId),
       expenseLinks: state.projectExpenses.filter((l) => l.businessId === businessId && l.projectId === projectId),
       expenses: state.expenses.filter((e) => e.businessId === businessId),
+      dailyExpenseRegisters: (state.dailyExpenseRegisters ?? []).filter((r) => r.businessId === businessId),
       documents: state.projectDocuments.filter((d) => d.businessId === businessId && d.projectId === projectId),
       auditLogs: state.auditLogs.filter((a) => a.businessId === businessId),
     });

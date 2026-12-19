@@ -4,10 +4,12 @@ import { Ban, Download, FolderPlus, Lock, Paperclip, Plus, Search, X } from 'luc
 import type { OpenBizRepository } from '../data/repository';
 import { exportRowsToCsv } from '../lib/csvExport';
 import { CURRENCIES, formatCurrency, getEffectiveDecimalPlaces, roundToStorageString } from '../lib/currency';
+import { DailyExpensesRegister } from '../components/DailyExpensesRegister';
 import type {
   BusinessWorkspaceSnapshot,
   Expense,
   ExpenseCategory,
+  ExpenseSource,
   ExpenseStatus,
   NavigationIntent,
   PaginatedResult,
@@ -40,10 +42,12 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   const expensesEnabled = snapshot.modules.some((m) => m.moduleKey === 'expenses' && m.isEnabled);
   const today = new Date().toISOString().slice(0, 10);
 
+  const [activeTab, setActiveTab] = useState<'general' | 'daily'>('general');
   const [search, setSearch] = useState('');
   const [categoryId, setCategoryId] = useState('all');
   const [partyId, setPartyId] = useState('all');
   const [status, setStatus] = useState<ExpenseStatus | 'all'>('all');
+  const [sourceFilter, setSourceFilter] = useState<ExpenseSource | 'all'>('all');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [page, setPage] = useState(1);
@@ -100,6 +104,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
           categoryId,
           partyId,
           status,
+          source: sourceFilter,
           dateFrom: dateFrom || undefined,
           dateTo: dateTo || undefined,
           page,
@@ -119,7 +124,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [repo, snapshot.business.id, search, categoryId, partyId, status, dateFrom, dateTo, page, expCategoryId]);
+  }, [repo, snapshot.business.id, search, categoryId, partyId, status, sourceFilter, dateFrom, dateTo, page, expCategoryId]);
 
   useEffect(() => {
     loadData();
@@ -278,6 +283,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
           categoryId,
           partyId,
           status,
+          source: sourceFilter,
           dateFrom: dateFrom || undefined,
           dateTo: dateTo || undefined,
           page: currentPage,
@@ -292,10 +298,12 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         `expenses-${snapshot.business.name.toLowerCase().replace(/\s+/g, '-')}.csv`,
         [
           'Expense #',
+          'Source',
           'Date',
           'Category',
           'Vendor / Payee',
           'Description',
+          'Notes',
           'Method',
           'Reference',
           'Currency',
@@ -306,10 +314,12 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         ],
         allItems.map((exp) => [
           exp.documentNumber,
+          (exp.source ?? 'general') === 'daily_register' ? 'Daily Register' : 'General',
           exp.expenseDate,
           categoryMap.get(exp.categoryId)?.name ?? exp.categoryId,
-          exp.partyId ? partyMap.get(exp.partyId)?.displayName ?? exp.partyId : '',
+          exp.partyId ? partyMap.get(exp.partyId)?.displayName ?? exp.partyId : exp.payeeName ?? '',
           exp.description,
+          exp.notes ?? '',
           exp.paymentMethod,
           exp.referenceNo ?? '',
           exp.transactionCurrency,
@@ -330,21 +340,23 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">General Expenses</h1>
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Expenses</h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Operating expenses with category classification, multi-currency exchange snapshots, receipt attachments, and immutable void history.
+            General operating expenses and the spreadsheet-style Daily Expenses Register sharing one unified, audited ledger.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            disabled={!result || result.total === 0 || exportingCsv}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
-          >
-            <Download className="h-3.5 w-3.5" />
-            {exportingCsv ? 'Exporting...' : 'Export CSV'}
-          </button>
+          {activeTab === 'general' ? (
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={!result || result.total === 0 || exportingCsv}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {exportingCsv ? 'Exporting...' : 'Export CSV'}
+            </button>
+          ) : null}
           <button
             type="button"
             disabled={!expensesEnabled}
@@ -354,16 +366,44 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             <FolderPlus className="h-3.5 w-3.5" />
             New Category
           </button>
-          <button
-            type="button"
-            disabled={!expensesEnabled}
-            onClick={() => setRecordOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 dark:hover:bg-blue-500 disabled:opacity-50"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Record Expense
-          </button>
+          {activeTab === 'general' ? (
+            <button
+              type="button"
+              disabled={!expensesEnabled}
+              onClick={() => setRecordOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 dark:hover:bg-blue-500 disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Record Expense
+            </button>
+          ) : null}
         </div>
+      </div>
+
+      {/* Tab Switcher */}
+      <div className="flex flex-wrap gap-1 border-b border-slate-200 dark:border-slate-800 pb-2">
+        <button
+          type="button"
+          onClick={() => setActiveTab('general')}
+          className={`rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
+            activeTab === 'general'
+              ? 'bg-slate-900 dark:bg-blue-600 text-white'
+              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          General Expenses
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('daily')}
+          className={`rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
+            activeTab === 'daily'
+              ? 'bg-slate-900 dark:bg-blue-600 text-white'
+              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          Daily Expenses
+        </button>
       </div>
 
       {!expensesEnabled ? (
@@ -375,23 +415,35 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         </div>
       ) : null}
 
-      {notice ? (
-        <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-2.5 flex items-center justify-between gap-4 text-xs text-emerald-800 dark:text-emerald-200">
-          <span>{notice}</span>
-          <button type="button" onClick={() => setNotice(null)} className="text-emerald-600">
-            Dismiss
-          </button>
-        </div>
-      ) : null}
+      {activeTab === 'daily' ? (
+        <DailyExpensesRegister
+          repo={repo}
+          snapshot={snapshot}
+          categories={categories}
+          expensesEnabled={expensesEnabled}
+          onChanged={async () => {
+            await Promise.all([loadData(), onRefreshSnapshot()]);
+          }}
+        />
+      ) : (
+        <>
+          {notice ? (
+            <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-2.5 flex items-center justify-between gap-4 text-xs text-emerald-800 dark:text-emerald-200">
+              <span>{notice}</span>
+              <button type="button" onClick={() => setNotice(null)} className="text-emerald-600">
+                Dismiss
+              </button>
+            </div>
+          ) : null}
 
-      {error ? (
-        <div role="alert" className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/60 px-4 py-2.5 text-xs text-red-700 dark:text-red-300">
-          {error}
-        </div>
-      ) : null}
+          {error ? (
+            <div role="alert" className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/60 px-4 py-2.5 text-xs text-red-700 dark:text-red-300">
+              {error}
+            </div>
+          ) : null}
 
-      {/* Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {/* Summary Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
           <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
             Recorded Page Total ({snapshot.business.defaultCurrency})
@@ -422,7 +474,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
       </div>
 
       {/* Filters */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3">
         <div className="relative lg:col-span-2">
           <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
@@ -432,10 +484,23 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
               setSearch(e.target.value);
               setPage(1);
             }}
-            placeholder="Search expense #, description, ref #..."
+            placeholder="Search expense #, description, payee, ref #..."
             className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-8 pr-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
           />
         </div>
+        <select
+          aria-label="Filter by source"
+          value={sourceFilter}
+          onChange={(e) => {
+            setSourceFilter(e.target.value as ExpenseSource | 'all');
+            setPage(1);
+          }}
+          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+        >
+          <option value="all">All Sources</option>
+          <option value="general">General Only</option>
+          <option value="daily_register">Daily Register Only</option>
+        </select>
         <select
           aria-label="Filter by category"
           value={categoryId}
@@ -533,12 +598,24 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {result.items.map((exp) => {
                   const catName = categoryMap.get(exp.categoryId)?.name ?? 'Category';
-                  const payeeName = exp.partyId ? partyMap.get(exp.partyId)?.displayName : null;
+                  const payeeName = exp.partyId ? partyMap.get(exp.partyId)?.displayName : exp.payeeName ?? null;
+                  const isDaily = (exp.source ?? 'general') === 'daily_register';
                   return (
                     <tr key={exp.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                       <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
-                          {exp.documentNumber}
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
+                            {exp.documentNumber}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium border ${
+                              isDaily
+                                ? 'border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300'
+                                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {isDaily ? 'Daily Register' : 'General'}
+                          </span>
                         </div>
                         <div className="text-[11px] text-slate-400 capitalize">
                           {exp.paymentMethod.replace('_', ' ')}
@@ -556,6 +633,9 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                       </td>
                       <td className="py-3 px-4 max-w-xs">
                         <div className="text-slate-800 dark:text-slate-200">{exp.description}</div>
+                        {exp.notes ? (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{exp.notes}</div>
+                        ) : null}
                         {exp.receiptFileName ? (
                           <div className="inline-flex items-center gap-1 text-[11px] text-slate-500 mt-0.5">
                             <Paperclip className="h-3 w-3" />
@@ -645,6 +725,8 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
           </div>
         ) : null}
       </div>
+        </>
+      )}
 
       {/* Record Expense Modal */}
       {recordOpen ? (

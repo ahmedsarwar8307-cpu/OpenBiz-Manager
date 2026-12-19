@@ -1109,6 +1109,10 @@ export interface Stage4BusinessReport {
   };
   expenses: {
     recordedCount: number;
+    generalCount: number;
+    generalTotalBase: string;
+    dailyRegisterCount: number;
+    dailyRegisterTotalBase: string;
     totalExpensesBase: string;
     totalPurchasesBilledBase: string;
     categoryRows: ExpenseCategoryReportRow[];
@@ -1524,6 +1528,10 @@ export function deriveStage4BusinessReport(params: {
 
   // 2. Operating Expenses & Category Breakdown
   let expCount = 0;
+  let expGeneralCount = 0;
+  let expGeneralTotalBase = new Decimal(0);
+  let expDailyCount = 0;
+  let expDailyTotalBase = new Decimal(0);
   let expTotalBase = new Decimal(0);
   const expGroupMap = new Map<string, { count: number; subtotal: Decimal; tax: Decimal; total: Decimal }>();
 
@@ -1535,7 +1543,7 @@ export function deriveStage4BusinessReport(params: {
     if (searchLower) {
       const catName = expCatMap.get(exp.categoryId)?.name || '';
       const vendorName = exp.partyId ? partyMap.get(exp.partyId)?.displayName || '' : '';
-      const hay = `${exp.documentNumber} ${exp.description} ${catName} ${vendorName}`.toLowerCase();
+      const hay = `${exp.documentNumber} ${exp.description} ${exp.payeeName || ''} ${exp.notes || ''} ${catName} ${vendorName}`.toLowerCase();
       if (!hay.includes(searchLower)) continue;
     }
 
@@ -1545,6 +1553,13 @@ export function deriveStage4BusinessReport(params: {
     const taxBase = roundCurrency(new Decimal(exp.taxAmount || 0).times(exRate), decimals, roundingMode);
     const totBase = new Decimal(exp.baseTotalAmount || 0);
     expTotalBase = expTotalBase.plus(totBase);
+    if ((exp.source ?? 'general') === 'daily_register') {
+      expDailyCount += 1;
+      expDailyTotalBase = expDailyTotalBase.plus(totBase);
+    } else {
+      expGeneralCount += 1;
+      expGeneralTotalBase = expGeneralTotalBase.plus(totBase);
+    }
 
     const g = expGroupMap.get(exp.categoryId) ?? {
       count: 0,
@@ -1989,6 +2004,10 @@ export function deriveStage4BusinessReport(params: {
     },
     expenses: {
       recordedCount: expCount,
+      generalCount: expGeneralCount,
+      generalTotalBase: roundToStorageString(expGeneralTotalBase, decimals, roundingMode),
+      dailyRegisterCount: expDailyCount,
+      dailyRegisterTotalBase: roundToStorageString(expDailyTotalBase, decimals, roundingMode),
       totalExpensesBase: roundToStorageString(expTotalBase, decimals, roundingMode),
       totalPurchasesBilledBase: roundToStorageString(totalPurchasesBilled, decimals, roundingMode),
       categoryRows,

@@ -245,6 +245,10 @@ export function buildReportTabExport(params: {
         filters,
         summary: {
           recordedCount: report.expenses.recordedCount,
+          generalCount: report.expenses.generalCount,
+          generalTotalBase: report.expenses.generalTotalBase,
+          dailyRegisterCount: report.expenses.dailyRegisterCount,
+          dailyRegisterTotalBase: report.expenses.dailyRegisterTotalBase,
           totalExpensesBase: report.expenses.totalExpensesBase,
           totalPurchasesBilledBase: report.expenses.totalPurchasesBilledBase,
         },

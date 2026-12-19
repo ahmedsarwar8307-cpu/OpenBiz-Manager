@@ -958,7 +958,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ repo, snapshot }) => {
                 {formatCurrency(reportData.report.expenses.totalExpensesBase, baseCurrency, currencyOpts)}
               </div>
               <div className="mt-1 text-[11px] text-slate-500 tabular-nums-mono">
-                {reportData.report.expenses.recordedCount} recorded expense entries
+                {reportData.report.expenses.recordedCount} recorded · General:{' '}
+                {formatCurrency(reportData.report.expenses.generalTotalBase, baseCurrency, currencyOpts)} (
+                {reportData.report.expenses.generalCount}) · Daily Register:{' '}
+                {formatCurrency(reportData.report.expenses.dailyRegisterTotalBase, baseCurrency, currencyOpts)} (
+                {reportData.report.expenses.dailyRegisterCount})
               </div>
             </div>
 

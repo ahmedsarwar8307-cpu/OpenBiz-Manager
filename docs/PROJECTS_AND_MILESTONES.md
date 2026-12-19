@@ -64,3 +64,16 @@ Apply these forward-only migrations in Live Supabase after migrations `001`–`0
 1. `supabase/migrations/016_project_contracts_and_billing_milestones.sql` — Adds `contract_value`, `contract_date`, `project_milestones`, `project_milestone_invoices`, updated `v_project_profitability` (`security_invoker = true`), and 7 `SECURITY DEFINER SET search_path = ''` RPCs with forced RLS and module write-gating.
 2. `supabase/migrations/017_project_one_time_recipient_snapshot.sql` — Adds `projects.recipient_snapshot JSONB`, mutual-exclusion check constraint `chk_projects_recipient_mode`, trigram search index `idx_projects_recipient_display_name_trgm`, 16-argument `rpc_create_project`, and atomic `rpc_update_project` (preserving issued invoice snapshots).
 
+## 6. Direct Project Invoice Creation & Bidirectional Linking
+
+- **Create Invoice from Project Details** (works even with **0 billing milestones**):
+  - Available in both the selected project details header and the **Linked Invoices** tab.
+  - Opens `SalesDocumentModal` prefilled with `projectCode` in `notes` (`Project Reference: PRJ-XXXX`), project currency, and the project's customer mode (`saved` customer, `one_time` recipient snapshot, or unselected for **Internal Project**).
+  - Never auto-issues an invoice and never auto-records a payment. Saving a draft or issued invoice links it directly via `repo.linkProjectInvoice`.
+- **Linked Invoices Tab Actions**:
+  - Displays invoice #, date, recipient, status, subtotal ex-tax, gross total, paid, and due balance.
+  - Provides **Open** (opens the invoice in `InvoicesView`), **View A4** (`DocumentPrintPreviewModal`), and **Unlink** (requires explicit confirmation dialog; audited; leaves invoice record intact).
+- **Link to Project from Invoices Module**:
+  - Unlinked non-cancelled invoices display a **Link Project** button opening a modal with a searchable/paginated `SearchableRecordPicker` (`repo.queryProjects`), displaying the selected project's code, name, customer, status, and currency **before** confirmation.
+  - Linked invoices display a clickable project badge (`PRJ-XXXX`) to jump straight to the project, plus an audited **Unlink** confirmation action.
+  - Linking/unlinking **never** modifies invoice totals, taxes, discounts, numbering, dates, snapshots, payments, or outstanding balances.

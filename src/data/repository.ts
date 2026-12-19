@@ -27,6 +27,7 @@ import type {
   CustomerPayment,
   CustomerPaymentInput,
   CustomerPaymentQueryParams,
+  DailyExpenseRegister,
   DashboardSummary,
   DashboardSummaryFilter,
   DerivedInvoiceBalanceDetails,
@@ -43,7 +44,10 @@ import type {
   ExpenseCategory,
   ExpenseInput,
   ExpenseQueryParams,
+  ExpenseSource,
   InitialPaymentInput,
+  SaveDailyExpenseRegisterInput,
+  SaveDailyExpenseRegisterResult,
   Invoice,
   InvoiceInput,
   InvoicePaymentReceiptItem,
@@ -672,6 +676,10 @@ function mapExpenseRow(e: Record<string, unknown>): Expense {
     receiptFileName: e.receipt_file_name ? String(e.receipt_file_name) : null,
     receiptStoragePath: e.receipt_storage_path ? String(e.receipt_storage_path) : null,
     status: e.status as Expense['status'],
+    source: (e.source as ExpenseSource) || 'general',
+    dailyRegisterId: e.daily_register_id ? String(e.daily_register_id) : null,
+    payeeName: e.payee_name ? String(e.payee_name) : null,
+    notes: e.notes ? String(e.notes) : null,
     voidedAt: e.voided_at ? String(e.voided_at) : null,
     voidReason: e.void_reason ? String(e.void_reason) : null,
     createdAt: String(e.created_at),
@@ -1002,6 +1010,10 @@ export function createRepository(mode: WorkspaceMode) {
       recordExpense: async (businessId: string, input: ExpenseInput) => demoStore.recordExpense(businessId, input),
       voidExpense: async (businessId: string, expenseId: string, reason: string) =>
         demoStore.voidExpense(businessId, expenseId, reason),
+      listDailyExpenseRegisters: async (businessId: string, registerDate?: string) =>
+        demoStore.listDailyExpenseRegisters(businessId, registerDate),
+      saveDailyExpenseRegister: async (businessId: string, input: SaveDailyExpenseRegisterInput) =>
+        demoStore.saveDailyExpenseRegister(businessId, input),
       getPartyLedgerSummary: async (businessId: string) => demoStore.getPartyLedgerSummary(businessId),
       // Stage 4 Demo Adapter
       queryProjects: async (businessId: string, params: ProjectQueryParams = {}) =>
@@ -3490,13 +3502,19 @@ export function createRepository(mode: WorkspaceMode) {
 
       let query = sb.from('expenses').select('*', { count: 'exact' }).eq('business_id', businessId);
       if (params.status && params.status !== 'all') query = query.eq('status', params.status);
+      if (params.source && params.source !== 'all') query = query.eq('source', params.source);
+      if (params.dailyRegisterId) query = query.eq('daily_register_id', params.dailyRegisterId);
       if (params.categoryId && params.categoryId !== 'all') query = query.eq('category_id', params.categoryId);
       if (params.partyId && params.partyId !== 'all') query = query.eq('party_id', params.partyId);
       if (params.dateFrom) query = query.gte('expense_date', params.dateFrom);
       if (params.dateTo) query = query.lte('expense_date', params.dateTo);
       if (params.search?.trim()) {
         const q = sanitizePostgrestSearch(params.search);
-        if (q) query = query.or(`document_number.ilike.%${q}%,description.ilike.%${q}%,reference_no.ilike.%${q}%`);
+        if (q) {
+          query = query.or(
+            `document_number.ilike.%${q}%,description.ilike.%${q}%,reference_no.ilike.%${q}%,payee_name.ilike.%${q}%,notes.ilike.%${q}%`,
+          );
+        }
       }
       const { data, error, count } = await query
         .order('expense_date', { ascending: false })
@@ -3554,6 +3572,81 @@ export function createRepository(mode: WorkspaceMode) {
       });
       if (error) throw new Error(error.message);
       return mapExpenseRow(data as Record<string, unknown>);
+    },
+
+    async listDailyExpenseRegisters(businessId: string, registerDate?: string): Promise<DailyExpenseRegister[]> {
+      const sb = requireSupabase();
+      let query = sb
+        .from('daily_expense_registers')
+        .select('*')
+        .eq('business_id', businessId);
+      if (registerDate) query = query.eq('register_date', registerDate);
+      const { data, error } = await query
+        .order('register_date', { ascending: false })
+        .order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((r) => ({
+        id: String(r.id),
+        businessId: String(r.business_id),
+        registerDate: String(r.register_date),
+        currency: String(r.currency),
+        notes: r.notes ? String(r.notes) : null,
+        status: 'saved' as const,
+        clientRequestId: r.client_request_id ? String(r.client_request_id) : null,
+        entryCount: Number(r.entry_count ?? 0),
+        createdByLabel: null,
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      }));
+    },
+
+    async saveDailyExpenseRegister(
+      businessId: string,
+      input: SaveDailyExpenseRegisterInput,
+    ): Promise<SaveDailyExpenseRegisterResult> {
+      const sb = requireSupabase();
+      const payloadRows = input.rows.map((r) => ({
+        expenseDate: r.expenseDate || input.registerDate,
+        description: r.description,
+        categoryId: r.categoryId,
+        payeeName: r.payeeName?.trim() || null,
+        amount: r.amount,
+        paymentMethod: r.paymentMethod,
+        referenceNo: r.referenceNo?.trim() || null,
+        notes: r.notes?.trim() || null,
+      }));
+      const { data, error } = await sb.rpc('rpc_save_daily_expense_register', {
+        p_business_id: businessId,
+        p_register_date: input.registerDate,
+        p_rows: payloadRows,
+        p_notes: input.notes?.trim() || null,
+        p_client_request_id: input.clientRequestId?.trim() || null,
+      });
+      if (error) throw new Error(error.message);
+      const res = data as {
+        register: Record<string, unknown>;
+        expenses: Array<Record<string, unknown>>;
+        idempotent_replay?: boolean;
+        idempotentReplay?: boolean;
+      };
+      const r = res.register;
+      return {
+        register: {
+          id: String(r.id),
+          businessId: String(r.business_id),
+          registerDate: String(r.register_date),
+          currency: String(r.currency),
+          notes: r.notes ? String(r.notes) : null,
+          status: 'saved',
+          clientRequestId: r.client_request_id ? String(r.client_request_id) : null,
+          entryCount: Number(r.entry_count ?? (res.expenses?.length ?? 0)),
+          createdByLabel: null,
+          createdAt: String(r.created_at),
+          updatedAt: String(r.updated_at),
+        },
+        expenses: (res.expenses ?? []).map((row) => mapExpenseRow(row)),
+        idempotentReplay: Boolean(res.idempotent_replay ?? res.idempotentReplay),
+      };
     },
 
     async getPartyLedgerSummary(businessId: string): Promise<Record<string, PartyLedgerSummary>> {

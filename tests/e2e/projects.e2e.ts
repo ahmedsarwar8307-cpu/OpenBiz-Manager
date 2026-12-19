@@ -62,8 +62,8 @@ test.describe('Projects Module & Billing Milestones E2E', () => {
     await page.locator('form button[type="submit"]', { hasText: 'Add Milestone' }).click();
     await expect(page.getByText('30% Advance').first()).toBeVisible({ timeout: 10000 });
 
-    // Click Create Invoice from milestone -> opens SalesDocumentModal with context banner
-    await page.getByRole('button', { name: 'Create Invoice' }).first().click();
+    // Click Create Invoice from the milestone card (after the project header's direct Create Invoice button)
+    await page.getByRole('button', { name: 'Create Invoice' }).nth(1).click();
     await expect(page.getByText(/Linking to project milestone:/i)).toBeVisible({ timeout: 10000 });
     await expect(page.getByText(/30% Advance/i).first()).toBeVisible();
 
