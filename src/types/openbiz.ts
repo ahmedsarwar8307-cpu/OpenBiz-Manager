@@ -1243,6 +1243,8 @@ export type ProjectCostCategory = 'materials' | 'installation' | 'carriage' | 'l
 export type ProjectCostStatus = 'recorded' | 'voided';
 export type ProjectDocumentType = 'contract' | 'boq' | 'drawing' | 'delivery_note' | 'site_photo' | 'general';
 
+export type ProjectCustomerMode = 'saved' | 'one_time' | 'internal';
+
 export interface Project {
   id: string;
   businessId: string;
@@ -1250,6 +1252,7 @@ export interface Project {
   name: string;
   description: string | null;
   partyId: string | null;
+  recipientSnapshot: OneTimeRecipientSnapshot | null;
   status: ProjectStatus;
   startDate: string | null;
   targetEndDate: string | null;
@@ -1271,6 +1274,7 @@ export interface ProjectInput {
   name: string;
   description?: string | null;
   partyId?: string | null;
+  recipientSnapshot?: OneTimeRecipientSnapshot | null;
   status: ProjectStatus;
   startDate?: string | null;
   targetEndDate?: string | null;
@@ -1679,6 +1683,7 @@ export interface NavigationIntent {
   projectId?: string;
   milestoneId?: string;
   preselectedPartyId?: string | null;
+  preselectedRecipientSnapshot?: OneTimeRecipientSnapshot | null;
   preselectedCurrency?: string | null;
   sourceLabel?: string | null;
   token: number;

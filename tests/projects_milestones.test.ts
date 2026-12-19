@@ -542,4 +542,282 @@ describe('Projects Restoration & Billing Milestones', () => {
       expect(code).not.toMatch(/SUPABASE_SERVICE_ROLE_KEY/);
     }
   });
+
+  it('supports one-time customer and internal projects without creating permanent parties, preserves issued invoice snapshots on edit, and supports customer mode switching', () => {
+    const biz1 = demoStore.listBusinesses()[0];
+    const customer = demoStore.queryParties(biz1.id, { role: 'customer' }).items[0];
+    const partyCountBefore = demoStore.queryParties(biz1.id, { role: 'all', status: 'all', pageSize: 500 }).total;
+
+    // Validation: mutual exclusion rejected
+    expect(() =>
+      demoStore.saveProject(biz1.id, {
+        name: 'Bad Both Modes',
+        partyId: customer.id,
+        recipientSnapshot: { displayName: 'Conflict Co', legalName: null, email: null, phone: null, taxId: null, billingAddress: null },
+        status: 'planned',
+        currency: biz1.defaultCurrency,
+        exchangeRate: '1',
+        estimatedRevenue: '0',
+        estimatedCost: '0',
+      }),
+    ).toThrow(/not both/i);
+
+    // Validation: missing display name and invalid email rejected
+    expect(() =>
+      demoStore.saveProject(biz1.id, {
+        name: 'Missing One-Time Name',
+        partyId: null,
+        recipientSnapshot: { displayName: '   ', legalName: null, email: null, phone: null, taxId: null, billingAddress: null },
+        status: 'planned',
+        currency: biz1.defaultCurrency,
+        exchangeRate: '1',
+        estimatedRevenue: '0',
+        estimatedCost: '0',
+      }),
+    ).toThrow(/recipient name is required/i);
+
+    expect(() =>
+      demoStore.saveProject(biz1.id, {
+        name: 'Bad Email One-Time',
+        partyId: null,
+        recipientSnapshot: {
+          displayName: 'Temp Event Co',
+          legalName: null,
+          email: 'not-an-email',
+          phone: null,
+          taxId: null,
+          billingAddress: null,
+        },
+        status: 'planned',
+        currency: biz1.defaultCurrency,
+        exchangeRate: '1',
+        estimatedRevenue: '0',
+        estimatedCost: '0',
+      }),
+    ).toThrow(/valid email/i);
+
+    // Create One-Time Customer project
+    const oneTimeProj = demoStore.saveProject(biz1.id, {
+      name: 'Expo Pavilion One-Time',
+      partyId: null,
+      recipientSnapshot: {
+        displayName: '  Horizon Events  ',
+        legalName: 'Horizon Events LLC',
+        email: 'billing@horizonevents.example',
+        phone: '+1 555 0144',
+        taxId: 'TAX-9001',
+        billingAddress: '742 Harbor Blvd',
+      },
+      status: 'active',
+      currency: biz1.defaultCurrency,
+      exchangeRate: '1',
+      contractValue: '50000',
+      estimatedRevenue: '50000',
+      estimatedCost: '20000',
+    });
+
+    // No permanent customer record created
+    const partyCountAfter = demoStore.queryParties(biz1.id, { role: 'all', status: 'all', pageSize: 500 }).total;
+    expect(partyCountAfter).toBe(partyCountBefore);
+    expect(oneTimeProj.partyId).toBeNull();
+    expect(oneTimeProj.recipientSnapshot).toEqual({
+      displayName: 'Horizon Events',
+      legalName: 'Horizon Events LLC',
+      email: 'billing@horizonevents.example',
+      phone: '+1 555 0144',
+      taxId: 'TAX-9001',
+      billingAddress: '742 Harbor Blvd',
+    });
+
+    // queryProjects searches one-time recipient fields (displayName, email, phone)
+    expect(demoStore.queryProjects(biz1.id, { search: 'Horizon Events' }).items.map((p) => p.id)).toContain(oneTimeProj.id);
+    expect(demoStore.queryProjects(biz1.id, { search: 'horizonevents.example' }).items.map((p) => p.id)).toContain(oneTimeProj.id);
+    expect(demoStore.queryProjects(biz1.id, { search: '0144' }).items.map((p) => p.id)).toContain(oneTimeProj.id);
+
+    // Create milestone and issue a one-time invoice linked to it
+    const ms = demoStore.saveProjectMilestone(biz1.id, {
+      projectId: oneTimeProj.id,
+      name: 'Advance (50%)',
+      amountType: 'percent',
+      percentageValue: '50',
+    });
+    const invDraft = demoStore.saveInvoiceDraft(biz1.id, {
+      partyId: null,
+      recipientSnapshot: oneTimeProj.recipientSnapshot,
+      issueDate: '2026-12-10',
+      dueDate: '2026-12-25',
+      transactionCurrency: biz1.defaultCurrency,
+      exchangeRate: '1',
+      items: [
+        {
+          itemType: 'service',
+          description: 'Pavilion Fabrication Advance',
+          quantity: '1',
+          unitPrice: '25000',
+          discountType: 'none',
+          discountValue: '0',
+          taxType: 'exclusive',
+          taxRatePercent: '0',
+        },
+      ],
+    });
+    const issuedInv = demoStore.issueInvoice(biz1.id, invDraft.id);
+    demoStore.linkInvoiceToMilestone(biz1.id, oneTimeProj.id, ms.id, issuedInv.id, '25000');
+
+    // Edit project's one-time contact details -> issued invoice snapshot MUST stay immutable
+    const updatedOneTime = demoStore.saveProject(
+      biz1.id,
+      {
+        name: oneTimeProj.name,
+        partyId: null,
+        recipientSnapshot: {
+          displayName: 'Horizon Events Updated',
+          legalName: 'Horizon Global LLC',
+          email: 'ap@horizonglobal.example',
+          phone: '+1 555 0199',
+          taxId: 'TAX-9999',
+          billingAddress: '999 New Plaza',
+        },
+        status: oneTimeProj.status,
+        currency: oneTimeProj.currency,
+        exchangeRate: oneTimeProj.exchangeRate,
+        contractValue: oneTimeProj.contractValue,
+        estimatedRevenue: oneTimeProj.estimatedRevenue,
+        estimatedCost: oneTimeProj.estimatedCost,
+      },
+      oneTimeProj.id,
+    );
+    expect(updatedOneTime.recipientSnapshot?.displayName).toBe('Horizon Events Updated');
+    const reloadedInv = demoStore.getInvoice(biz1.id, issuedInv.id);
+    expect(reloadedInv?.partySnapshot?.displayName).toBe('Horizon Events');
+    expect(reloadedInv?.partySnapshot?.email).toBe('billing@horizonevents.example');
+    expect(reloadedInv?.recipientSnapshot?.displayName).toBe('Horizon Events');
+
+    // Switch customer modes on edit: one_time -> internal -> saved
+    const asInternal = demoStore.saveProject(
+      biz1.id,
+      {
+        name: oneTimeProj.name,
+        partyId: null,
+        recipientSnapshot: null,
+        status: oneTimeProj.status,
+        currency: oneTimeProj.currency,
+        exchangeRate: oneTimeProj.exchangeRate,
+        contractValue: oneTimeProj.contractValue,
+        estimatedRevenue: oneTimeProj.estimatedRevenue,
+        estimatedCost: oneTimeProj.estimatedCost,
+      },
+      oneTimeProj.id,
+    );
+    expect(asInternal.partyId).toBeNull();
+    expect(asInternal.recipientSnapshot).toBeNull();
+
+    const asSaved = demoStore.saveProject(
+      biz1.id,
+      {
+        name: oneTimeProj.name,
+        partyId: customer.id,
+        recipientSnapshot: null,
+        status: oneTimeProj.status,
+        currency: oneTimeProj.currency,
+        exchangeRate: oneTimeProj.exchangeRate,
+        contractValue: oneTimeProj.contractValue,
+        estimatedRevenue: oneTimeProj.estimatedRevenue,
+        estimatedCost: oneTimeProj.estimatedCost,
+      },
+      oneTimeProj.id,
+    );
+    expect(asSaved.partyId).toBe(customer.id);
+    expect(asSaved.recipientSnapshot).toBeNull();
+    // Issued invoice snapshot still untouched even after mode switching
+    expect(demoStore.getInvoice(biz1.id, issuedInv.id)?.partySnapshot?.displayName).toBe('Horizon Events');
+    expect(demoStore.queryParties(biz1.id, { role: 'all', status: 'all', pageSize: 500 }).total).toBe(partyCountBefore);
+  });
+
+  it('finds customers and invoices beyond 300 records via paginated server-side search', () => {
+    const biz1 = demoStore.listBusinesses()[0];
+    for (let i = 1; i <= 315; i += 1) {
+      demoStore.saveParty(biz1.id, {
+        displayName: `Scale Customer ${String(i).padStart(3, '0')}`,
+        roles: [{ role: 'customer', creditLimit: '0', openingBalance: '0' }],
+        email: `cust${i}@scale.example`,
+        paymentTermsDays: 15,
+        isActive: true,
+      });
+    }
+    const page1 = demoStore.queryParties(biz1.id, { role: 'customer', status: 'active', page: 1, pageSize: 20 });
+    expect(page1.total).toBeGreaterThan(315);
+    expect(page1.items.length).toBe(20);
+    expect(page1.totalPages).toBeGreaterThan(15);
+
+    const foundCust = demoStore.queryParties(biz1.id, {
+      role: 'customer',
+      status: 'active',
+      search: 'Scale Customer 315',
+      page: 1,
+      pageSize: 20,
+    });
+    expect(foundCust.items.map((c) => c.displayName)).toEqual(['Scale Customer 315']);
+
+    const targetCust = foundCust.items[0];
+    for (let i = 1; i <= 305; i += 1) {
+      demoStore.saveInvoiceDraft(biz1.id, {
+        partyId: targetCust.id,
+        issueDate: '2026-12-01',
+        dueDate: '2026-12-20',
+        transactionCurrency: biz1.defaultCurrency,
+        exchangeRate: '1',
+        items: [
+          {
+            itemType: 'service',
+            description: i === 305 ? 'NEEDLE_INVOICE_305' : `Batch item ${i}`,
+            quantity: '1',
+            unitPrice: '100',
+            discountType: 'none',
+            discountValue: '0',
+            taxType: 'exclusive',
+            taxRatePercent: '0',
+          },
+        ],
+      });
+    }
+    const invPage1 = demoStore.queryInvoices(biz1.id, { page: 1, pageSize: 20 });
+    expect(invPage1.total).toBeGreaterThan(305);
+    expect(invPage1.items.length).toBe(20);
+
+    const foundInv = demoStore.queryInvoices(biz1.id, {
+      search: 'Scale Customer 315',
+      page: 1,
+      pageSize: 20,
+    });
+    expect(foundInv.total).toBe(305);
+  });
+
+  it('enforces mutual exclusion, trigram index, and safe SECURITY DEFINER RPCs in migration 017', () => {
+    const sqlPath = path.resolve(
+      process.cwd(),
+      'supabase/migrations/017_project_one_time_recipient_snapshot.sql',
+    );
+    const sql = fs.readFileSync(sqlPath, 'utf8');
+
+    expect(sql).toMatch(/ADD COLUMN IF NOT EXISTS recipient_snapshot JSONB/i);
+    expect(sql).toMatch(/chk_projects_recipient_mode/i);
+    expect(sql).toMatch(/NOT\s*\(\s*party_id IS NOT NULL AND recipient_snapshot IS NOT NULL\s*\)/i);
+    expect(sql).toMatch(/idx_projects_recipient_display_name_trgm/i);
+    expect(sql).not.toMatch(/\b(FLOAT|REAL|DOUBLE PRECISION)\b/i);
+
+    for (const fn of ['rpc_create_project', 'rpc_update_project']) {
+      expect(sql).toMatch(
+        new RegExp(`CREATE OR REPLACE FUNCTION public\\.${fn}[\\s\\S]*SECURITY DEFINER\\s+SET search_path = ''`, 'i'),
+      );
+      expect(sql).toMatch(new RegExp(`REVOKE ALL ON FUNCTION public\\.${fn}[\\s\\S]*FROM PUBLIC`, 'i'));
+      expect(sql).toMatch(new RegExp(`GRANT EXECUTE ON FUNCTION public\\.${fn}[\\s\\S]*TO authenticated`, 'i'));
+    }
+
+    // Verify Live repository passes p_recipient_snapshot and uses rpc_update_project
+    const repoCode = fs.readFileSync(path.resolve(process.cwd(), 'src/data/repository.ts'), 'utf8');
+    expect(repoCode).toMatch(/p_recipient_snapshot/);
+    expect(repoCode).toMatch(/rpc_update_project/);
+  });
 });
+

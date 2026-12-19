@@ -3,6 +3,7 @@ import Decimal from 'decimal.js';
 import {
   Archive,
   Briefcase,
+  Building2,
   Download,
   Edit3,
   FileSpreadsheet,
@@ -15,13 +16,17 @@ import {
   Search,
   Trash2,
   Unlink,
+  UserCheck,
+  UserPlus,
   X,
 } from 'lucide-react';
 import type { OpenBizRepository } from '../data/repository';
 import { exportRowsToCsv } from '../lib/csvExport';
 import { CURRENCIES, formatCurrency, getEffectiveDecimalPlaces } from '../lib/currency';
+import { validateProjectRecipient } from '../lib/validation';
 import { ProjectActivityTimeline } from '../components/ProjectActivityTimeline';
 import { ProjectBillingScheduleTab } from '../components/ProjectBillingScheduleTab';
+import { SearchableRecordPicker, type PickerOption } from '../components/SearchableRecordPicker';
 import type { NavRoute } from '../components/AppShell';
 import type {
   BusinessWorkspaceSnapshot,
@@ -29,12 +34,14 @@ import type {
   Expense,
   Invoice,
   NavigationIntent,
+  OneTimeRecipientSnapshot,
   PaginatedResult,
   Party,
   Project,
   ProjectActivityEvent,
   ProjectCost,
   ProjectCostCategory,
+  ProjectCustomerMode,
   ProjectDocumentRecord,
   ProjectDocumentType,
   ProjectExpenseLink,
@@ -145,7 +152,16 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [projCode, setProjCode] = useState('');
   const [projName, setProjName] = useState('');
+  const [projCustomerMode, setProjCustomerMode] = useState<ProjectCustomerMode>('saved');
   const [projPartyId, setProjPartyId] = useState('');
+  const [projPartyLabel, setProjPartyLabel] = useState('');
+  const [projOneTimeName, setProjOneTimeName] = useState('');
+  const [projOneTimeLegalName, setProjOneTimeLegalName] = useState('');
+  const [projOneTimePhone, setProjOneTimePhone] = useState('');
+  const [projOneTimeEmail, setProjOneTimeEmail] = useState('');
+  const [projOneTimeAddress, setProjOneTimeAddress] = useState('');
+  const [projOneTimeTaxId, setProjOneTimeTaxId] = useState('');
+  const [projFieldErrors, setProjFieldErrors] = useState<Record<string, string>>({});
   const [projStatus, setProjStatus] = useState<ProjectStatus>('active');
   const [projStartDate, setProjStartDate] = useState(today);
   const [projTargetEndDate, setProjTargetEndDate] = useState('');
@@ -158,6 +174,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [projEstCost, setProjEstCost] = useState('0');
   const [projDesc, setProjDesc] = useState('');
   const [projNotes, setProjNotes] = useState('');
+  const [partyFilterLabel, setPartyFilterLabel] = useState('');
+  const [invoiceToLinkLabel, setInvoiceToLinkLabel] = useState('');
+  const [expenseToLinkLabel, setExpenseToLinkLabel] = useState('');
+  const [costPartyLabel, setCostPartyLabel] = useState('');
+  const [costBillLabel, setCostBillLabel] = useState('');
 
   // Archive Confirmation Modal
   const [archivingProject, setArchivingProject] = useState<Project | null>(null);
@@ -192,18 +213,23 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [docSizeBytes, setDocSizeBytes] = useState(0);
   const [docNotes, setDocNotes] = useState('');
 
-  const customerParties = useMemo(
-    () => parties.filter((p) => p.roles.some((r) => r.role === 'customer')),
-    [parties],
-  );
-  const vendorParties = useMemo(
-    () => parties.filter((p) => p.roles.some((r) => r.role === 'vendor')),
-    [parties],
-  );
   const partyMap = useMemo(() => new Map(parties.map((p) => [p.id, p])), [parties]);
   const invoiceMap = useMemo(() => new Map(allInvoices.map((i) => [i.id, i])), [allInvoices]);
   const expenseMap = useMemo(() => new Map(allExpenses.map((e) => [e.id, e])), [allExpenses]);
   const billMap = useMemo(() => new Map(allBills.map((b) => [b.id, b])), [allBills]);
+
+  const getProjectCustomerLabel = useCallback(
+    (proj: Project): string => {
+      if (proj.partyId) {
+        return partyMap.get(proj.partyId)?.displayName ?? 'Saved Customer';
+      }
+      if (proj.recipientSnapshot?.displayName) {
+        return `${proj.recipientSnapshot.displayName} (One-Time)`;
+      }
+      return 'Internal Project';
+    },
+    [partyMap],
+  );
 
   const loadWorkspaceData = useCallback(async () => {
     setLoading(true);
@@ -235,15 +261,29 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         repo.queryPurchaseBills(snapshot.business.id, { pageSize: 300 }),
       ]);
 
+      const initialInvList = [...invRes.items];
+      const loadedInvIds = new Set(initialInvList.map((i) => i.id));
+      const missingLinkedInvIds = Array.from(
+        new Set(invLinksRes.map((l) => l.invoiceId).filter((id) => !loadedInvIds.has(id))),
+      );
+      if (missingLinkedInvIds.length > 0) {
+        const fetchedMissing = await Promise.all(
+          missingLinkedInvIds.slice(0, 50).map((id) => repo.getInvoice(snapshot.business.id, id).catch(() => null)),
+        );
+        fetchedMissing.forEach((inv) => {
+          if (inv) initialInvList.push(inv);
+        });
+      }
+
       const invBal = await repo.getInvoiceBalances(
         snapshot.business.id,
-        invRes.items.map((i) => i.id),
+        initialInvList.map((i) => i.id),
       );
 
       setProjectsResult(projRes);
       setProfitabilityMap(profRes);
       setParties(partiesRes.items);
-      setAllInvoices(invRes.items);
+      setAllInvoices(initialInvList);
       setInvoiceBalances(invBal);
       setAllInvoiceLinks(invLinksRes);
       setAllExpenses(expRes.items);
@@ -274,7 +314,16 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       setEditingProject(null);
       setProjCode('');
       setProjName('');
-      setProjPartyId(customerParties[0]?.id ?? '');
+      setProjCustomerMode('saved');
+      setProjPartyId('');
+      setProjPartyLabel('');
+      setProjOneTimeName('');
+      setProjOneTimeLegalName('');
+      setProjOneTimePhone('');
+      setProjOneTimeEmail('');
+      setProjOneTimeAddress('');
+      setProjOneTimeTaxId('');
+      setProjFieldErrors({});
       setProjStatus('active');
       setProjStartDate(today);
       setProjTargetEndDate('');
@@ -296,7 +345,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           : 'overview',
       );
     }
-  }, [navigationIntent, loading, customerParties, today, baseCurrency]);
+  }, [navigationIntent, loading, today, baseCurrency]);
 
   const loadSelectedProjectDetails = useCallback(async () => {
     if (!selectedProjectId) {
@@ -351,19 +400,9 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     [allInvoiceLinks],
   );
 
-  const availableInvoicesToLink = useMemo(
-    () => allInvoices.filter((inv) => !linkedInvoiceIdsAnyProject.has(inv.id) && inv.status !== 'cancelled'),
-    [allInvoices, linkedInvoiceIdsAnyProject],
-  );
-
   const linkedExpenseIdsAnyProject = useMemo(
     () => new Set(allExpenseLinks.map((l) => l.expenseId)),
     [allExpenseLinks],
-  );
-
-  const availableExpensesToLink = useMemo(
-    () => allExpenses.filter((exp) => exp.status === 'recorded' && !linkedExpenseIdsAnyProject.has(exp.id)),
-    [allExpenses, linkedExpenseIdsAnyProject],
   );
 
   const kpiTotals = useMemo(() => {
@@ -397,11 +436,29 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     };
   }, [projectsResult, profitabilityMap]);
 
+  const clearProjFieldError = (key: string) => {
+    setProjFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
   const openCreateModal = () => {
     setEditingProject(null);
     setProjCode('');
     setProjName('');
-    setProjPartyId(customerParties[0]?.id ?? '');
+    setProjCustomerMode('saved');
+    setProjPartyId('');
+    setProjPartyLabel('');
+    setProjOneTimeName('');
+    setProjOneTimeLegalName('');
+    setProjOneTimePhone('');
+    setProjOneTimeEmail('');
+    setProjOneTimeAddress('');
+    setProjOneTimeTaxId('');
+    setProjFieldErrors({});
     setProjStatus('active');
     setProjStartDate(today);
     setProjTargetEndDate('');
@@ -421,7 +478,38 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     setEditingProject(project);
     setProjCode(project.projectCode);
     setProjName(project.name);
-    setProjPartyId(project.partyId ?? '');
+    if (project.partyId) {
+      setProjCustomerMode('saved');
+      setProjPartyId(project.partyId);
+      setProjPartyLabel(partyMap.get(project.partyId)?.displayName ?? '');
+      setProjOneTimeName('');
+      setProjOneTimeLegalName('');
+      setProjOneTimePhone('');
+      setProjOneTimeEmail('');
+      setProjOneTimeAddress('');
+      setProjOneTimeTaxId('');
+    } else if (project.recipientSnapshot?.displayName) {
+      setProjCustomerMode('one_time');
+      setProjPartyId('');
+      setProjPartyLabel('');
+      setProjOneTimeName(project.recipientSnapshot.displayName ?? '');
+      setProjOneTimeLegalName(project.recipientSnapshot.legalName ?? '');
+      setProjOneTimePhone(project.recipientSnapshot.phone ?? '');
+      setProjOneTimeEmail(project.recipientSnapshot.email ?? '');
+      setProjOneTimeAddress(project.recipientSnapshot.billingAddress ?? '');
+      setProjOneTimeTaxId(project.recipientSnapshot.taxId ?? '');
+    } else {
+      setProjCustomerMode('internal');
+      setProjPartyId('');
+      setProjPartyLabel('');
+      setProjOneTimeName('');
+      setProjOneTimeLegalName('');
+      setProjOneTimePhone('');
+      setProjOneTimeEmail('');
+      setProjOneTimeAddress('');
+      setProjOneTimeTaxId('');
+    }
+    setProjFieldErrors({});
     setProjStatus(project.status);
     setProjStartDate(project.startDate ?? '');
     setProjTargetEndDate(project.targetEndDate ?? '');
@@ -443,6 +531,31 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       setError('Project name is required.');
       return;
     }
+    const resolvedPartyId = projCustomerMode === 'saved' ? (projPartyId || null) : null;
+    const resolvedRecipientSnapshot: OneTimeRecipientSnapshot | null =
+      projCustomerMode === 'one_time'
+        ? {
+            displayName: projOneTimeName.trim(),
+            legalName: projOneTimeLegalName.trim() || null,
+            phone: projOneTimePhone.trim() || null,
+            email: projOneTimeEmail.trim() || null,
+            billingAddress: projOneTimeAddress.trim() || null,
+            taxId: projOneTimeTaxId.trim() || null,
+          }
+        : null;
+
+    const validation = validateProjectRecipient({
+      customerMode: projCustomerMode,
+      partyId: resolvedPartyId,
+      recipientSnapshot: resolvedRecipientSnapshot,
+    });
+    if (!validation.isValid) {
+      setProjFieldErrors(validation.fieldErrors);
+      setError(validation.summaryErrors[0] ?? 'Check customer details.');
+      return;
+    }
+
+    setProjFieldErrors({});
     setBusy(true);
     setError(null);
     try {
@@ -452,7 +565,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           projectCode: projCode.trim() || undefined,
           name: projName.trim(),
           description: projDesc.trim() || null,
-          partyId: projPartyId || null,
+          partyId: resolvedPartyId,
+          recipientSnapshot: resolvedRecipientSnapshot,
           status: projStatus,
           startDate: projStartDate || null,
           targetEndDate: projTargetEndDate || null,
@@ -559,7 +673,9 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       setCostRef('');
       setCostAmount('0');
       setCostPartyId('');
+      setCostPartyLabel('');
       setCostBillId('');
+      setCostBillLabel('');
       setNotice(`Recorded ${formatCostCategory(costCategory)} cost on ${selectedProject.projectCode}.`);
       await Promise.all([loadWorkspaceData(), loadSelectedProjectDetails(), onRefreshSnapshot()]);
     } catch (err) {
@@ -699,7 +815,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         return [
           p.projectCode,
           p.name,
-          p.partyId ? partyMap.get(p.partyId)?.displayName ?? '' : '',
+          getProjectCustomerLabel(p),
           formatProjectStatus(p.status),
           s?.estimatedRevenueBase ?? '0',
           s?.estimatedCostBase ?? '0',
@@ -713,11 +829,6 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       }),
     );
   };
-
-  const filteredBillsForCost = useMemo(() => {
-    if (!costPartyId) return allBills.filter((b) => b.status === 'issued');
-    return allBills.filter((b) => b.status === 'issued' && b.partyId === costPartyId);
-  }, [allBills, costPartyId]);
 
   return (
     <div className="space-y-6">
@@ -860,22 +971,42 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             </option>
           ))}
         </select>
-        <select
-          aria-label="Filter by customer"
-          value={partyFilter}
-          onChange={(e) => {
-            setPartyFilter(e.target.value);
-            setPage(1);
-          }}
-          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-        >
-          <option value="all">All Customers</option>
-          {customerParties.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.displayName}
-            </option>
-          ))}
-        </select>
+        <div className="w-56">
+          <SearchableRecordPicker
+            value={partyFilter === 'all' ? '' : partyFilter}
+            selectedLabel={partyFilter === 'all' ? 'All Customers' : partyFilterLabel || partyMap.get(partyFilter)?.displayName || 'Customer'}
+            placeholder="All Customers"
+            searchPlaceholder="Search saved customers..."
+            emptyText="No customers match."
+            allowClear
+            clearLabel="All Customers"
+            ariaLabel="Filter by customer"
+            onChange={(id, opt) => {
+              setPartyFilter(id || 'all');
+              setPartyFilterLabel(opt?.label ?? '');
+              setPage(1);
+            }}
+            onSearch={async (q, p) => {
+              const res = await repo.queryParties(snapshot.business.id, {
+                role: 'customer',
+                status: 'all',
+                search: q || undefined,
+                page: p,
+                pageSize: 20,
+              });
+              return {
+                items: res.items.map((c) => ({
+                  id: c.id,
+                  label: c.displayName,
+                  sublabel: c.email || c.phone || c.taxId || undefined,
+                })),
+                total: res.total,
+                page: res.page,
+                totalPages: res.totalPages,
+              };
+            }}
+          />
+        </div>
       </div>
 
       {/* Master List Table */}
@@ -911,7 +1042,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                 projectsResult.items.map((proj) => {
                   const sum = profitabilityMap[proj.id];
                   const isSelected = proj.id === selectedProjectId;
-                  const custName = proj.partyId ? partyMap.get(proj.partyId)?.displayName ?? 'Customer' : 'Internal / Unassigned';
+                  const custName = getProjectCustomerLabel(proj);
                   const profitPos = sum ? new Decimal(sum.profit).gte(0) : true;
                   return (
                     <tr
@@ -1000,8 +1131,27 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                 </h2>
               </div>
               <div className="text-xs text-slate-500 dark:text-slate-400">
-                Customer: {selectedProject.partyId ? partyMap.get(selectedProject.partyId)?.displayName ?? 'Customer' : 'Internal / Unassigned'} · Status: {formatProjectStatus(selectedProject.status)} · Budget Currency: {selectedProject.currency}
+                Customer: {getProjectCustomerLabel(selectedProject)} · Status: {formatProjectStatus(selectedProject.status)} · Budget Currency: {selectedProject.currency}
               </div>
+              {!selectedProject.partyId && selectedProject.recipientSnapshot ? (
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-3 gap-y-0.5">
+                  {selectedProject.recipientSnapshot.legalName ? (
+                    <span>Legal: {selectedProject.recipientSnapshot.legalName}</span>
+                  ) : null}
+                  {selectedProject.recipientSnapshot.phone ? (
+                    <span>Phone: {selectedProject.recipientSnapshot.phone}</span>
+                  ) : null}
+                  {selectedProject.recipientSnapshot.email ? (
+                    <span>Email: {selectedProject.recipientSnapshot.email}</span>
+                  ) : null}
+                  {selectedProject.recipientSnapshot.taxId ? (
+                    <span>Tax ID: {selectedProject.recipientSnapshot.taxId}</span>
+                  ) : null}
+                  {selectedProject.recipientSnapshot.billingAddress ? (
+                    <span>Address: {selectedProject.recipientSnapshot.billingAddress}</span>
+                  ) : null}
+                </div>
+              ) : null}
               {selectedProject.description ? (
                 <p className="text-xs text-slate-600 dark:text-slate-300 pt-1">{selectedProject.description}</p>
               ) : null}
@@ -1249,30 +1399,45 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           {detailTab === 'invoices' ? (
             <div className="space-y-4">
               <form onSubmit={handleLinkInvoice} className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-3">
-                <div className="flex-1 min-w-[220px]">
+                <div className="flex-1 min-w-[240px]">
                   <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                     Link Unassigned Invoice to {selectedProject.projectCode}
                   </label>
-                  <select
+                  <SearchableRecordPicker
                     value={invoiceToLink}
-                    onChange={(e) => setInvoiceToLink(e.target.value)}
+                    selectedLabel={invoiceToLinkLabel}
                     disabled={!projectsEnabled || busy}
-                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
-                  >
-                    <option value="">Select an invoice...</option>
-                    {availableInvoicesToLink.map((inv) => {
-                      const recName =
-                        (inv.partyId ? partyMap.get(inv.partyId)?.displayName : null) ||
-                        inv.partySnapshot?.displayName ||
-                        inv.recipientSnapshot?.displayName ||
-                        'Recipient';
-                      return (
-                        <option key={inv.id} value={inv.id}>
-                          {inv.documentNumber || 'Draft'} · {recName} · {inv.transactionCurrency} {inv.grandTotal} ({inv.status})
-                        </option>
-                      );
-                    })}
-                  </select>
+                    placeholder="Search & select an invoice..."
+                    searchPlaceholder="Search invoice number, recipient, or notes..."
+                    emptyText="No unassigned invoices match."
+                    allowClear
+                    onChange={(id, opt) => {
+                      setInvoiceToLink(id);
+                      setInvoiceToLinkLabel(opt?.label ?? '');
+                    }}
+                    onSearch={async (q, p) => {
+                      const res = await repo.queryInvoices(snapshot.business.id, {
+                        search: q || undefined,
+                        page: p,
+                        pageSize: 20,
+                      });
+                      const items: PickerOption[] = res.items
+                        .filter((inv) => inv.status !== 'cancelled' && !linkedInvoiceIdsAnyProject.has(inv.id))
+                        .map((inv) => {
+                          const recName =
+                            (inv.partyId ? partyMap.get(inv.partyId)?.displayName : null) ||
+                            inv.partySnapshot?.displayName ||
+                            inv.recipientSnapshot?.displayName ||
+                            'Recipient';
+                          return {
+                            id: inv.id,
+                            label: `${inv.documentNumber || 'Draft'} · ${recName}`,
+                            sublabel: `${inv.transactionCurrency} ${inv.grandTotal} · ${inv.status}`,
+                          };
+                        });
+                      return { items, total: res.total, page: res.page, totalPages: res.totalPages };
+                    }}
+                  />
                 </div>
                 <div className="w-56">
                   <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
@@ -1386,6 +1551,10 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   type="button"
                   disabled={!projectsEnabled}
                   onClick={() => {
+                    setCostPartyId('');
+                    setCostPartyLabel('');
+                    setCostBillId('');
+                    setCostBillLabel('');
                     setCostCurrency(baseCurrency);
                     setCostRate('1');
                     setCostDate(today);
@@ -1486,23 +1655,39 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   Linked Operating Expenses
                 </h3>
                 <form onSubmit={handleLinkExpense} className="flex flex-wrap items-end gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-3">
-                  <div className="flex-1 min-w-[200px]">
+                  <div className="flex-1 min-w-[220px]">
                     <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                       Link Recorded Expense
                     </label>
-                    <select
+                    <SearchableRecordPicker
                       value={expenseToLink}
-                      onChange={(e) => setExpenseToLink(e.target.value)}
+                      selectedLabel={expenseToLinkLabel}
                       disabled={!projectsEnabled || busy}
-                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
-                    >
-                      <option value="">Select expense...</option>
-                      {availableExpensesToLink.map((exp) => (
-                        <option key={exp.id} value={exp.id}>
-                          {exp.documentNumber} · {exp.description} · {exp.transactionCurrency} {exp.totalAmount}
-                        </option>
-                      ))}
-                    </select>
+                      placeholder="Search & select expense..."
+                      searchPlaceholder="Search expense number, description, vendor..."
+                      emptyText="No unlinked recorded expenses match."
+                      allowClear
+                      onChange={(id, opt) => {
+                        setExpenseToLink(id);
+                        setExpenseToLinkLabel(opt?.label ?? '');
+                      }}
+                      onSearch={async (q, p) => {
+                        const res = await repo.queryExpenses(snapshot.business.id, {
+                          status: 'recorded',
+                          search: q || undefined,
+                          page: p,
+                          pageSize: 20,
+                        });
+                        const items: PickerOption[] = res.items
+                          .filter((exp) => exp.status === 'recorded' && !linkedExpenseIdsAnyProject.has(exp.id))
+                          .map((exp) => ({
+                            id: exp.id,
+                            label: `${exp.documentNumber} · ${exp.description}`,
+                            sublabel: `${exp.expenseDate} · ${exp.transactionCurrency} ${exp.totalAmount}`,
+                          }));
+                        return { items, total: res.total, page: res.page, totalPages: res.totalPages };
+                      }}
+                    />
                   </div>
                   <input
                     type="text"
@@ -1661,20 +1846,201 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
                 />
               </div>
-              <div className="sm:col-span-2">
-                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Customer</label>
-                <select
-                  value={projPartyId}
-                  onChange={(e) => setProjPartyId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
-                >
-                  <option value="">Internal / No customer</option>
-                  {customerParties.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.displayName}
-                    </option>
-                  ))}
-                </select>
+              <div className="sm:col-span-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">Project Customer</div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Choose a saved customer, enter one-time contact details, or mark this as an internal project.
+                    </p>
+                  </div>
+                  <div className="inline-flex flex-wrap rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 text-[11px]">
+                    {(
+                      [
+                        { key: 'saved', label: 'Saved Customer', icon: UserCheck },
+                        { key: 'one_time', label: 'One-Time Customer', icon: UserPlus },
+                        { key: 'internal', label: 'Internal Project', icon: Building2 },
+                      ] as const
+                    ).map(({ key, label, icon: Icon }) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => {
+                          setProjCustomerMode(key);
+                          clearProjFieldError('partyId');
+                          clearProjFieldError('recipientDisplayName');
+                          clearProjFieldError('recipientEmail');
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 font-medium transition-colors ${
+                          projCustomerMode === key
+                            ? 'bg-slate-900 dark:bg-blue-600 text-white'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {projCustomerMode === 'saved' ? (
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Saved Customer *
+                    </label>
+                    <SearchableRecordPicker
+                      value={projPartyId}
+                      selectedLabel={projPartyLabel || partyMap.get(projPartyId)?.displayName || null}
+                      placeholder="Choose customer..."
+                      searchPlaceholder="Search saved customers by name, email, or phone..."
+                      emptyText="No saved customers match your search."
+                      error={projFieldErrors.partyId}
+                      onChange={(id, opt) => {
+                        setProjPartyId(id);
+                        setProjPartyLabel(opt?.label ?? '');
+                        clearProjFieldError('partyId');
+                      }}
+                      onSearch={async (q, p) => {
+                        const res = await repo.queryParties(snapshot.business.id, {
+                          role: 'customer',
+                          status: 'active',
+                          search: q || undefined,
+                          page: p,
+                          pageSize: 20,
+                        });
+                        return {
+                          items: res.items.map((c) => ({
+                            id: c.id,
+                            label: c.displayName,
+                            sublabel: [c.taxId ? `Tax ID: ${c.taxId}` : '', c.email || '', c.phone || ''].filter(Boolean).join(' · ') || undefined,
+                          })),
+                          total: res.total,
+                          page: res.page,
+                          totalPages: res.totalPages,
+                        };
+                      }}
+                    />
+                  </div>
+                ) : null}
+
+                {projCustomerMode === 'one_time' ? (
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          Display Name *
+                        </label>
+                        <input
+                          type="text"
+                          value={projOneTimeName}
+                          onChange={(e) => {
+                            setProjOneTimeName(e.target.value);
+                            clearProjFieldError('recipientDisplayName');
+                          }}
+                          placeholder="e.g., Horizon Event Planners"
+                          className={`w-full rounded-lg border bg-white dark:bg-slate-950 px-3 py-2 ${
+                            projFieldErrors.recipientDisplayName
+                              ? 'border-red-500 dark:border-red-500'
+                              : 'border-slate-200 dark:border-slate-700'
+                          }`}
+                        />
+                        {projFieldErrors.recipientDisplayName ? (
+                          <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+                            {projFieldErrors.recipientDisplayName}
+                          </p>
+                        ) : null}
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          Legal Name (optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={projOneTimeLegalName}
+                          onChange={(e) => setProjOneTimeLegalName(e.target.value)}
+                          placeholder="Registered or company name"
+                          className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          Phone
+                        </label>
+                        <input
+                          type="text"
+                          value={projOneTimePhone}
+                          onChange={(e) => setProjOneTimePhone(e.target.value)}
+                          placeholder="+1 555 0100"
+                          className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          Email
+                        </label>
+                        <input
+                          type="email"
+                          value={projOneTimeEmail}
+                          onChange={(e) => {
+                            setProjOneTimeEmail(e.target.value);
+                            clearProjFieldError('recipientEmail');
+                          }}
+                          placeholder="contact@example.com"
+                          className={`w-full rounded-lg border bg-white dark:bg-slate-950 px-3 py-2 ${
+                            projFieldErrors.recipientEmail
+                              ? 'border-red-500 dark:border-red-500'
+                              : 'border-slate-200 dark:border-slate-700'
+                          }`}
+                        />
+                        {projFieldErrors.recipientEmail ? (
+                          <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+                            {projFieldErrors.recipientEmail}
+                          </p>
+                        ) : null}
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          Tax ID
+                        </label>
+                        <input
+                          type="text"
+                          value={projOneTimeTaxId}
+                          onChange={(e) => setProjOneTimeTaxId(e.target.value)}
+                          placeholder="VAT / NTN / EIN (optional)"
+                          className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          Billing Address
+                        </label>
+                        <input
+                          type="text"
+                          value={projOneTimeAddress}
+                          onChange={(e) => setProjOneTimeAddress(e.target.value)}
+                          placeholder="Street, city, postal code"
+                          className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+                        />
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Stored on this project only—no permanent customer record is created.
+                    </p>
+                  </div>
+                ) : null}
+
+                {projCustomerMode === 'internal' ? (
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Internal project with no external customer. Costs, expenses, and internal budgets remain tracked independently.
+                  </p>
+                ) : null}
+
+                {editingProject ? (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                    Editing project customer details never alters snapshots on previously issued invoices.
+                  </p>
+                ) : null}
               </div>
               <div>
                 <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Start Date</label>
@@ -1901,36 +2267,85 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
               </div>
               <div>
                 <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Vendor (optional)</label>
-                <select
+                <SearchableRecordPicker
                   value={costPartyId}
-                  onChange={(e) => {
-                    setCostPartyId(e.target.value);
+                  selectedLabel={costPartyId ? costPartyLabel || partyMap.get(costPartyId)?.displayName || 'Vendor' : ''}
+                  placeholder="None / Direct cash cost"
+                  searchPlaceholder="Search vendors..."
+                  emptyText="No vendors match."
+                  allowClear
+                  clearLabel="None / Direct cash cost"
+                  ariaLabel="Vendor"
+                  onChange={(id, opt) => {
+                    setCostPartyId(id);
+                    setCostPartyLabel(opt?.label ?? '');
                     setCostBillId('');
+                    setCostBillLabel('');
                   }}
-                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
-                >
-                  <option value="">None / Direct cash cost</option>
-                  {vendorParties.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.displayName}
-                    </option>
-                  ))}
-                </select>
+                  onSearch={async (q, p) => {
+                    const res = await repo.queryParties(snapshot.business.id, {
+                      role: 'vendor',
+                      status: 'all',
+                      search: q || undefined,
+                      page: p,
+                      pageSize: 20,
+                    });
+                    return {
+                      items: res.items.map((v) => ({
+                        id: v.id,
+                        label: v.displayName,
+                        sublabel: v.email || v.phone || v.taxId || undefined,
+                      })),
+                      total: res.total,
+                      page: res.page,
+                      totalPages: res.totalPages,
+                    };
+                  }}
+                />
               </div>
               <div>
                 <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Purchase Bill (optional)</label>
-                <select
+                <SearchableRecordPicker
                   value={costBillId}
-                  onChange={(e) => setCostBillId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
-                >
-                  <option value="">None</option>
-                  {filteredBillsForCost.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.documentNumber} · {b.transactionCurrency} {b.grandTotal}
-                    </option>
-                  ))}
-                </select>
+                  selectedLabel={
+                    costBillId
+                      ? costBillLabel ||
+                        (() => {
+                          const b = billMap.get(costBillId);
+                          return b ? `${b.documentNumber} · ${b.transactionCurrency} ${b.grandTotal}` : 'Purchase Bill';
+                        })()
+                      : ''
+                  }
+                  placeholder="None"
+                  searchPlaceholder="Search issued purchase bills..."
+                  emptyText="No issued purchase bills match."
+                  allowClear
+                  clearLabel="None"
+                  ariaLabel="Purchase Bill"
+                  onChange={(id, opt) => {
+                    setCostBillId(id);
+                    setCostBillLabel(opt?.label ?? '');
+                  }}
+                  onSearch={async (q, p) => {
+                    const res = await repo.queryPurchaseBills(snapshot.business.id, {
+                      status: 'issued',
+                      partyId: costPartyId || undefined,
+                      search: q || undefined,
+                      page: p,
+                      pageSize: 20,
+                    });
+                    return {
+                      items: res.items.map((b) => ({
+                        id: b.id,
+                        label: `${b.documentNumber} · ${b.transactionCurrency} ${b.grandTotal}`,
+                        sublabel: b.issueDate ? `Issued ${b.issueDate}` : undefined,
+                      })),
+                      total: res.total,
+                      page: res.page,
+                      totalPages: res.totalPages,
+                    };
+                  }}
+                />
               </div>
               <div>
                 <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Currency</label>

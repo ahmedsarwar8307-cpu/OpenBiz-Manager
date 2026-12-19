@@ -2,6 +2,7 @@ import Decimal from 'decimal.js';
 import type {
   OneTimeRecipientSnapshot,
   PartyInput,
+  ProjectCustomerMode,
   PurchaseBillLineItemInput,
   SalesLineItemInput,
   TaxRate,
@@ -363,6 +364,28 @@ export function validatePartyInput(input: PartyInput): ValidationResult {
   }
   if (!input.roles.length) {
     fieldErrors.roles = 'Select at least one role (Customer or Vendor).';
+  }
+  return finalizeValidation(fieldErrors);
+}
+
+export function validateProjectRecipient(params: {
+  customerMode: ProjectCustomerMode;
+  partyId?: string | null;
+  recipientSnapshot?: OneTimeRecipientSnapshot | null;
+}): ValidationResult {
+  const fieldErrors: Record<string, string> = {};
+  if (params.customerMode === 'saved') {
+    if (!params.partyId?.trim()) {
+      fieldErrors.partyId = 'Choose a saved customer or switch to One-Time Customer or Internal Project.';
+    }
+  } else if (params.customerMode === 'one_time') {
+    const rec = params.recipientSnapshot;
+    if (!rec?.displayName?.trim()) {
+      fieldErrors.recipientDisplayName = 'Display name is required for a one-time customer.';
+    }
+    if (rec?.email?.trim() && !isValidEmail(rec.email)) {
+      fieldErrors.recipientEmail = 'Enter a valid email address or leave Email blank.';
+    }
   }
   return finalizeValidation(fieldErrors);
 }

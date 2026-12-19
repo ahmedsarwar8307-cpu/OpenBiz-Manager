@@ -11,7 +11,7 @@ import {
   writeDemoFallbackLocalStorage,
   type DemoStorageHealth,
 } from './demoIdb';
-import { validateTaxRateInput } from '../lib/validation';
+import { isValidEmail, validateTaxRateInput } from '../lib/validation';
 import {
   buildDefaultRolePermissions,
   computeSha256Hex,
@@ -1406,6 +1406,7 @@ export function createSeedDemoState(): DemoDatabaseState {
       name: 'Lahore Warehouse Racking & Commissioning',
       description: 'Supply, carriage, and on-site installation of heavy-duty warehouse racking bays.',
       partyId: party1Id,
+      recipientSnapshot: null,
       status: 'active',
       startDate: '2026-11-05',
       targetEndDate: '2026-12-28',
@@ -2015,6 +2016,7 @@ export function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState 
   } else {
     raw.projects = raw.projects.map((p) => ({
       ...p,
+      recipientSnapshot: p.recipientSnapshot ?? null,
       contractValue: p.contractValue !== undefined && p.contractValue !== null ? String(p.contractValue) : '0.00',
       contractDate: p.contractDate ?? null,
     }));
@@ -5839,7 +5841,11 @@ export const demoStore = {
           p.projectCode.toLowerCase().includes(qLower) ||
           p.name.toLowerCase().includes(qLower) ||
           (p.description?.toLowerCase().includes(qLower) ?? false) ||
-          (customer?.displayName.toLowerCase().includes(qLower) ?? false)
+          (customer?.displayName.toLowerCase().includes(qLower) ?? false) ||
+          (p.recipientSnapshot?.displayName?.toLowerCase().includes(qLower) ?? false) ||
+          (p.recipientSnapshot?.legalName?.toLowerCase().includes(qLower) ?? false) ||
+          (p.recipientSnapshot?.email?.toLowerCase().includes(qLower) ?? false) ||
+          (p.recipientSnapshot?.phone?.toLowerCase().includes(qLower) ?? false)
         );
       });
     }
@@ -5866,9 +5872,21 @@ export const demoStore = {
 
     const cleanName = input.name.trim();
     if (!cleanName) throw new Error('Project name is required.');
-    if (input.partyId) {
-      const party = state.parties.find((pt) => pt.id === input.partyId && pt.businessId === businessId && pt.deletedAt === null);
+    const resolvedPartyId = input.partyId?.trim() || null;
+    const hasRecipientInput = input.recipientSnapshot !== undefined && input.recipientSnapshot !== null;
+    if (resolvedPartyId && hasRecipientInput) {
+      throw new Error('Choose either a saved customer or a one-time customer, not both.');
+    }
+    let resolvedRecipientSnapshot: OneTimeRecipientSnapshot | null = null;
+    if (resolvedPartyId) {
+      const party = state.parties.find((pt) => pt.id === resolvedPartyId && pt.businessId === businessId && pt.deletedAt === null);
       if (!party) throw new Error('Customer not found in active business.');
+    } else if (hasRecipientInput) {
+      const cleanRec = normalizeOneTimeRecipient(input.recipientSnapshot);
+      if (cleanRec.email && !isValidEmail(cleanRec.email)) {
+        throw new Error('Enter a valid email address or leave Email blank.');
+      }
+      resolvedRecipientSnapshot = cleanRec;
     }
 
     const currency = input.currency || biz.defaultCurrency;
@@ -5901,7 +5919,8 @@ export const demoStore = {
       existing.projectCode = nextCode;
       existing.name = cleanName;
       existing.description = input.description?.trim() || null;
-      existing.partyId = input.partyId || null;
+      existing.partyId = resolvedPartyId;
+      existing.recipientSnapshot = resolvedRecipientSnapshot;
       existing.status = input.status;
       existing.startDate = input.startDate || null;
       existing.targetEndDate = input.targetEndDate || null;
@@ -5930,7 +5949,8 @@ export const demoStore = {
       projectCode: code,
       name: cleanName,
       description: input.description?.trim() || null,
-      partyId: input.partyId || null,
+      partyId: resolvedPartyId,
+      recipientSnapshot: resolvedRecipientSnapshot,
       status: input.status || 'planned',
       startDate: input.startDate || null,
       targetEndDate: input.targetEndDate || null,

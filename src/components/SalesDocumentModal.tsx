@@ -44,6 +44,7 @@ interface SalesDocumentModalProps {
   onRefreshSnapshot?: () => Promise<void>;
   onManageTaxRates?: () => void;
   initialPartyId?: string | null;
+  initialRecipientSnapshot?: OneTimeRecipientSnapshot | null;
   initialCurrency?: string | null;
   contextBannerLabel?: string | null;
 }
@@ -83,6 +84,7 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
   onRefreshSnapshot,
   onManageTaxRates,
   initialPartyId,
+  initialRecipientSnapshot,
   initialCurrency,
   contextBannerLabel,
 }) => {
@@ -130,27 +132,60 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
   const initializedDefaultRef = useRef(false);
 
   const existingRecipient = existingDocument?.recipientSnapshot ?? existingDocument?.partySnapshot ?? null;
+  const hasInitialOneTime = !existingDocument && !initialPartyId && Boolean(initialRecipientSnapshot?.displayName?.trim());
   const [recipientMode, setRecipientMode] = useState<'existing' | 'one_time'>(
-    existingDocument ? (existingDocument.partyId ? 'existing' : 'one_time') : 'existing',
+    existingDocument
+      ? existingDocument.partyId
+        ? 'existing'
+        : 'one_time'
+      : hasInitialOneTime
+        ? 'one_time'
+        : 'existing',
   );
-  const [partyId, setPartyId] = useState(existingDocument?.partyId ?? '');
+  const [partyId, setPartyId] = useState(
+    existingDocument?.partyId ?? initialPartyId ?? '',
+  );
   const [oneTimeName, setOneTimeName] = useState(
-    existingDocument && !existingDocument.partyId ? (existingRecipient?.displayName ?? '') : '',
+    existingDocument && !existingDocument.partyId
+      ? (existingRecipient?.displayName ?? '')
+      : hasInitialOneTime
+        ? (initialRecipientSnapshot?.displayName ?? '')
+        : '',
   );
   const [oneTimeLegalName, setOneTimeLegalName] = useState(
-    existingDocument && !existingDocument.partyId ? (existingRecipient?.legalName ?? '') : '',
+    existingDocument && !existingDocument.partyId
+      ? (existingRecipient?.legalName ?? '')
+      : hasInitialOneTime
+        ? (initialRecipientSnapshot?.legalName ?? '')
+        : '',
   );
   const [oneTimePhone, setOneTimePhone] = useState(
-    existingDocument && !existingDocument.partyId ? (existingRecipient?.phone ?? '') : '',
+    existingDocument && !existingDocument.partyId
+      ? (existingRecipient?.phone ?? '')
+      : hasInitialOneTime
+        ? (initialRecipientSnapshot?.phone ?? '')
+        : '',
   );
   const [oneTimeEmail, setOneTimeEmail] = useState(
-    existingDocument && !existingDocument.partyId ? (existingRecipient?.email ?? '') : '',
+    existingDocument && !existingDocument.partyId
+      ? (existingRecipient?.email ?? '')
+      : hasInitialOneTime
+        ? (initialRecipientSnapshot?.email ?? '')
+        : '',
   );
   const [oneTimeAddress, setOneTimeAddress] = useState(
-    existingDocument && !existingDocument.partyId ? (existingRecipient?.billingAddress ?? '') : '',
+    existingDocument && !existingDocument.partyId
+      ? (existingRecipient?.billingAddress ?? '')
+      : hasInitialOneTime
+        ? (initialRecipientSnapshot?.billingAddress ?? '')
+        : '',
   );
   const [oneTimeTaxId, setOneTimeTaxId] = useState(
-    existingDocument && !existingDocument.partyId ? (existingRecipient?.taxId ?? '') : '',
+    existingDocument && !existingDocument.partyId
+      ? (existingRecipient?.taxId ?? '')
+      : hasInitialOneTime
+        ? (initialRecipientSnapshot?.taxId ?? '')
+        : '',
   );
 
   const [salespersonId, setSalespersonId] = useState(existingDocument?.salespersonId ?? '');
@@ -233,10 +268,55 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
               setExchangeRate('1');
             }
           }
-          if (custRes.items.length > 0) {
-            const preferred = initialPartyId
-              ? custRes.items.find((c) => c.id === initialPartyId) ?? custRes.items[0]
-              : custRes.items[0];
+          if (hasInitialOneTime) {
+            setRecipientMode('one_time');
+            setPartyId('');
+          } else if (initialPartyId) {
+            const preferred = custRes.items.find((c) => c.id === initialPartyId);
+            if (preferred) {
+              setRecipientMode('existing');
+              setPartyId(preferred.id);
+              if (documentType === 'invoice') {
+                setSecondaryDate(addDays(today, preferred.paymentTermsDays || 30));
+              }
+              if (!initialCurrency && preferred.defaultCurrency) {
+                setTransactionCurrency(preferred.defaultCurrency);
+              }
+            } else {
+              // Saved customer may be beyond first 200 records; scan pages until found.
+              let found: Party | undefined;
+              let p = 1;
+              let totalPages = 1;
+              while (!found && p <= totalPages && p <= 20) {
+                const pageRes = await repo.queryParties(snapshot.business.id, {
+                  role: 'all',
+                  status: 'all',
+                  page: p,
+                  pageSize: 100,
+                });
+                totalPages = pageRes.totalPages;
+                found = pageRes.items.find((c) => c.id === initialPartyId);
+                p += 1;
+              }
+              if (found) {
+                setCustomers((prev) => (prev.some((c) => c.id === found!.id) ? prev : [found!, ...prev]));
+                setRecipientMode('existing');
+                setPartyId(found.id);
+                if (documentType === 'invoice') {
+                  setSecondaryDate(addDays(today, found.paymentTermsDays || 30));
+                }
+                if (!initialCurrency && found.defaultCurrency) {
+                  setTransactionCurrency(found.defaultCurrency);
+                }
+              } else {
+                setPartyId('');
+              }
+            }
+          } else if (contextBannerLabel) {
+            // Internal project milestone: do not auto-select a customer; let the user choose normally.
+            setPartyId('');
+          } else if (custRes.items.length > 0) {
+            const preferred = custRes.items[0];
             setPartyId(preferred.id);
             if (documentType === 'invoice') {
               setSecondaryDate(addDays(today, preferred.paymentTermsDays || 30));
@@ -258,7 +338,7 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [repo, snapshot.business.id, snapshot.business.defaultCurrency, salespeopleEnabled, existingDocument, documentType, today, initialPartyId, initialCurrency]);
+  }, [repo, snapshot.business.id, snapshot.business.defaultCurrency, salespeopleEnabled, existingDocument, documentType, today, initialPartyId, initialCurrency, hasInitialOneTime, contextBannerLabel]);
 
   const clearFieldError = (key: string) => {
     setFieldErrors((prev) => {

@@ -136,6 +136,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
     projectId: string;
     milestoneId: string;
     partyId?: string | null;
+    recipientSnapshot?: Invoice['recipientSnapshot'];
     currency?: string | null;
     sourceLabel?: string | null;
   } | null>(null);
@@ -151,6 +152,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
           projectId: navigationIntent.projectId,
           milestoneId: navigationIntent.milestoneId,
           partyId: navigationIntent.preselectedPartyId ?? null,
+          recipientSnapshot: navigationIntent.preselectedRecipientSnapshot ?? null,
           currency: navigationIntent.preselectedCurrency ?? null,
           sourceLabel: navigationIntent.sourceLabel ?? null,
         });
@@ -803,6 +805,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
           snapshot={snapshot}
           existingDocument={editingInvoice}
           initialPartyId={pendingMilestoneLink?.partyId ?? null}
+          initialRecipientSnapshot={pendingMilestoneLink?.recipientSnapshot ?? null}
           initialCurrency={pendingMilestoneLink?.currency ?? null}
           contextBannerLabel={pendingMilestoneLink?.sourceLabel ?? null}
           onRefreshSnapshot={onRefreshSnapshot}

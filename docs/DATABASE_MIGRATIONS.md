@@ -44,6 +44,14 @@ This project keeps all PostgreSQL schema definitions, currency rounding function
 
 15. `supabase/migrations/015_invoice_initial_payment_and_atomic_issue.sql` — Forward-only upgrade adding `SET search_path = ''` `SECURITY DEFINER` `rpc_issue_invoice_with_payment` to atomically issue a draft invoice and optionally record/allocate a full or partial initial customer payment (registered customer or one-time recipient) into `payments` and `payment_allocations` within a single PostgreSQL transaction, enforcing `sales.write`, `payments.write`, `sales_invoices`, `payments`, and `0 < amount <= grand_total` without storing mutable balance columns on `invoices`.
 
+## Project Contracts & Billing Milestones
+
+16. `supabase/migrations/016_project_contracts_and_billing_milestones.sql` — Forward-only upgrade adding `contract_value` and `contract_date` to `projects`, creating forced-RLS tables `project_milestones` and `project_milestone_invoices` (composite tenant foreign keys, `projects` module write-gating, `NUMERIC` precision), updating `v_project_profitability` (`WITH (security_invoker = true)`), and adding 7 `SET search_path = ''` `SECURITY DEFINER` RPCs (`rpc_create_project`, `rpc_upsert_project_milestone`, `rpc_delete_project_milestone`, `rpc_reorder_project_milestones`, `rpc_link_invoice_to_milestone`, `rpc_unlink_invoice_from_milestone`, `rpc_unlink_project_invoice`) with explicit `REVOKE`/`GRANT`.
+
+## Project One-Time Customers & Atomic Project Updates
+
+17. `supabase/migrations/017_project_one_time_recipient_snapshot.sql` — Forward-only upgrade adding nullable `recipient_snapshot JSONB` to `projects`, `chk_projects_recipient_mode` enforcing mutual exclusion between `party_id` and `recipient_snapshot` (plus non-empty `displayName`), trigram index `idx_projects_recipient_display_name_trgm`, replacing `rpc_create_project` with a 16-argument signature (`p_recipient_snapshot JSONB DEFAULT NULL`), and adding `rpc_update_project` (validating customer mode transitions, writing audit logs, and never modifying snapshots on already-issued invoices). Both RPCs enforce `SET search_path = ''` and explicit `REVOKE`/`GRANT`.
+
 ## Applying Migrations via Supabase CLI
 
 ```bash

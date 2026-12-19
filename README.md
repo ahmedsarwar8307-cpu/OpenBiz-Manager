@@ -22,8 +22,9 @@ It is engineered for small-to-medium businesses running on modest hardware (incl
    - Customer payments, multi-invoice partial allocations, over-allocation prevention, customer refunds, and immutable financial reversal/void workflows.
    - Completely separated Vendor Purchase Bills, vendor payments, vendor refunds, and general expenses with optional receipt attachment references.
 
-4. **Projects & Business Reports (Stage 4)**
-   - Projects linked to customers, multiple invoices, project-specific cost items, estimated vs. actual cost tracking, and project profitability.
+4. **Projects, Billing Milestones & Business Reports (Stage 4 + Projects Upgrade)**
+   - Projects supporting three explicit customer modes: **Saved Customer** (searchable selector), **One-Time Customer** (`recipient_snapshot` with no permanent party created), and **Internal Project**.
+   - Optional contract values, phased billing milestones (`percent` / `fixed`), invoice-to-milestone split allocations, **Create Invoice** prefill workflow (without auto-issuing or auto-paying), project-specific cost items, estimated vs. actual cost tracking, real-record activity timeline, and project profitability.
    - Financial & operational reporting (Sales Summary, Expense Summary, Aging Receivables/Payables, Project Profitability) computed with `decimal.js` and `NUMERIC` precision.
 
 5. **Global Search & Multi-Format Exports (Stage 5)**
@@ -39,7 +40,7 @@ It is engineered for small-to-medium businesses running on modest hardware (incl
 
 - **Frontend**: React 19 SPA with Vite 8 and Tailwind CSS v4 (no heavy runtime bundles or browser Chromium processes).
 - **Backend API**: Express 5 server (`server.ts`) providing `/api/health`, server-side PDF generation (`PDFKit`), and authenticated caller-JWT backup export.
-- **Database**: 14 portable forward-only PostgreSQL migrations (`supabase/migrations/001` through `014`) using `NUMERIC` / `BIGINT` arithmetic, composite `(business_id, id)` tenant foreign keys, `ENABLE` + `FORCE ROW LEVEL SECURITY`, `SECURITY DEFINER` helpers locked down with `SET search_path = ''`, authoritative full-dataset dashboard aggregation (`rpc_get_dashboard_summary`), and aligned multi-tax validation.
+- **Database**: 17 portable forward-only PostgreSQL migrations (`supabase/migrations/001` through `017`) using `NUMERIC` / `BIGINT` arithmetic, composite `(business_id, id)` tenant foreign keys, `ENABLE` + `FORCE ROW LEVEL SECURITY`, `SECURITY DEFINER` helpers locked down with `SET search_path = ''`, authoritative full-dataset dashboard aggregation (`rpc_get_dashboard_summary`), project billing milestones, project one-time customer snapshots, and aligned multi-tax validation.
 - **Toolchain**: **Node.js 22+ and `npm`** are the exclusive package manager and runtime (`npm ci`, `npm run lint`, `npm test`, `npm run build`, `npm run test:e2e`, `NODE_ENV=production npm start`). Legacy `bun.lock` has been removed so dependency installation is reproducible via `package-lock.json`.
 
 ## Quick Start
@@ -57,7 +58,7 @@ Open `http://localhost:3000` and click **Enter Demo Workspace** to evaluate all 
 ### Live Supabase Mode
 
 1. Copy `.env.example` to `.env` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (standard app routes authenticate solely with the user's caller JWT—never expose service-role keys).
-2. Apply migrations `001_stage1_extensions_and_helpers.sql` through `014_sandbox_financial_consistency_and_dashboard.sql` in exact order (see `docs/DATABASE_MIGRATIONS.md`).
+2. Apply migrations `001_stage1_extensions_and_helpers.sql` through `017_project_one_time_recipient_snapshot.sql` in exact order (see `docs/DATABASE_MIGRATIONS.md`).
 3. Start the server (`npm run dev` for development, or `npm run build && NODE_ENV=production npm start` for production).
 
 ## Verification Commands
@@ -72,7 +73,8 @@ npm run test:e2e  # Headless Playwright Chromium smoke tests (run `npx playwrigh
 ## Documentation
 
 - `SANDBOX_TESTING.md` — Isolated local setup, Demo seed verification, Playwright E2E, and production smoke runbook
-- `docs/DATABASE_MIGRATIONS.md` — Migration order and schema overview (`001`–`014`)
+- `docs/DATABASE_MIGRATIONS.md` — Migration order and schema overview (`001`–`017`)
+- `docs/PROJECTS_AND_MILESTONES.md` — Projects restoration, billing milestones, 3 customer modes, and large-dataset searchable pickers
 - `BACKUP_AND_RECOVERY.md` — Free-tier caveats, manual JSON export verification, `pg_dump`/`pg_restore`, and storage mirroring
 - `SECURITY.md` — Tenant isolation, RBAC enforcement, immutable ledger rules, and vulnerability reporting
 - `CONTRIBUTING.md` — Engineering standards and PR verification checklist

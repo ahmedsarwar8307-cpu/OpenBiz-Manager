@@ -8,6 +8,7 @@ import {
   type Stage4BusinessReport,
 } from '../lib/salesMath';
 import { deriveProjectActivityTimeline } from '../lib/projectMilestones';
+import { isValidEmail } from '../lib/validation';
 import { getSupabaseClient } from '../lib/supabase';
 import { demoStore } from './demoStore';
 import type {
@@ -686,6 +687,7 @@ function mapProjectRow(p: Record<string, unknown>): Project {
     name: String(p.name),
     description: p.description ? String(p.description) : null,
     partyId: p.party_id ? String(p.party_id) : null,
+    recipientSnapshot: (p.recipient_snapshot as OneTimeRecipientSnapshot | null) ?? null,
     status: p.status as ProjectStatus,
     startDate: p.start_date ? String(p.start_date) : null,
     targetEndDate: p.target_end_date ? String(p.target_end_date) : null,
@@ -3623,7 +3625,7 @@ export function createRepository(mode: WorkspaceMode) {
       if (params.partyId && params.partyId !== 'all') query = query.eq('party_id', params.partyId);
       if (params.search?.trim()) {
         const q = sanitizePostgrestSearch(params.search);
-        if (q) query = query.or(`project_code.ilike.%${q}%,name.ilike.%${q}%,description.ilike.%${q}%`);
+        if (q) query = query.or(`project_code.ilike.%${q}%,name.ilike.%${q}%,description.ilike.%${q}%,recipient_snapshot->>displayName.ilike.%${q}%`);
       }
 
       const { data, error, count } = await query
@@ -3651,12 +3653,26 @@ export function createRepository(mode: WorkspaceMode) {
 
     async saveProject(businessId: string, input: ProjectInput, projectId?: string): Promise<Project> {
       const sb = requireSupabase();
+      const resolvedPartyId = input.partyId?.trim() || null;
+      const hasRecipientInput = input.recipientSnapshot !== undefined && input.recipientSnapshot !== null;
+      if (resolvedPartyId && hasRecipientInput) {
+        throw new Error('Choose either a saved customer or a one-time customer, not both.');
+      }
+      let resolvedRecipient: OneTimeRecipientSnapshot | null = null;
+      if (!resolvedPartyId && hasRecipientInput) {
+        const normalized = normalizeRecipientInput(input.recipientSnapshot);
+        if (normalized.email && !isValidEmail(normalized.email)) {
+          throw new Error('Enter a valid email address or leave Email blank.');
+        }
+        resolvedRecipient = normalized;
+      }
+
       if (!projectId) {
         const { data, error } = await sb.rpc('rpc_create_project', {
           p_business_id: businessId,
           p_name: input.name,
           p_project_code: input.projectCode?.trim() || null,
-          p_party_id: input.partyId || null,
+          p_party_id: resolvedPartyId,
           p_status: input.status,
           p_start_date: input.startDate || null,
           p_target_end_date: input.targetEndDate || null,
@@ -3668,34 +3684,32 @@ export function createRepository(mode: WorkspaceMode) {
           p_notes: input.notes || null,
           p_contract_value: input.contractValue ?? '0',
           p_contract_date: input.contractDate || null,
+          p_recipient_snapshot: resolvedRecipient,
         });
         if (error) throw new Error(error.message);
         return mapProjectRow(data as Record<string, unknown>);
       }
 
-      const { data, error } = await sb
-        .from('projects')
-        .update({
-          project_code: input.projectCode?.trim() || undefined,
-          name: input.name.trim(),
-          description: input.description?.trim() || null,
-          party_id: input.partyId || null,
-          status: input.status,
-          start_date: input.startDate || null,
-          target_end_date: input.targetEndDate || null,
-          actual_end_date: input.actualEndDate || null,
-          currency: input.currency,
-          exchange_rate: input.exchangeRate,
-          contract_value: input.contractValue ?? '0',
-          contract_date: input.contractDate || null,
-          estimated_revenue: input.estimatedRevenue,
-          estimated_cost: input.estimatedCost,
-          notes: input.notes?.trim() || null,
-        })
-        .eq('business_id', businessId)
-        .eq('id', projectId)
-        .select('*')
-        .single();
+      const { data, error } = await sb.rpc('rpc_update_project', {
+        p_business_id: businessId,
+        p_project_id: projectId,
+        p_name: input.name.trim(),
+        p_project_code: input.projectCode?.trim() || null,
+        p_party_id: resolvedPartyId,
+        p_recipient_snapshot: resolvedRecipient,
+        p_status: input.status,
+        p_start_date: input.startDate || null,
+        p_target_end_date: input.targetEndDate || null,
+        p_actual_end_date: input.actualEndDate || null,
+        p_currency: input.currency,
+        p_exchange_rate: input.exchangeRate,
+        p_contract_value: input.contractValue ?? '0',
+        p_contract_date: input.contractDate || null,
+        p_estimated_revenue: input.estimatedRevenue,
+        p_estimated_cost: input.estimatedCost,
+        p_description: input.description?.trim() || null,
+        p_notes: input.notes?.trim() || null,
+      });
       if (error) throw new Error(error.message);
       return mapProjectRow(data as Record<string, unknown>);
     },

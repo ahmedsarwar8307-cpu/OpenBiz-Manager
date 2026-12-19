@@ -22,6 +22,7 @@ import {
   MILESTONE_STATUS_LABELS,
 } from '../lib/projectMilestones';
 import type { NavRoute } from './AppShell';
+import { SearchableRecordPicker, type PickerOption } from './SearchableRecordPicker';
 import type {
   BusinessWorkspaceSnapshot,
   DerivedInvoiceBalanceDetails,
@@ -166,21 +167,6 @@ export const ProjectBillingScheduleTab: React.FC<ProjectBillingScheduleTabProps>
     return map;
   }, [milestoneLinks]);
 
-  const eligibleInvoicesForLink = useMemo(() => {
-    if (!linkingMs) return [];
-    return allInvoices.filter((inv) => {
-      if (inv.status === 'cancelled') return false;
-      const ownerProj = invoiceProjectOwner.get(inv.id);
-      if (ownerProj && ownerProj !== project.id) return false;
-      const existingOnThisMs = milestoneLinks.find(
-        (l) => l.milestoneId === linkingMs.id && l.invoiceId === inv.id,
-      );
-      if (existingOnThisMs) return false;
-      const alreadyAllocated = allocatedByInvoice.get(inv.id) ?? new Decimal(0);
-      return new Decimal(inv.grandTotal || 0).minus(alreadyAllocated).gt(0);
-    });
-  }, [allInvoices, invoiceProjectOwner, project.id, linkingMs, milestoneLinks, allocatedByInvoice]);
-
   const livePlannedPreview = useMemo(() => {
     try {
       return computeMilestonePlannedAmount({
@@ -305,12 +291,20 @@ export const ProjectBillingScheduleTab: React.FC<ProjectBillingScheduleTabProps>
     setLinkNotes('');
   };
 
-  const handleSelectInvoiceToLink = (invId: string) => {
+  const handleSelectInvoiceToLink = async (invId: string) => {
     setLinkInvoiceId(invId);
-    const inv = allInvoices.find((i) => i.id === invId);
-    if (!inv) {
+    if (!invId) {
       setLinkAllocAmount('');
       return;
+    }
+    let inv = allInvoices.find((i) => i.id === invId);
+    if (!inv) {
+      try {
+        inv = await repo.getInvoice(snapshot.business.id, invId);
+      } catch {
+        setLinkAllocAmount('');
+        return;
+      }
     }
     const alreadyAllocated = allocatedByInvoice.get(invId) ?? new Decimal(0);
     const remaining = Decimal.max(0, new Decimal(inv.grandTotal || 0).minus(alreadyAllocated));
@@ -371,6 +365,7 @@ export const ProjectBillingScheduleTab: React.FC<ProjectBillingScheduleTabProps>
       projectId: project.id,
       milestoneId: ms.id,
       preselectedPartyId: project.partyId,
+      preselectedRecipientSnapshot: project.partyId ? null : project.recipientSnapshot,
       preselectedCurrency: project.currency,
       sourceLabel: `${project.projectCode} · ${ms.name}`,
       token: Date.now(),
@@ -931,33 +926,55 @@ export const ProjectBillingScheduleTab: React.FC<ProjectBillingScheduleTabProps>
               </button>
             </div>
 
-            {eligibleInvoicesForLink.length === 0 ? (
-              <p className="text-xs text-slate-500">
-                No unassigned or partially allocated invoices are available for this project. Create a new invoice from the milestone instead.
-              </p>
-            ) : (
-              <div className="space-y-3 text-xs">
+            <div className="space-y-3 text-xs">
                 <div>
                   <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
                     Select Invoice *
                   </label>
-                  <select
-                    required
+                  <SearchableRecordPicker
                     value={linkInvoiceId}
-                    onChange={(e) => handleSelectInvoiceToLink(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
-                  >
-                    <option value="">Choose an invoice...</option>
-                    {eligibleInvoicesForLink.map((inv) => {
+                    selectedLabel={(() => {
+                      const inv = allInvoices.find((i) => i.id === linkInvoiceId);
+                      if (!inv) return null;
                       const used = allocatedByInvoice.get(inv.id) ?? new Decimal(0);
                       const avail = Decimal.max(0, new Decimal(inv.grandTotal || 0).minus(used));
-                      return (
-                        <option key={inv.id} value={inv.id}>
-                          {inv.documentNumber || 'Draft'} · {inv.status} · {inv.transactionCurrency} {avail.toFixed(2)} available
-                        </option>
-                      );
-                    })}
-                  </select>
+                      return `${inv.documentNumber || 'Draft'} · ${inv.status} · ${inv.transactionCurrency} ${avail.toFixed(2)} available`;
+                    })()}
+                    onChange={(id) => handleSelectInvoiceToLink(id)}
+                    placeholder="Search & choose an invoice..."
+                    searchPlaceholder="Search invoice number, recipient, or notes..."
+                    emptyText="No eligible invoices match your search."
+                    onSearch={async (q, p) => {
+                      const res = await repo.queryInvoices(snapshot.business.id, {
+                        search: q || undefined,
+                        page: p,
+                        pageSize: 20,
+                      });
+                      const items: PickerOption[] = res.items
+                        .filter((inv) => {
+                          if (inv.status === 'cancelled') return false;
+                          const ownerProj = invoiceProjectOwner.get(inv.id);
+                          if (ownerProj && ownerProj !== project.id) return false;
+                          const existingOnThisMs = milestoneLinks.find(
+                            (l) => l.milestoneId === linkingMs.id && l.invoiceId === inv.id,
+                          );
+                          if (existingOnThisMs) return false;
+                          const used = allocatedByInvoice.get(inv.id) ?? new Decimal(0);
+                          return new Decimal(inv.grandTotal || 0).minus(used).gt(0);
+                        })
+                        .map((inv) => {
+                          const used = allocatedByInvoice.get(inv.id) ?? new Decimal(0);
+                          const avail = Decimal.max(0, new Decimal(inv.grandTotal || 0).minus(used));
+                          const recName = inv.partySnapshot?.displayName || inv.recipientSnapshot?.displayName || 'Recipient';
+                          return {
+                            id: inv.id,
+                            label: `${inv.documentNumber || 'Draft'} · ${recName}`,
+                            sublabel: `${inv.status} · ${inv.transactionCurrency} ${avail.toFixed(2)} available`,
+                          };
+                        });
+                      return { items, total: res.total, page: res.page, totalPages: res.totalPages };
+                    }}
+                  />
                 </div>
                 <div>
                   <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
@@ -986,7 +1003,6 @@ export const ProjectBillingScheduleTab: React.FC<ProjectBillingScheduleTabProps>
                   />
                 </div>
               </div>
-            )}
 
             <div className="flex justify-end gap-2 pt-2">
               <button
@@ -996,15 +1012,13 @@ export const ProjectBillingScheduleTab: React.FC<ProjectBillingScheduleTabProps>
               >
                 Cancel
               </button>
-              {eligibleInvoicesForLink.length > 0 ? (
-                <button
-                  type="submit"
-                  disabled={busy || !linkInvoiceId}
-                  className="rounded-lg bg-slate-900 dark:bg-blue-600 px-4 py-2 text-xs font-medium text-white disabled:opacity-50"
-                >
-                  {busy ? 'Linking...' : 'Link Allocation'}
-                </button>
-              ) : null}
+              <button
+                type="submit"
+                disabled={busy || !linkInvoiceId}
+                className="rounded-lg bg-slate-900 dark:bg-blue-600 px-4 py-2 text-xs font-medium text-white disabled:opacity-50"
+              >
+                {busy ? 'Linking...' : 'Link Allocation'}
+              </button>
             </div>
           </form>
         </div>
