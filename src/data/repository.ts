@@ -8,6 +8,7 @@ import {
   type Stage4BusinessReport,
 } from '../lib/salesMath';
 import { deriveProjectActivityTimeline } from '../lib/projectMilestones';
+import { buildSharePdfFileName } from '../lib/documentPresentation';
 import { isValidEmail } from '../lib/validation';
 import { getSupabaseClient } from '../lib/supabase';
 import { demoStore } from './demoStore';
@@ -934,7 +935,7 @@ export function createRepository(mode: WorkspaceMode) {
         }
         const arrayBuf = await res.arrayBuffer();
         const sha256 = res.headers.get('X-Document-Sha256');
-        const safeName = `${payload.documentNumber.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`;
+        const safeName = buildSharePdfFileName(docType, payload.documentNumber);
         demoStore.saveDemoDocumentFile(businessId, {
           documentType: docType,
           documentId: docId,

@@ -103,9 +103,12 @@ test.describe('OpenBiz Manager — Demo Sandbox E2E Smoke Suite', () => {
     await page.getByRole('button', { name: /View A4 \/ Print Invoice/i }).click();
     await expect(page.getByRole('heading', { name: /Invoice Preview.*INV-2026-0005/i })).toBeVisible();
     const sheetFull = page.locator('#print-sheet-root');
-    await expect(sheetFull.getByText('Payment Summary')).toBeVisible();
+    await expect(sheetFull.getByText('Payment Status: Paid')).toBeVisible();
+    await expect(sheetFull.getByText('Paid in full — no balance due.')).toBeVisible();
+    await expect(sheetFull.getByText(/Original contractual terms preserved below/i)).toBeVisible();
     await expect(sheetFull.getByText('Payments Received')).toBeVisible();
     await expect(sheetFull.getByText(/POS-9001/)).toBeVisible();
+    await expect(sheetFull.getByText('Outstanding Balance Due')).toHaveCount(0);
     const zoomBtn = page.getByRole('button', { name: /Fit to Screen|100%/i });
     await expect(zoomBtn).toBeVisible();
     await zoomBtn.click();
@@ -125,7 +128,7 @@ test.describe('OpenBiz Manager — Demo Sandbox E2E Smoke Suite', () => {
     await page.getByRole('button', { name: 'View A4 for INV-2026-0006' }).click();
     const sheetPartial = page.locator('#print-sheet-root');
     await expect(sheetPartial.getByText('Payment Summary')).toBeVisible();
-    await expect(sheetPartial.getByText('Partially Paid', { exact: true })).toBeVisible();
+    await expect(sheetPartial.getByText('Partially Paid', { exact: true }).first()).toBeVisible();
     await expect(sheetPartial.getByText(/ADV-500/)).toBeVisible();
     await page.getByRole('button', { name: 'Close preview' }).click();
 
@@ -218,7 +221,15 @@ test.describe('OpenBiz Manager — Demo Sandbox E2E Smoke Suite', () => {
     const downloadPromise = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Download Server PDF' }).click();
     const download = await downloadPromise;
-    expect(download.suggestedFilename()).toMatch(/\.pdf$/i);
+    expect(download.suggestedFilename()).toBe('Invoice-INV-2026-0005.pdf');
+
+    // Verify WhatsApp share fallback downloads actual PDF & shows manual-attachment notice (no silent text-only share)
+    const waDownloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'WhatsApp', exact: true }).click();
+    const waDownload = await waDownloadPromise;
+    expect(waDownload.suggestedFilename()).toBe('Invoice-INV-2026-0005.pdf');
+    await expect(page.getByText(/attach the downloaded PDF manually/i)).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Open WhatsApp' })).toBeVisible();
     await page.getByRole('button', { name: 'Close preview' }).click();
 
     // 4. Reload and confirm custom tax PSL-5 persisted in Settings -> Currency & Taxes

@@ -1,10 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Decimal from 'decimal.js';
-import { Check, Copy, Download, Printer, Share2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { Check, Copy, Download, MessageCircle, Printer, Share2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type { OpenBizRepository } from '../data/repository';
 import { formatCurrency } from '../lib/currency';
-import { triggerBlobDownload } from '../lib/pdfDownload';
+import {
+  buildSharePdfFileName,
+  formatPercentClean,
+  getRealItemTaxes,
+  resolveDiscountPresentation,
+  resolvePaymentPresentation,
+  resolveTaxPresentation,
+  termsContainPaymentDueLanguage,
+} from '../lib/documentPresentation';
+import { ensurePdfBlob, shareDocumentPdfFile, triggerBlobDownload } from '../lib/pdfDownload';
 import type {
   BusinessWorkspaceSnapshot,
   DerivedPaymentStatus,
@@ -29,15 +38,6 @@ interface DocumentPrintPreviewModalProps {
 
 const A4_WIDTH_PX = 794;
 const A4_MIN_HEIGHT_PX = 1123;
-
-const PAYMENT_STATUS_LABEL: Record<DerivedPaymentStatus, string> = {
-  draft: 'Draft',
-  unpaid: 'Unpaid',
-  partially_paid: 'Partially Paid',
-  paid: 'Paid',
-  overdue: 'Overdue',
-  cancelled: 'Cancelled',
-};
 
 const PAYMENT_STATUS_BADGE: Record<DerivedPaymentStatus, string> = {
   draft: 'border-slate-300 bg-slate-100 text-slate-700',
@@ -76,6 +76,12 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
   onPdfGenerated,
 }) => {
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [sharingAction, setSharingAction] = useState<'native' | 'whatsapp' | null>(null);
+  const [shareNotice, setShareNotice] = useState<{
+    tone: 'success' | 'info' | 'warning';
+    message: string;
+    whatsappUrl?: string;
+  } | null>(null);
   const [copiedText, setCopiedText] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [zoomMode, setZoomMode] = useState<'fit' | '100'>('fit');
@@ -89,6 +95,7 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const autoPrintedRef = useRef(false);
+  const cachedPdfRef = useRef<{ key: string; blob: Blob; fileName: string } | null>(null);
 
   const tmpl = useMemo(
     () =>
@@ -198,10 +205,36 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
   };
 
   const docNumber = document.documentNumber || `DRAFT-${document.id.slice(0, 8).toUpperCase()}`;
+  const canonicalPdfFileName = buildSharePdfFileName(documentType, docNumber);
   const formattedTotal = formatCurrency(document.grandTotal, document.transactionCurrency, {
     decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
     roundingMode: snapshot.settings.roundingMode,
   });
+
+  const taxPres = useMemo(
+    () =>
+      resolveTaxPresentation(
+        document.items,
+        document.taxLines,
+        document.taxTotal,
+        document.withholdingTotal,
+        document.additionalTaxTotal,
+      ),
+    [document.items, document.taxLines, document.taxTotal, document.withholdingTotal, document.additionalTaxTotal],
+  );
+
+  const discPres = useMemo(
+    () => resolveDiscountPresentation(document.items, document.discountTotal),
+    [document.items, document.discountTotal],
+  );
+
+  const payPres = useMemo(
+    () =>
+      documentType === 'invoice' && document.status === 'issued' && paymentSummary
+        ? resolvePaymentPresentation(paymentSummary)
+        : null,
+    [documentType, document.status, paymentSummary],
+  );
 
   const layoutKey = tmpl?.layoutKey ?? 'classic_ledger';
   const showTaxId = tmpl?.headerConfig?.showTaxId ?? true;
@@ -253,24 +286,81 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
     );
   };
 
-  const shareSummary = `${documentType === 'invoice' ? 'Invoice' : 'Quotation'} ${docNumber} from ${bizDisplay.name} — Total: ${formattedTotal} (Issue Date: ${document.issueDate})`;
-  const whatsappHref = `https://wa.me/?text=${encodeURIComponent(shareSummary)}`;
+  const statusTextForShare = payPres ? ` (${payPres.headerStatusLabel})` : '';
+  const shareSummary = `${documentType === 'invoice' ? 'Invoice' : 'Quotation'} ${docNumber}${statusTextForShare} from ${bizDisplay.name} — Total: ${formattedTotal} (Issue Date: ${document.issueDate})`;
+
+  const pdfCacheKey = `${documentType}:${document.id}:${document.updatedAt || ''}:${tmpl?.id || ''}:${tmpl?.layoutKey || ''}:${tmpl?.headerConfig?.showCountry !== false ? '1' : '0'}:${paymentSummary?.netAmountPaid || ''}:${paymentSummary?.balanceDue || ''}`;
+
+  const fetchAuthoritativePdf = async (): Promise<{ blob: Blob; fileName: string }> => {
+    if (cachedPdfRef.current && cachedPdfRef.current.key === pdfCacheKey) {
+      return { blob: cachedPdfRef.current.blob, fileName: cachedPdfRef.current.fileName };
+    }
+    const { blob } = await repo.generateAndFetchDocumentPdf(
+      snapshot.business.id,
+      documentType,
+      document.id,
+    );
+    const pdfBlob = ensurePdfBlob(blob);
+    cachedPdfRef.current = { key: pdfCacheKey, blob: pdfBlob, fileName: canonicalPdfFileName };
+    if (onPdfGenerated) await onPdfGenerated();
+    return { blob: pdfBlob, fileName: canonicalPdfFileName };
+  };
 
   const handleDownloadPdf = async () => {
+    if (downloadingPdf || sharingAction) return;
     setDownloadingPdf(true);
     setError(null);
+    setShareNotice(null);
     try {
-      const { blob, fileName } = await repo.generateAndFetchDocumentPdf(
-        snapshot.business.id,
-        documentType,
-        document.id,
-      );
+      const { blob, fileName } = await fetchAuthoritativePdf();
       triggerBlobDownload(blob, fileName);
-      if (onPdfGenerated) await onPdfGenerated();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to generate server PDF.');
     } finally {
       setDownloadingPdf(false);
+    }
+  };
+
+  const handleSharePdf = async (channel: 'native' | 'whatsapp') => {
+    if (sharingAction || downloadingPdf) return;
+    setSharingAction(channel);
+    setError(null);
+    setShareNotice(null);
+    try {
+      const { blob, fileName } = await fetchAuthoritativePdf();
+      const outcome = await shareDocumentPdfFile({
+        blob,
+        fileName,
+        title: `${documentType === 'invoice' ? 'Invoice' : 'Quotation'} ${docNumber} — ${bizDisplay.name}`,
+        text: shareSummary,
+        channel,
+        phone: partyDisplay.phone,
+      });
+
+      if (outcome.status === 'shared') {
+        setShareNotice({
+          tone: 'success',
+          message: `Shared ${outcome.fileName} successfully.`,
+        });
+      } else if (outcome.status === 'cancelled') {
+        setShareNotice({
+          tone: 'info',
+          message: 'Sharing was cancelled. No document was sent.',
+        });
+      } else if (outcome.status === 'downloaded_fallback') {
+        setShareNotice({
+          tone: 'warning',
+          message:
+            channel === 'whatsapp'
+              ? `PDF downloaded (${outcome.fileName}). Your browser does not support automatic PDF attachments in WhatsApp links — open WhatsApp below and attach the downloaded PDF manually.`
+              : `PDF downloaded (${outcome.fileName}). Direct file sharing is not supported in this browser — please attach the downloaded PDF manually.`,
+          whatsappUrl: outcome.whatsappUrl,
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to prepare or share PDF document.');
+    } finally {
+      setSharingAction(null);
     }
   };
 
@@ -286,21 +376,6 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
     }
   };
 
-  const handleWebShare = async () => {
-    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-      try {
-        await navigator.share({
-          title: `${docNumber} — ${bizDisplay.name}`,
-          text: shareSummary,
-        });
-      } catch {
-        // User cancelled share sheet
-      }
-    } else {
-      await handleCopySummary();
-    }
-  };
-
   const secondaryDateLabel = documentType === 'invoice' ? 'Due Date' : 'Valid Until';
   const secondaryDateValue =
     documentType === 'invoice' ? (document as Invoice).dueDate : (document as Quotation).expiryDate;
@@ -309,6 +384,17 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
   const isModern = layoutKey === 'modern_minimal';
   const activeScale = zoomMode === 'fit' ? fitScale : 1;
   const printLabel = documentType === 'invoice' ? 'Print Invoice' : 'Print Quotation';
+  const headerStatusText = payPres ? payPres.headerStatusLabel : document.status;
+  const totalRowLabel =
+    documentType === 'invoice' && payPres?.mode !== 'paid'
+      ? 'Final Amount Payable'
+      : 'Total Amount';
+  const trimmedNotes = typeof document.notes === 'string' ? document.notes.trim() : '';
+  const trimmedTerms = typeof document.terms === 'string' ? document.terms.trim() : '';
+  const showSettledTermsNote = Boolean(
+    payPres?.mode === 'paid' && trimmedTerms && termsContainPaymentDueLanguage(trimmedTerms),
+  );
+  const busyAction = downloadingPdf || sharingAction !== null;
 
   const modalContent = (
     <div
@@ -349,7 +435,7 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
             <button
               type="button"
               onClick={handleDownloadPdf}
-              disabled={downloadingPdf}
+              disabled={busyAction}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
             >
               <Download className="h-3.5 w-3.5" />
@@ -357,20 +443,22 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
             </button>
             <button
               type="button"
-              onClick={handleWebShare}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+              onClick={() => handleSharePdf('native')}
+              disabled={busyAction}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
             >
               <Share2 className="h-3.5 w-3.5" />
-              Share
+              {sharingAction === 'native' ? 'Preparing PDF...' : 'Share'}
             </button>
-            <a
-              href={whatsappHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:bg-slate-50 dark:hover:bg-slate-800"
+            <button
+              type="button"
+              onClick={() => handleSharePdf('whatsapp')}
+              disabled={busyAction}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
             >
-              WhatsApp
-            </a>
+              <MessageCircle className="h-3.5 w-3.5" />
+              {sharingAction === 'whatsapp' ? 'Preparing PDF...' : 'WhatsApp'}
+            </button>
             <button
               type="button"
               aria-label="Copy document summary"
@@ -393,6 +481,32 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
         {error ? (
           <div role="alert" className="no-print mx-4 mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
             {error}
+          </div>
+        ) : null}
+
+        {shareNotice ? (
+          <div
+            role="status"
+            className={`no-print mx-4 mt-3 rounded-lg border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
+              shareNotice.tone === 'success'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : shareNotice.tone === 'warning'
+                  ? 'border-amber-200 bg-amber-50 text-amber-900'
+                  : 'border-slate-200 bg-slate-50 text-slate-700'
+            }`}
+          >
+            <span>{shareNotice.message}</span>
+            {shareNotice.whatsappUrl ? (
+              <a
+                href={shareNotice.whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-50"
+              >
+                <MessageCircle className="h-3 w-3" />
+                Open WhatsApp
+              </a>
+            ) : null}
           </div>
         ) : null}
 
@@ -434,38 +548,38 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
                   : undefined
               }
               className={`w-[210mm] min-h-[297mm] bg-white text-slate-900 border border-slate-200 shadow-xl ${
-                isCompact ? 'space-y-4 text-[11px]' : 'space-y-6 text-xs'
+                isCompact ? 'space-y-4 text-[11px]' : 'space-y-5 text-xs'
               }`}
             >
               {tmpl?.showLetterhead && letterheadAsset?.previewDataUrl ? (
                 <img
                   src={letterheadAsset.previewDataUrl}
                   alt="Business letterhead"
-                  className="w-full max-h-24 object-contain object-left border-b border-slate-200 pb-4"
+                  className="w-full max-h-24 object-contain object-left border-b border-slate-200 pb-3"
                 />
               ) : null}
 
               {/* Header */}
               <div
-                className={`flex flex-row items-start justify-between gap-6 pb-5 ${
-                  isModern ? 'border-b-2 border-blue-600' : 'border-b border-slate-200'
+                className={`flex flex-row items-start justify-between gap-6 pb-4 ${
+                  isModern ? 'border-b-2 border-blue-700' : 'border-b border-slate-200'
                 }`}
               >
-                <div className="flex items-start gap-4">
+                <div className="flex items-start gap-3.5 min-w-0">
                   {tmpl?.showLogo && logoAsset?.previewDataUrl ? (
                     <img
                       src={logoAsset.previewDataUrl}
                       alt={bizDisplay.name}
-                      className="h-14 w-14 object-contain rounded border border-slate-100"
+                      className="h-12 w-12 object-contain rounded border border-slate-100 shrink-0"
                     />
                   ) : null}
-                  <div className="space-y-0.5 text-xs text-slate-600">
+                  <div className="space-y-0.5 text-xs text-slate-600 min-w-0">
                     <div className="text-base font-bold text-slate-900">{bizDisplay.name}</div>
                     {bizDisplay.legalName && bizDisplay.legalName !== bizDisplay.name ? (
                       <div>{bizDisplay.legalName}</div>
                     ) : null}
                     {bizDisplay.address ? <div>{bizDisplay.address}</div> : null}
-                    {showContact ? (
+                    {showContact && (bizDisplay.email || bizDisplay.phone || bizDisplay.website) ? (
                       <div>{[bizDisplay.email, bizDisplay.phone, bizDisplay.website].filter(Boolean).join(' · ')}</div>
                     ) : null}
                     {showTaxId && bizDisplay.taxNo ? <div>Tax Reg: {bizDisplay.taxNo}</div> : null}
@@ -473,13 +587,29 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
                 </div>
 
                 <div className="text-right space-y-1 shrink-0">
-                  <div className={`text-xl font-bold tracking-tight ${isModern ? 'text-blue-700' : 'text-slate-900'}`}>
+                  <div
+                    className={`text-xl font-bold tracking-tight ${
+                      isModern ? 'text-blue-700' : isCompact ? 'text-teal-700' : 'text-slate-900'
+                    }`}
+                  >
                     {customHeading}
                   </div>
-                  {subtitleText ? <div className="text-xs text-slate-500">{subtitleText}</div> : null}
-                  <div className="text-xs font-semibold text-slate-700 tabular-nums-mono">{docNumber}</div>
-                  <div className="text-[11px] uppercase tracking-wider text-slate-500">
-                    Status: {document.status}
+                  {subtitleText ? <div className="text-[11px] text-slate-500">{subtitleText}</div> : null}
+                  <div className="text-xs font-semibold text-slate-900 tabular-nums-mono">{docNumber}</div>
+                  <div>
+                    <span
+                      className={`inline-block rounded border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
+                        payPres?.mode === 'paid'
+                          ? PAYMENT_STATUS_BADGE.paid
+                          : payPres?.headerStatusLabel === 'Overdue'
+                            ? PAYMENT_STATUS_BADGE.overdue
+                            : document.status === 'cancelled'
+                              ? PAYMENT_STATUS_BADGE.cancelled
+                              : 'border-slate-200 bg-slate-50 text-slate-700'
+                      }`}
+                    >
+                      {headerStatusText}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -492,8 +622,8 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
 
               {/* Bill To + Metadata */}
               <div className="grid grid-cols-2 gap-6 text-xs print-avoid-break">
-                <div className="space-y-1">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <div className="space-y-0.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                     {documentType === 'invoice' ? 'Bill To' : 'Prepared For'}
                     {document.partyId === null ? ' · One-Time Client' : ''}
                   </div>
@@ -502,13 +632,15 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
                     <div className="text-slate-600">{partyDisplay.legalName}</div>
                   ) : null}
                   {partyDisplay.address ? <div className="text-slate-600">{partyDisplay.address}</div> : null}
-                  <div className="text-slate-600">
-                    {[partyDisplay.email, partyDisplay.phone].filter(Boolean).join(' · ')}
-                  </div>
+                  {partyDisplay.email || partyDisplay.phone ? (
+                    <div className="text-slate-600">
+                      {[partyDisplay.email, partyDisplay.phone].filter(Boolean).join(' · ')}
+                    </div>
+                  ) : null}
                   {partyDisplay.taxId ? <div className="text-slate-600">Tax ID: {partyDisplay.taxId}</div> : null}
                 </div>
 
-                <div className="space-y-1.5 text-right">
+                <div className="space-y-1 text-right">
                   <div>
                     <span className="text-slate-500">Issue Date: </span>
                     <span className="font-medium tabular-nums-mono">{document.issueDate}</span>
@@ -531,100 +663,118 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
                 </div>
               </div>
 
-              {/* Items Table */}
+              {/* Items Table (conditional Discount & Tax columns) */}
               <div>
                 <table className="w-full text-xs border-collapse">
                   <thead>
-                    <tr className={isModern ? 'bg-blue-700 text-white' : 'bg-slate-900 text-white'}>
-                      <th className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-3'} text-left font-medium`}>#</th>
-                      <th className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-3'} text-left font-medium`}>Description</th>
-                      <th className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-3'} text-right font-medium`}>Qty</th>
-                      <th className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-3'} text-right font-medium`}>Unit Price</th>
-                      <th className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-3'} text-right font-medium`}>Disc.</th>
-                      <th className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-3'} text-right font-medium`}>Tax</th>
-                      <th className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-3'} text-right font-medium`}>Total</th>
+                    <tr
+                      className={
+                        isModern
+                          ? 'bg-blue-700 text-white'
+                          : isCompact
+                            ? 'bg-teal-700 text-white'
+                            : 'bg-slate-900 text-white'
+                      }
+                    >
+                      <th className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-2.5'} text-left font-medium w-8`}>#</th>
+                      <th className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-2.5'} text-left font-medium`}>Description</th>
+                      <th className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-2.5'} text-right font-medium w-20`}>Qty</th>
+                      <th className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-2.5'} text-right font-medium w-28`}>Unit Price</th>
+                      {discPres.showDiscountColumn ? (
+                        <th className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-2.5'} text-right font-medium w-24`}>Discount</th>
+                      ) : null}
+                      {taxPres.showTaxColumn ? (
+                        <th className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-2.5'} text-right font-medium w-28`}>Tax</th>
+                      ) : null}
+                      <th className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-2.5'} text-right font-medium w-28`}>Amount</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {document.items.map((item, idx) => (
-                      <tr key={item.id} className={idx % 2 === 1 ? 'bg-slate-50/60' : ''}>
-                        <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2.5 px-3'} text-slate-500 tabular-nums-mono`}>
-                          {idx + 1}
-                        </td>
-                        <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2.5 px-3'}`}>
-                          <div className="font-medium text-slate-900">{item.description}</div>
-                          {item.sku ? <div className="text-[10px] text-slate-500">SKU: {item.sku}</div> : null}
-                        </td>
-                        <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2.5 px-3'} text-right tabular-nums-mono whitespace-nowrap`}>
-                          {item.quantity} {item.unitSymbol ?? ''}
-                        </td>
-                        <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2.5 px-3'} text-right tabular-nums-mono whitespace-nowrap`}>
-                          {formatCurrency(item.unitPrice, document.transactionCurrency, {
-                            decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
-                            roundingMode: snapshot.settings.roundingMode,
-                          })}
-                        </td>
-                        <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2.5 px-3'} text-right tabular-nums-mono whitespace-nowrap`}>
-                          {formatCurrency(item.discountAmount, document.transactionCurrency, {
-                            decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
-                            roundingMode: snapshot.settings.roundingMode,
-                          })}
-                        </td>
-                        <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2.5 px-3'} text-right tabular-nums-mono`}>
-                          {item.taxes && item.taxes.length > 0 ? (
-                            <div className="space-y-0.5">
-                              {item.taxes.map((t, tIdx) => (
-                                <div key={t.id || tIdx} className="text-[10px] leading-tight whitespace-nowrap">
-                                  {t.taxCode || t.taxName} {Number(t.ratePercent)}%
-                                  {t.isWithholding ? ' (WHT)' : ''}
+                    {document.items.map((item, idx) => {
+                      const realTaxes = getRealItemTaxes(item);
+                      const hasItemDisc = new Decimal(item.discountAmount || 0).gt(0);
+                      return (
+                        <tr key={item.id} className={idx % 2 === 1 ? 'bg-slate-50/70' : ''}>
+                          <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-2.5'} text-slate-500 tabular-nums-mono align-top`}>
+                            {idx + 1}
+                          </td>
+                          <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-2.5'} align-top`}>
+                            <div className="font-medium text-slate-900 whitespace-pre-line">{item.description}</div>
+                            {item.sku ? <div className="text-[10px] text-slate-500">SKU: {item.sku}</div> : null}
+                          </td>
+                          <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-2.5'} text-right tabular-nums-mono whitespace-nowrap align-top`}>
+                            {item.quantity} {item.unitSymbol ?? ''}
+                          </td>
+                          <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-2.5'} text-right tabular-nums-mono whitespace-nowrap align-top`}>
+                            {formatCurrency(item.unitPrice, document.transactionCurrency, {
+                              decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                              roundingMode: snapshot.settings.roundingMode,
+                            })}
+                          </td>
+                          {discPres.showDiscountColumn ? (
+                            <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-2.5'} text-right tabular-nums-mono whitespace-nowrap align-top text-slate-600`}>
+                              {hasItemDisc ? (
+                                <div className="space-y-0.5">
+                                  {item.discountType === 'percent' && new Decimal(item.discountValue || 0).gt(0) ? (
+                                    <div className="text-[10px] text-slate-500">{formatPercentClean(item.discountValue)}%</div>
+                                  ) : null}
+                                  <div>
+                                    -
+                                    {formatCurrency(item.discountAmount, document.transactionCurrency, {
+                                      decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                                      roundingMode: snapshot.settings.roundingMode,
+                                    })}
+                                  </div>
                                 </div>
-                              ))}
-                            </div>
-                          ) : (
-                            `${Number(item.taxRatePercent)}%`
-                          )}
-                        </td>
-                        <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2.5 px-3'} text-right font-medium tabular-nums-mono whitespace-nowrap`}>
-                          {formatCurrency(item.lineTotal, document.transactionCurrency, {
-                            decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
-                            roundingMode: snapshot.settings.roundingMode,
-                          })}
-                        </td>
-                      </tr>
-                    ))}
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                          ) : null}
+                          {taxPres.showTaxColumn ? (
+                            <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-2.5'} text-right tabular-nums-mono align-top text-slate-600`}>
+                              {realTaxes.length > 0 ? (
+                                <div className="space-y-0.5">
+                                  {realTaxes.map((t, tIdx) => (
+                                    <div key={`${t.taxCode || t.taxName}-${tIdx}`} className="text-[10px] leading-tight whitespace-nowrap">
+                                      {t.taxCode || t.taxName} {formatPercentClean(t.ratePercent)}%
+                                      {t.isWithholding
+                                        ? ' (WHT)'
+                                        : t.taxCategory === 'zero_rated'
+                                          ? ' (ZR)'
+                                          : t.taxCategory === 'exempt'
+                                            ? ' (Ex.)'
+                                            : ''}
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : new Decimal(item.taxRatePercent || 0).gt(0) ? (
+                                `${formatPercentClean(item.taxRatePercent)}%`
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                          ) : null}
+                          <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-2.5'} text-right font-medium tabular-nums-mono whitespace-nowrap align-top`}>
+                            {formatCurrency(item.lineTotal, document.transactionCurrency, {
+                              decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                              roundingMode: snapshot.settings.roundingMode,
+                            })}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
 
-              {/* Notes / Totals + Totals-Area Stamp & Signature Slots */}
-              <div className="flex flex-row justify-between items-start gap-6 pt-2 print-avoid-break">
-                {(() => {
-                  const trimmedNotes = typeof document.notes === 'string' ? document.notes.trim() : '';
-                  const trimmedTerms = typeof document.terms === 'string' ? document.terms.trim() : '';
-                  const totalsLeftMarks = renderMarksForSlot('totals_left', false);
-                  if (!trimmedNotes && !trimmedTerms && !totalsLeftMarks) {
-                    return <div className="flex-1" />;
-                  }
-                  return (
-                    <div className="flex-1 space-y-3 text-xs text-slate-600">
-                      {trimmedNotes ? (
-                        <div>
-                          <div className="font-semibold text-slate-800">Notes</div>
-                          <p className="mt-0.5 whitespace-pre-line">{trimmedNotes}</p>
-                        </div>
-                      ) : null}
-                      {trimmedTerms ? (
-                        <div>
-                          <div className="font-semibold text-slate-800">Terms &amp; Conditions</div>
-                          <p className="mt-0.5 whitespace-pre-line">{trimmedTerms}</p>
-                        </div>
-                      ) : null}
-                      {totalsLeftMarks}
-                    </div>
-                  );
-                })()}
+              {/* Totals + Totals-Area Stamp & Signature Slots */}
+              <div className="flex flex-row justify-between items-start gap-6 pt-1 print-avoid-break">
+                <div className="flex-1 space-y-2.5 text-xs text-slate-600">
+                  {renderMarksForSlot('totals_left', false)}
+                </div>
 
-                <div className="w-80 space-y-2 text-xs shrink-0">
+                <div className="w-80 space-y-1.5 text-xs shrink-0">
                   <div className="flex justify-between text-slate-600">
                     <span>Subtotal</span>
                     <span className="tabular-nums-mono">
@@ -634,85 +784,115 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
                       })}
                     </span>
                   </div>
-                  <div className="flex justify-between text-slate-600">
-                    <span>Discount Total</span>
-                    <span className="tabular-nums-mono">
-                      {formatCurrency(document.discountTotal, document.transactionCurrency, {
-                        decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
-                        roundingMode: snapshot.settings.roundingMode,
-                      })}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-slate-700 font-medium">
-                    <span>Taxable Amount</span>
-                    <span className="tabular-nums-mono">
-                      {formatCurrency(document.taxableAmount ?? document.subtotal, document.transactionCurrency, {
-                        decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
-                        roundingMode: snapshot.settings.roundingMode,
-                      })}
-                    </span>
-                  </div>
-                  {document.taxLines.map((tl, i) => (
-                    <div key={i} className="flex justify-between text-slate-600">
-                      <span>
-                        {tl.taxName} ({Number(tl.ratePercent)}%{' '}
-                        {tl.isWithholding
-                          ? 'WHT'
-                          : tl.taxCategory === 'zero_rated'
-                            ? 'Zero-Rated'
-                            : tl.taxCategory === 'exempt'
-                              ? 'Exempt'
-                              : tl.taxType}
-                        {tl.isCompound ? ', Compound' : ''})
-                      </span>
-                      <span className={`tabular-nums-mono ${tl.isWithholding ? 'text-amber-700' : ''}`}>
-                        {formatCurrency(tl.taxAmount, document.transactionCurrency, {
-                          decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
-                          roundingMode: snapshot.settings.roundingMode,
-                        })}
-                      </span>
-                    </div>
-                  ))}
-                  {document.additionalTaxTotal !== undefined ? (
-                    <div className="flex justify-between text-slate-700 border-t border-slate-200 pt-1.5">
-                      <span>Total Additional Taxes</span>
-                      <span className="tabular-nums-mono">
-                        {formatCurrency(document.additionalTaxTotal, document.transactionCurrency, {
-                          decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
-                          roundingMode: snapshot.settings.roundingMode,
-                        })}
-                      </span>
-                    </div>
-                  ) : null}
-                  {document.grossTotal !== undefined ? (
-                    <div className="flex justify-between text-slate-800 font-medium">
-                      <span>Gross Amount</span>
-                      <span className="tabular-nums-mono">
-                        {formatCurrency(document.grossTotal, document.transactionCurrency, {
-                          decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
-                          roundingMode: snapshot.settings.roundingMode,
-                        })}
-                      </span>
-                    </div>
-                  ) : null}
-                  {Number(document.withholdingTotal || 0) > 0 ? (
-                    <div className="flex justify-between text-amber-700 font-medium">
-                      <span>Withholding Deductions</span>
+
+                  {discPres.hasDiscount && new Decimal(document.discountTotal || 0).gt(0) ? (
+                    <div className="flex justify-between text-slate-600">
+                      <span>{discPres.summaryDiscountLabel}</span>
                       <span className="tabular-nums-mono">
                         -
-                        {formatCurrency(document.withholdingTotal || '0', document.transactionCurrency, {
+                        {formatCurrency(document.discountTotal, document.transactionCurrency, {
                           decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
                           roundingMode: snapshot.settings.roundingMode,
                         })}
                       </span>
                     </div>
                   ) : null}
+
+                  {taxPres.showTaxableAmount ? (
+                    <div className="flex justify-between text-slate-700 font-medium">
+                      <span>Taxable Amount</span>
+                      <span className="tabular-nums-mono">
+                        {formatCurrency(document.taxableAmount ?? document.subtotal, document.transactionCurrency, {
+                          decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                          roundingMode: snapshot.settings.roundingMode,
+                        })}
+                      </span>
+                    </div>
+                  ) : null}
+
+                  {taxPres.visibleTaxLines.map((tl, i) => {
+                    const isWht = Boolean(tl.isWithholding || tl.taxType === 'withholding');
+                    return (
+                      <div key={i} className="flex justify-between text-slate-600">
+                        <span>
+                          {tl.taxName} ({formatPercentClean(tl.ratePercent)}%{' '}
+                          {isWht
+                            ? 'WHT'
+                            : tl.taxCategory === 'zero_rated'
+                              ? 'Zero-Rated'
+                              : tl.taxCategory === 'exempt'
+                                ? 'Exempt'
+                                : tl.taxType === 'inclusive'
+                                  ? 'Incl.'
+                                  : tl.taxType}
+                          {tl.isCompound ? ', Compound' : ''})
+                        </span>
+                        <span className={`tabular-nums-mono ${isWht ? 'text-amber-700' : ''}`}>
+                          {isWht ? '-' : ''}
+                          {formatCurrency(
+                            isWht ? new Decimal(tl.taxAmount || 0).abs().toString() : tl.taxAmount,
+                            document.transactionCurrency,
+                            {
+                              decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                              roundingMode: snapshot.settings.roundingMode,
+                            },
+                          )}
+                        </span>
+                      </div>
+                    );
+                  })}
+
+                  {taxPres.showAdditionalTaxTotal ? (
+                    <div className="flex justify-between text-slate-700 border-t border-slate-200 pt-1">
+                      <span>Total Additional Taxes</span>
+                      <span className="tabular-nums-mono">
+                        {formatCurrency(taxPres.computedAdditionalTax.toString(), document.transactionCurrency, {
+                          decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                          roundingMode: snapshot.settings.roundingMode,
+                        })}
+                      </span>
+                    </div>
+                  ) : null}
+
+                  {taxPres.hasWithholdingSection ? (
+                    <>
+                      <div className="flex justify-between text-slate-800 font-medium">
+                        <span>Gross Amount</span>
+                        <span className="tabular-nums-mono">
+                          {formatCurrency(
+                            document.grossTotal ??
+                              new Decimal(document.grandTotal || 0).plus(taxPres.computedWithholding).toString(),
+                            document.transactionCurrency,
+                            {
+                              decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                              roundingMode: snapshot.settings.roundingMode,
+                            },
+                          )}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-amber-700 font-medium">
+                        <span>Withholding Deductions</span>
+                        <span className="tabular-nums-mono">
+                          -
+                          {formatCurrency(taxPres.computedWithholding.toString(), document.transactionCurrency, {
+                            decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                            roundingMode: snapshot.settings.roundingMode,
+                          })}
+                        </span>
+                      </div>
+                    </>
+                  ) : null}
+
                   <div
                     className={`flex justify-between border-t-2 pt-2 text-sm font-bold ${
-                      isModern ? 'border-blue-700 text-blue-900' : 'border-slate-900 text-slate-900'
+                      isModern
+                        ? 'border-blue-700 text-blue-900'
+                        : isCompact
+                          ? 'border-teal-700 text-teal-900'
+                          : 'border-slate-900 text-slate-900'
                     }`}
                   >
-                    <span>Final Amount Payable</span>
+                    <span>{totalRowLabel}</span>
                     <span className="tabular-nums-mono">{formattedTotal}</span>
                   </div>
                   {document.transactionCurrency !== document.baseCurrency ? (
@@ -730,65 +910,80 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
                 </div>
               </div>
 
-              {/* Derived Payment Summary & Receipt History (Issued Invoices Only) */}
-              {documentType === 'invoice' && document.status === 'issued' && paymentSummary ? (
-                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3 print-avoid-break">
+              {/* Scenario-aware Payment Summary & Receipt History (Issued Invoices ONLY — never on Quotations) */}
+              {documentType === 'invoice' && document.status === 'issued' && paymentSummary && payPres ? (
+                <div
+                  className={`rounded-lg border p-3.5 space-y-2.5 print-avoid-break ${
+                    payPres.mode === 'paid'
+                      ? 'border-emerald-200 bg-emerald-50/70'
+                      : 'border-slate-200 bg-slate-50/70'
+                  }`}
+                >
                   <div className="flex items-center justify-between gap-3">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
-                      Payment Summary
-                    </div>
-                    <span
-                      className={`inline-block rounded border px-2 py-0.5 text-[11px] font-semibold ${
-                        PAYMENT_STATUS_BADGE[paymentSummary.paymentStatus]
+                    <div
+                      className={`text-[11px] font-bold uppercase tracking-wider ${
+                        payPres.mode === 'paid' ? 'text-emerald-800' : 'text-slate-700'
                       }`}
                     >
-                      {PAYMENT_STATUS_LABEL[paymentSummary.paymentStatus]}
-                    </span>
+                      {payPres.mode === 'paid' ? 'Payment Status: Paid' : 'Payment Summary'}
+                    </div>
+                    {payPres.mode === 'paid' ? (
+                      <span className="text-xs font-medium text-emerald-800">
+                        Paid in full — no balance due.
+                      </span>
+                    ) : (
+                      <span
+                        className={`inline-block rounded border px-2 py-0.5 text-[11px] font-semibold ${
+                          PAYMENT_STATUS_BADGE[paymentSummary.paymentStatus]
+                        }`}
+                      >
+                        {payPres.statusLabel}
+                      </span>
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                    <div>
-                      <div className="text-[10px] uppercase tracking-wide text-slate-500">Final Amount Payable</div>
-                      <div className="font-semibold text-slate-900 tabular-nums-mono mt-0.5">
-                        {formatCurrency(paymentSummary.finalPayable, document.transactionCurrency, {
-                          decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
-                          roundingMode: snapshot.settings.roundingMode,
-                        })}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[10px] uppercase tracking-wide text-slate-500">Amount Received / Paid</div>
-                      <div className="font-semibold text-emerald-700 tabular-nums-mono mt-0.5">
-                        {formatCurrency(paymentSummary.netAmountPaid, document.transactionCurrency, {
-                          decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
-                          roundingMode: snapshot.settings.roundingMode,
-                        })}
-                      </div>
-                    </div>
-                    {new Decimal(paymentSummary.creditApplied || 0).gt(0) ? (
-                      <div>
-                        <div className="text-[10px] uppercase tracking-wide text-slate-500">Credit Notes Applied</div>
-                        <div className="font-semibold text-blue-700 tabular-nums-mono mt-0.5">
-                          {formatCurrency(paymentSummary.creditApplied, document.transactionCurrency, {
-                            decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
-                            roundingMode: snapshot.settings.roundingMode,
-                          })}
+                  {payPres.showPaidToDateRow || payPres.showCreditAppliedRow || payPres.showBalanceDueRow ? (
+                    <div className="flex flex-wrap gap-x-8 gap-y-2 text-xs">
+                      {payPres.showPaidToDateRow ? (
+                        <div>
+                          <div className="text-[10px] uppercase tracking-wide text-slate-500">
+                            Amount Received / Paid to Date
+                          </div>
+                          <div className="font-semibold text-emerald-700 tabular-nums-mono mt-0.5">
+                            {formatCurrency(paymentSummary.netAmountPaid, document.transactionCurrency, {
+                              decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                              roundingMode: snapshot.settings.roundingMode,
+                            })}
+                          </div>
                         </div>
-                      </div>
-                    ) : null}
-                    <div>
-                      <div className="text-[10px] uppercase tracking-wide text-slate-500">Outstanding Balance Due</div>
-                      <div className="font-bold text-slate-900 tabular-nums-mono mt-0.5">
-                        {formatCurrency(paymentSummary.balanceDue, document.transactionCurrency, {
-                          decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
-                          roundingMode: snapshot.settings.roundingMode,
-                        })}
-                      </div>
+                      ) : null}
+                      {payPres.showCreditAppliedRow ? (
+                        <div>
+                          <div className="text-[10px] uppercase tracking-wide text-slate-500">Credit Notes Applied</div>
+                          <div className="font-semibold text-blue-700 tabular-nums-mono mt-0.5">
+                            {formatCurrency(paymentSummary.creditApplied, document.transactionCurrency, {
+                              decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                              roundingMode: snapshot.settings.roundingMode,
+                            })}
+                          </div>
+                        </div>
+                      ) : null}
+                      {payPres.showBalanceDueRow ? (
+                        <div>
+                          <div className="text-[10px] uppercase tracking-wide text-slate-500">Outstanding Balance Due</div>
+                          <div className="font-bold text-slate-900 tabular-nums-mono mt-0.5">
+                            {formatCurrency(paymentSummary.balanceDue, document.transactionCurrency, {
+                              decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                              roundingMode: snapshot.settings.roundingMode,
+                            })}
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
-                  </div>
+                  ) : null}
 
-                  {paymentSummary.receipts.length > 0 ? (
-                    <div className="border-t border-slate-200 pt-2.5">
+                  {payPres.showReceiptsTable ? (
+                    <div className="border-t border-slate-200/80 pt-2">
                       <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
                         Payments Received
                       </div>
@@ -798,32 +993,63 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
                             <th className="py-1 pr-2 font-medium">Date</th>
                             <th className="py-1 pr-2 font-medium">Receipt #</th>
                             <th className="py-1 pr-2 font-medium">Method / Reference</th>
-                            <th className="py-1 text-right font-medium">Allocated Amount</th>
+                            <th className="py-1 text-right font-medium">Amount</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-200/70">
-                          {paymentSummary.receipts.map((rcpt) => (
-                            <tr key={`${rcpt.paymentNumber}-${rcpt.paymentDate}`}>
-                              <td className="py-1 pr-2 tabular-nums-mono text-slate-600 whitespace-nowrap">
-                                {rcpt.paymentDate}
-                              </td>
-                              <td className="py-1 pr-2 tabular-nums-mono font-medium text-slate-800 whitespace-nowrap">
-                                {rcpt.paymentNumber}
-                              </td>
-                              <td className="py-1 pr-2 text-slate-600">
-                                {formatMethodLabel(rcpt.paymentMethod)}
-                                {rcpt.referenceNo ? ` · Ref: ${rcpt.referenceNo}` : ''}
-                              </td>
-                              <td className="py-1 text-right tabular-nums-mono font-medium text-slate-900 whitespace-nowrap">
-                                {formatCurrency(rcpt.allocatedAmount, document.transactionCurrency, {
-                                  decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
-                                  roundingMode: snapshot.settings.roundingMode,
-                                })}
-                              </td>
-                            </tr>
-                          ))}
+                          {paymentSummary.receipts.map((rcpt) => {
+                            const hasRefund = new Decimal(rcpt.refundedAmount || 0).gt(0);
+                            return (
+                              <tr key={`${rcpt.paymentNumber}-${rcpt.paymentDate}`}>
+                                <td className="py-1 pr-2 tabular-nums-mono text-slate-600 whitespace-nowrap">
+                                  {rcpt.paymentDate}
+                                </td>
+                                <td className="py-1 pr-2 tabular-nums-mono font-medium text-slate-800 whitespace-nowrap">
+                                  {rcpt.paymentNumber}
+                                </td>
+                                <td className="py-1 pr-2 text-slate-600">
+                                  {formatMethodLabel(rcpt.paymentMethod)}
+                                  {rcpt.referenceNo ? ` · Ref: ${rcpt.referenceNo}` : ''}
+                                </td>
+                                <td className="py-1 text-right tabular-nums-mono font-medium text-slate-900 whitespace-nowrap">
+                                  {formatCurrency(
+                                    hasRefund ? rcpt.netAllocatedAmount : rcpt.allocatedAmount,
+                                    document.transactionCurrency,
+                                    {
+                                      decimalPlacesOverride: snapshot.settings.decimalPlacesOverride,
+                                      roundingMode: snapshot.settings.roundingMode,
+                                    },
+                                  )}
+                                  {hasRefund ? ' (net)' : ''}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {/* Notes & Verbatim Contractual Terms */}
+              {trimmedNotes || trimmedTerms ? (
+                <div className="space-y-3 text-xs text-slate-600 pt-1 print-avoid-break">
+                  {trimmedNotes ? (
+                    <div>
+                      <div className="font-semibold text-slate-800">Notes</div>
+                      <p className="mt-0.5 whitespace-pre-line">{trimmedNotes}</p>
+                    </div>
+                  ) : null}
+                  {trimmedTerms ? (
+                    <div>
+                      <div className="font-semibold text-slate-800">Terms &amp; Conditions</div>
+                      {showSettledTermsNote ? (
+                        <p className="mt-0.5 text-[11px] italic text-emerald-700">
+                          Original contractual terms preserved below. This invoice has been paid in full.
+                        </p>
+                      ) : null}
+                      <p className="mt-0.5 whitespace-pre-line">{trimmedTerms}</p>
                     </div>
                   ) : null}
                 </div>

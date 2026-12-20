@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createClient } from '@supabase/supabase-js';
 import { renderSalesDocumentPdf, type PdfRenderPayload } from './server/pdfRenderer.ts';
+import { buildSharePdfFileName } from './src/lib/documentPresentation.ts';
 import {
   BackupValidationError,
   exportLiveBusinessBackup,
@@ -201,7 +202,7 @@ export async function createServer() {
         documentType: docType,
       } as PdfRenderPayload);
       const sha256 = crypto.createHash('sha256').update(pdfBuffer).digest('hex');
-      const safeFileName = `${(body.documentNumber || `${docType}-${docId}`).replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`;
+      const safeFileName = buildSharePdfFileName(docType, body.documentNumber || `${docType}-${docId}`);
 
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
@@ -470,6 +471,8 @@ export async function createServer() {
           quantity: String(it.quantity),
           unitSymbol: it.unit_symbol ? String(it.unit_symbol) : null,
           unitPrice: String(it.unit_price),
+          discountType: it.discount_type ? (String(it.discount_type) as 'none' | 'percent' | 'fixed') : undefined,
+          discountValue: it.discount_value != null ? String(it.discount_value) : undefined,
           discountAmount: String(it.discount_amount),
           taxRateName: it.tax_rate_name ? String(it.tax_rate_name) : null,
           taxRatePercent: String(it.tax_rate_percent),
@@ -508,7 +511,7 @@ export async function createServer() {
     try {
       const pdfBuffer = await renderSalesDocumentPdf(payload);
       const sha256 = crypto.createHash('sha256').update(pdfBuffer).digest('hex');
-      const safeFileName = `${docNumber.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`;
+      const safeFileName = buildSharePdfFileName(docType, docNumber);
       const storagePath = `${businessId}/${docType}/${docId}/${Date.now()}-${safeFileName}`;
 
       // Persist PDF to private Storage bucket & document_files via caller's RLS-enforced JWT

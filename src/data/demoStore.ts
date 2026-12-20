@@ -4356,6 +4356,8 @@ export const demoStore = {
         quantity: it.quantity,
         unitSymbol: it.unitSymbol,
         unitPrice: it.unitPrice,
+        discountType: it.discountType,
+        discountValue: it.discountValue,
         discountAmount: it.discountAmount,
         taxRateName: it.taxRateName,
         taxRatePercent: it.taxRatePercent,
