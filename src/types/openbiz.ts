@@ -1235,6 +1235,7 @@ export interface ExpenseQueryParams {
   status?: ExpenseStatus | 'all';
   source?: ExpenseSource | 'all';
   dailyRegisterId?: string;
+  dailyRegisterIds?: string[];
   dateFrom?: string;
   dateTo?: string;
   page?: number;

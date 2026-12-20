@@ -351,4 +351,143 @@ describe('Daily Expenses Register & Unified Accounting', () => {
     expect(sql).toMatch(/GRANT EXECUTE ON FUNCTION public\.rpc_save_daily_expense_register/i);
     expect(sql).not.toMatch(/\b(FLOAT|REAL|DOUBLE PRECISION)\b/i);
   });
+
+  it('keeps mixed-date rows attached to their saved register without double-counting when reopened', () => {
+    const bizId = getFirstBusinessId();
+    const cats = demoStore.listExpenseCategories(bizId);
+
+    const saved = demoStore.saveDailyExpenseRegister(bizId, {
+      registerDate: '2026-12-18',
+      clientRequestId: 'req-mixed-dates-001',
+      rows: [
+        {
+          expenseDate: '2026-12-17',
+          description: 'Prior-day receipt entered late',
+          categoryId: cats[0].id,
+          amount: '450.00',
+          paymentMethod: 'cash',
+        },
+        {
+          expenseDate: '2026-12-18',
+          description: 'Same-day fuel',
+          categoryId: cats[0].id,
+          amount: '550.00',
+          paymentMethod: 'card',
+        },
+      ],
+    });
+    expect(saved.expenses).toHaveLength(2);
+
+    const dateRegs = demoStore.listDailyExpenseRegisters(bizId, '2026-12-18');
+    expect(dateRegs).toHaveLength(1);
+
+    // Reopening by date alone would miss the 2026-12-17 row
+    const byDateOnly = demoStore.queryExpenses(bizId, {
+      source: 'daily_register',
+      dateFrom: '2026-12-18',
+      dateTo: '2026-12-18',
+      pageSize: 200,
+    });
+    expect(byDateOnly.total).toBe(1);
+
+    // Reopening by dailyRegisterIds returns BOTH rows regardless of individual expenseDate
+    const byRegIds = demoStore.queryExpenses(bizId, {
+      source: 'daily_register',
+      dailyRegisterIds: dateRegs.map((r) => r.id),
+      pageSize: 200,
+    });
+    expect(byRegIds.total).toBe(2);
+
+    // Empty dailyRegisterIds cleanly returns zero items
+    const emptyIds = demoStore.queryExpenses(bizId, {
+      source: 'daily_register',
+      dailyRegisterIds: [],
+      pageSize: 200,
+    });
+    expect(emptyIds.total).toBe(0);
+
+    // Merging date query + register-ID query and deduplicating by id keeps exact count = 2
+    const dedup = new Map<string, (typeof saved.expenses)[number]>();
+    for (const e of [...byDateOnly.items, ...byRegIds.items]) dedup.set(e.id, e);
+    expect(dedup.size).toBe(2);
+    const total = Array.from(dedup.values()).reduce((sum, e) => sum + Number(e.totalAmount), 0);
+    expect(total).toBeCloseTo(1000, 2);
+
+    // Querying 2026-12-17 also locates the prior-day row
+    const dec17 = demoStore.queryExpenses(bizId, {
+      source: 'daily_register',
+      dateFrom: '2026-12-17',
+      dateTo: '2026-12-17',
+      pageSize: 200,
+    });
+    expect(dec17.total).toBe(1);
+    expect(dec17.items[0].description).toBe('Prior-day receipt entered late');
+  });
+
+  it('pages beyond 300 daily expense entries without truncating counts, IDs, or totals', () => {
+    const bizId = getFirstBusinessId();
+    const cats = demoStore.listExpenseCategories(bizId);
+    const rowCount = 320;
+
+    const saved = demoStore.saveDailyExpenseRegister(bizId, {
+      registerDate: '2026-12-20',
+      clientRequestId: 'req-over-300-rows',
+      rows: Array.from({ length: rowCount }, (_, i) => ({
+        expenseDate: '2026-12-20',
+        description: `Bulk petty cash row ${i + 1}`,
+        categoryId: cats[0].id,
+        amount: '10.00',
+        paymentMethod: 'cash',
+      })),
+    });
+    expect(saved.expenses).toHaveLength(rowCount);
+
+    const collected = [];
+    let totalPages: number;
+    for (let page = 1; ; page += 1) {
+      const res = demoStore.queryExpenses(bizId, {
+        source: 'daily_register',
+        dailyRegisterIds: [saved.register.id],
+        page,
+        pageSize: 200,
+      });
+      expect(res.total).toBe(rowCount);
+      collected.push(...res.items);
+      totalPages = res.totalPages;
+      if (page >= totalPages) break;
+    }
+
+    expect(totalPages).toBe(2);
+    expect(new Set(collected.map((e) => e.id)).size).toBe(rowCount);
+    const summed = collected.reduce((sum, e) => sum + Number(e.totalAmount), 0);
+    expect(summed).toBeCloseTo(rowCount * 10, 2);
+  });
+
+  it('keeps getProjectActivity type-clean and includes dailyExpenseRegisters in exportBusinessBackup', async () => {
+    const bizId = getFirstBusinessId();
+    const cats = demoStore.listExpenseCategories(bizId);
+    const projects = demoStore.queryProjects(bizId, { pageSize: 5 }).items;
+    expect(projects.length).toBeGreaterThan(0);
+
+    demoStore.saveDailyExpenseRegister(bizId, {
+      registerDate: '2026-12-21',
+      clientRequestId: 'req-backup-check',
+      rows: [
+        {
+          description: 'Backup verification entry',
+          categoryId: cats[0].id,
+          amount: '125.00',
+          paymentMethod: 'cash',
+        },
+      ],
+    });
+
+    const activity = demoStore.getProjectActivity(bizId, projects[0].id);
+    expect(Array.isArray(activity)).toBe(true);
+
+    const backup = await demoStore.exportBusinessBackup(bizId);
+    expect(Array.isArray(backup.datasets.dailyExpenseRegisters)).toBe(true);
+    expect(backup.datasets.dailyExpenseRegisters).toHaveLength(1);
+    expect(backup.verification.recordCounts.dailyExpenseRegisters).toBe(1);
+  });
 });

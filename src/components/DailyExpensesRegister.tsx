@@ -21,6 +21,7 @@ import type {
   DailyExpenseRegister,
   Expense,
   ExpenseCategory,
+  ExpenseQueryParams,
   PaymentMethod,
 } from '../types/openbiz';
 
@@ -52,6 +53,10 @@ const PAYMENT_METHODS: Array<{ value: PaymentMethod; label: string }> = [
   { value: 'online', label: 'Online' },
   { value: 'other', label: 'Other' },
 ];
+
+const EXPENSE_FETCH_PAGE_SIZE = 200;
+const REGISTER_ID_CHUNK_SIZE = 50;
+const SAVED_PAGE_SIZE = 25;
 
 export function toLocalIsoDate(date = new Date()): string {
   const y = date.getFullYear();
@@ -179,6 +184,7 @@ export const DailyExpensesRegister: React.FC<DailyExpensesRegisterProps> = ({
   const [allRegistersHistory, setAllRegistersHistory] = useState<DailyExpenseRegister[]>([]);
   const [savedExpenses, setSavedExpenses] = useState<Expense[]>([]);
   const [savedSearch, setSavedSearch] = useState('');
+  const [savedPage, setSavedPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -203,18 +209,61 @@ export const DailyExpensesRegister: React.FC<DailyExpensesRegisterProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const [expRes, dateRegs, allRegs] = await Promise.all([
-        repo.queryExpenses(snapshot.business.id, {
-          source: 'daily_register',
-          dateFrom: selectedDate,
-          dateTo: selectedDate,
-          page: 1,
-          pageSize: 300,
-        }),
+      const fetchAllPages = async (
+        baseParams: Omit<ExpenseQueryParams, 'page' | 'pageSize'>,
+      ): Promise<Expense[]> => {
+        const collected: Expense[] = [];
+        for (let page = 1; ; page += 1) {
+          const res = await repo.queryExpenses(snapshot.business.id, {
+            ...baseParams,
+            page,
+            pageSize: EXPENSE_FETCH_PAGE_SIZE,
+          });
+          collected.push(...res.items);
+          if (page >= res.totalPages) break;
+        }
+        return collected;
+      };
+
+      const [dateRegs, allRegs] = await Promise.all([
         repo.listDailyExpenseRegisters(snapshot.business.id, selectedDate),
         repo.listDailyExpenseRegisters(snapshot.business.id),
       ]);
-      setSavedExpenses(expRes.items);
+
+      const regIds = dateRegs.map((r) => r.id);
+      const idChunks: string[][] = [];
+      for (let i = 0; i < regIds.length; i += REGISTER_ID_CHUNK_SIZE) {
+        idChunks.push(regIds.slice(i, i + REGISTER_ID_CHUNK_SIZE));
+      }
+
+      const [byDate, ...byRegisterChunks] = await Promise.all([
+        fetchAllPages({
+          source: 'daily_register',
+          dateFrom: selectedDate,
+          dateTo: selectedDate,
+        }),
+        ...idChunks.map((chunk) =>
+          fetchAllPages({
+            source: 'daily_register',
+            dailyRegisterIds: chunk,
+          }),
+        ),
+      ]);
+
+      const dedup = new Map<string, Expense>();
+      for (const exp of byDate) dedup.set(exp.id, exp);
+      for (const chunkItems of byRegisterChunks) {
+        for (const exp of chunkItems) dedup.set(exp.id, exp);
+      }
+
+      const merged = Array.from(dedup.values()).sort(
+        (a, b) =>
+          b.expenseDate.localeCompare(a.expenseDate) ||
+          b.createdAt.localeCompare(a.createdAt) ||
+          a.documentNumber.localeCompare(b.documentNumber),
+      );
+
+      setSavedExpenses(merged);
       setSavedRegisters(dateRegs);
       setAllRegistersHistory(allRegs);
     } catch (err) {
@@ -252,6 +301,10 @@ export const DailyExpensesRegister: React.FC<DailyExpensesRegisterProps> = ({
       .slice(0, 12);
   }, [allRegistersHistory]);
 
+  useEffect(() => {
+    setSavedPage(1);
+  }, [selectedDate, savedSearch]);
+
   const filteredSavedExpenses = useMemo(() => {
     const q = savedSearch.trim().toLowerCase();
     if (!q) return savedExpenses;
@@ -259,6 +312,7 @@ export const DailyExpensesRegister: React.FC<DailyExpensesRegisterProps> = ({
       const catName = categoryMap.get(e.categoryId)?.name ?? '';
       return (
         e.documentNumber.toLowerCase().includes(q) ||
+        e.expenseDate.toLowerCase().includes(q) ||
         e.description.toLowerCase().includes(q) ||
         (e.payeeName?.toLowerCase().includes(q) ?? false) ||
         (e.referenceNo?.toLowerCase().includes(q) ?? false) ||
@@ -267,6 +321,18 @@ export const DailyExpensesRegister: React.FC<DailyExpensesRegisterProps> = ({
       );
     });
   }, [savedExpenses, savedSearch, categoryMap]);
+
+  const savedTotalPages = Math.max(1, Math.ceil(filteredSavedExpenses.length / SAVED_PAGE_SIZE));
+  const safeSavedPage = Math.min(savedPage, savedTotalPages);
+  const paginatedSavedExpenses = useMemo(() => {
+    const start = (safeSavedPage - 1) * SAVED_PAGE_SIZE;
+    return filteredSavedExpenses.slice(start, start + SAVED_PAGE_SIZE);
+  }, [filteredSavedExpenses, safeSavedPage]);
+
+  const hasMixedRowDates = useMemo(
+    () => savedExpenses.some((e) => e.expenseDate !== selectedDate),
+    [savedExpenses, selectedDate],
+  );
 
   const draftSummary = useMemo(() => {
     let total = new Decimal(0);
@@ -659,13 +725,14 @@ export const DailyExpensesRegister: React.FC<DailyExpensesRegisterProps> = ({
         </div>
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
           <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-            Saved on {selectedDate} ({baseCurrency})
+            Saved for {selectedDate} ({baseCurrency})
           </div>
           <div className="mt-1 text-lg font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums-mono">
             {formatCurrency(savedSummary.recordedTotal, baseCurrency, currencyOpts)}
           </div>
           <div className="text-[11px] text-slate-500">
             {savedSummary.recordedCount} recorded{savedSummary.voidedCount > 0 ? ` · ${savedSummary.voidedCount} voided` : ''}
+            {hasMixedRowDates ? ' · includes other row dates in register' : ''}
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
@@ -970,81 +1037,123 @@ export const DailyExpensesRegister: React.FC<DailyExpensesRegisterProps> = ({
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                <tr>
-                  <th className="py-2.5 px-4">Expense #</th>
-                  <th className="py-2.5 px-4">Category</th>
-                  <th className="py-2.5 px-4">Payee</th>
-                  <th className="py-2.5 px-4">Description &amp; Notes</th>
-                  <th className="py-2.5 px-4">Method &amp; Ref</th>
-                  <th className="py-2.5 px-4">Status</th>
-                  <th className="py-2.5 px-4 text-right">Amount ({baseCurrency})</th>
-                  <th className="py-2.5 px-4 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filteredSavedExpenses.map((exp) => (
-                  <tr key={exp.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                    <td className="py-2.5 px-4 font-medium tabular-nums-mono whitespace-nowrap">
-                      {exp.documentNumber}
-                    </td>
-                    <td className="py-2.5 px-4 whitespace-nowrap">
-                      {categoryMap.get(exp.categoryId)?.name ?? 'Category'}
-                    </td>
-                    <td className="py-2.5 px-4 text-slate-600 dark:text-slate-300">
-                      {exp.payeeName || '—'}
-                    </td>
-                    <td className="py-2.5 px-4 max-w-xs">
-                      <div className="text-slate-900 dark:text-slate-100">{exp.description}</div>
-                      {exp.notes ? <div className="text-[11px] text-slate-500 mt-0.5">{exp.notes}</div> : null}
-                      {exp.status === 'voided' && exp.voidReason ? (
-                        <div className="text-[11px] text-red-600 dark:text-red-400 mt-0.5">
-                          Void reason: {exp.voidReason}
-                        </div>
-                      ) : null}
-                    </td>
-                    <td className="py-2.5 px-4 capitalize text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                      {exp.paymentMethod.replace('_', ' ')}
-                      {exp.referenceNo ? <div className="text-[11px] text-slate-400">{exp.referenceNo}</div> : null}
-                    </td>
-                    <td className="py-2.5 px-4 whitespace-nowrap">
-                      <span
-                        className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-medium capitalize ${
-                          exp.status === 'recorded'
-                            ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
-                            : 'border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300'
-                        }`}
-                      >
-                        {exp.status}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-4 text-right tabular-nums-mono font-semibold whitespace-nowrap">
-                      {formatCurrency(exp.totalAmount, exp.transactionCurrency, currencyOpts)}
-                    </td>
-                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                      {exp.status === 'recorded' && expensesEnabled ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setVoidingExpense(exp);
-                            setVoidReason('');
-                          }}
-                          className="inline-flex items-center gap-1 rounded-md border border-red-200 dark:border-red-900 px-2 py-1 text-[11px] font-medium text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/50"
-                        >
-                          <Ban className="h-3 w-3" />
-                          Void
-                        </button>
-                      ) : (
-                        <span className="text-[11px] text-slate-400">Locked</span>
-                      )}
-                    </td>
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  <tr>
+                    <th className="py-2.5 px-4">Expense #</th>
+                    <th className="py-2.5 px-4">Date</th>
+                    <th className="py-2.5 px-4">Category</th>
+                    <th className="py-2.5 px-4">Payee</th>
+                    <th className="py-2.5 px-4">Description &amp; Notes</th>
+                    <th className="py-2.5 px-4">Method &amp; Ref</th>
+                    <th className="py-2.5 px-4">Status</th>
+                    <th className="py-2.5 px-4 text-right">Amount ({baseCurrency})</th>
+                    <th className="py-2.5 px-4 text-right">Action</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {paginatedSavedExpenses.map((exp) => (
+                    <tr key={exp.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <td className="py-2.5 px-4 font-medium tabular-nums-mono whitespace-nowrap">
+                        {exp.documentNumber}
+                      </td>
+                      <td className="py-2.5 px-4 tabular-nums-mono whitespace-nowrap">
+                        <div className="text-slate-700 dark:text-slate-300">{exp.expenseDate}</div>
+                        {exp.expenseDate !== selectedDate ? (
+                          <div className="text-[10px] font-sans text-amber-700 dark:text-amber-400">
+                            In {selectedDate} register
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className="py-2.5 px-4 whitespace-nowrap">
+                        {categoryMap.get(exp.categoryId)?.name ?? 'Category'}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-600 dark:text-slate-300">
+                        {exp.payeeName || '—'}
+                      </td>
+                      <td className="py-2.5 px-4 max-w-xs">
+                        <div className="text-slate-900 dark:text-slate-100">{exp.description}</div>
+                        {exp.notes ? <div className="text-[11px] text-slate-500 mt-0.5">{exp.notes}</div> : null}
+                        {exp.status === 'voided' && exp.voidReason ? (
+                          <div className="text-[11px] text-red-600 dark:text-red-400 mt-0.5">
+                            Void reason: {exp.voidReason}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className="py-2.5 px-4 capitalize text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {exp.paymentMethod.replace('_', ' ')}
+                        {exp.referenceNo ? <div className="text-[11px] text-slate-400">{exp.referenceNo}</div> : null}
+                      </td>
+                      <td className="py-2.5 px-4 whitespace-nowrap">
+                        <span
+                          className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-medium capitalize ${
+                            exp.status === 'recorded'
+                              ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                              : 'border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300'
+                          }`}
+                        >
+                          {exp.status}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 text-right tabular-nums-mono font-semibold whitespace-nowrap">
+                        {formatCurrency(exp.totalAmount, exp.transactionCurrency, currencyOpts)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        {exp.status === 'recorded' && expensesEnabled ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setVoidingExpense(exp);
+                              setVoidReason('');
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-red-200 dark:border-red-900 px-2 py-1 text-[11px] font-medium text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/50"
+                          >
+                            <Ban className="h-3 w-3" />
+                            Void
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">Locked</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="px-4 py-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <div className="tabular-nums-mono">
+                Showing {(safeSavedPage - 1) * SAVED_PAGE_SIZE + 1}–
+                {Math.min(safeSavedPage * SAVED_PAGE_SIZE, filteredSavedExpenses.length)} of{' '}
+                {filteredSavedExpenses.length} entr{filteredSavedExpenses.length === 1 ? 'y' : 'ies'}
+                {savedSearch.trim() ? ` (filtered from ${savedExpenses.length})` : ''}
+              </div>
+              {savedTotalPages > 1 ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={safeSavedPage <= 1}
+                    onClick={() => setSavedPage((p) => Math.max(1, p - 1))}
+                    className="rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    Previous
+                  </button>
+                  <span className="tabular-nums-mono">
+                    Page {safeSavedPage} of {savedTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeSavedPage >= savedTotalPages}
+                    onClick={() => setSavedPage((p) => Math.min(savedTotalPages, p + 1))}
+                    className="rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    Next
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          </>
         )}
       </div>
 
@@ -1128,6 +1237,7 @@ export const DailyExpensesRegister: React.FC<DailyExpensesRegisterProps> = ({
               <thead>
                 <tr className="border-b-2 border-slate-300 text-[11px] font-semibold text-slate-600">
                   <th className="py-2 pr-2">#</th>
+                  <th className="py-2 px-2">Date</th>
                   <th className="py-2 px-2">Category</th>
                   <th className="py-2 px-2">Payee</th>
                   <th className="py-2 px-2">Description</th>
@@ -1140,6 +1250,7 @@ export const DailyExpensesRegister: React.FC<DailyExpensesRegisterProps> = ({
                 {savedExpenses.map((e) => (
                   <tr key={e.id} className={e.status === 'voided' ? 'opacity-50 line-through' : ''}>
                     <td className="py-2 pr-2 tabular-nums-mono whitespace-nowrap">{e.documentNumber}</td>
+                    <td className="py-2 px-2 tabular-nums-mono whitespace-nowrap">{e.expenseDate}</td>
                     <td className="py-2 px-2 whitespace-nowrap">{categoryMap.get(e.categoryId)?.name ?? 'Category'}</td>
                     <td className="py-2 px-2">{e.payeeName || '—'}</td>
                     <td className="py-2 px-2">
@@ -1156,7 +1267,7 @@ export const DailyExpensesRegister: React.FC<DailyExpensesRegisterProps> = ({
               </tbody>
               <tfoot>
                 <tr className="border-t-2 border-slate-800 font-semibold">
-                  <td colSpan={6} className="py-2.5 text-right">
+                  <td colSpan={7} className="py-2.5 text-right">
                     Total Recorded ({savedSummary.recordedCount} entries, excluding voided):
                   </td>
                   <td className="py-2.5 pl-2 text-right tabular-nums-mono">

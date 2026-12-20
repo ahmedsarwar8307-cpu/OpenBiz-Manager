@@ -3497,6 +3497,9 @@ export function createRepository(mode: WorkspaceMode) {
       const sb = requireSupabase();
       const page = params.page ?? 1;
       const pageSize = params.pageSize ?? 15;
+      if (params.dailyRegisterIds !== undefined && params.dailyRegisterIds.length === 0) {
+        return { items: [], total: 0, page, pageSize, totalPages: 1 };
+      }
       const from = (page - 1) * pageSize;
       const to = from + pageSize - 1;
 
@@ -3504,6 +3507,9 @@ export function createRepository(mode: WorkspaceMode) {
       if (params.status && params.status !== 'all') query = query.eq('status', params.status);
       if (params.source && params.source !== 'all') query = query.eq('source', params.source);
       if (params.dailyRegisterId) query = query.eq('daily_register_id', params.dailyRegisterId);
+      if (params.dailyRegisterIds && params.dailyRegisterIds.length > 0) {
+        query = query.in('daily_register_id', params.dailyRegisterIds);
+      }
       if (params.categoryId && params.categoryId !== 'all') query = query.eq('category_id', params.categoryId);
       if (params.partyId && params.partyId !== 'all') query = query.eq('party_id', params.partyId);
       if (params.dateFrom) query = query.gte('expense_date', params.dateFrom);

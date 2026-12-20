@@ -5692,6 +5692,10 @@ export const demoStore = {
       list = list.filter((e) => (e.source ?? 'general') === params.source);
     }
     if (params.dailyRegisterId) list = list.filter((e) => e.dailyRegisterId === params.dailyRegisterId);
+    if (params.dailyRegisterIds !== undefined) {
+      const idSet = new Set(params.dailyRegisterIds);
+      list = list.filter((e) => e.dailyRegisterId != null && idSet.has(e.dailyRegisterId));
+    }
     if (params.categoryId && params.categoryId !== 'all') list = list.filter((e) => e.categoryId === params.categoryId);
     if (params.partyId && params.partyId !== 'all') list = list.filter((e) => e.partyId === params.partyId);
     if (params.dateFrom) list = list.filter((e) => e.expenseDate >= params.dateFrom!);
@@ -6852,7 +6856,6 @@ export const demoStore = {
       projectCosts: state.projectCosts.filter((c) => c.businessId === businessId && c.projectId === projectId),
       expenseLinks: state.projectExpenses.filter((l) => l.businessId === businessId && l.projectId === projectId),
       expenses: state.expenses.filter((e) => e.businessId === businessId),
-      dailyExpenseRegisters: (state.dailyExpenseRegisters ?? []).filter((r) => r.businessId === businessId),
       documents: state.projectDocuments.filter((d) => d.businessId === businessId && d.projectId === projectId),
       auditLogs: state.auditLogs.filter((a) => a.businessId === businessId),
     });
@@ -7385,6 +7388,7 @@ export const demoStore = {
       vendorPayments: state.vendorPayments.filter((vp) => vp.businessId === businessId),
       vendorPaymentRefunds: state.vendorPaymentRefunds.filter((vr) => vr.businessId === businessId),
       expenses: state.expenses.filter((e) => e.businessId === businessId),
+      dailyExpenseRegisters: (state.dailyExpenseRegisters ?? []).filter((r) => r.businessId === businessId),
       projects: state.projects.filter((p) => p.businessId === businessId),
       projectInvoices: state.projectInvoices.filter((pi) => pi.businessId === businessId),
       projectMilestones: state.projectMilestones.filter((pm) => pm.businessId === businessId),
