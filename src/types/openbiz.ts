@@ -1652,6 +1652,42 @@ export interface BackupStorageManifestEntry {
   sha256Hex?: string | null;
 }
 
+export interface BackupMetadata {
+  appVersion: string;
+  schemaVersion: string;
+  migrationCount: number;
+  consistencyMode: 'single_state_snapshot' | 'sequential_paginated_read';
+  businessId: string;
+  exportedAt: string;
+  tableCount: number;
+  childRecordCounts?: Record<string, number>;
+}
+
+export interface BackupValidationResult {
+  valid: boolean;
+  expectedSha256: string;
+  actualSha256: string;
+  recordCountsMatch: boolean;
+  metadataValid: boolean;
+  errors: string[];
+  warnings: string[];
+  missingDatasets: string[];
+  duplicateIdErrors: string[];
+  foreignKeyErrors: string[];
+  storageManifestErrors: string[];
+  secretLeakErrors: string[];
+}
+
+export interface BackupRestoreResult {
+  businessId: string;
+  businessName: string;
+  restoredRecords: number;
+  restoredDatasets: number;
+  storageReferences: number;
+  storageWarnings: string[];
+  validation: BackupValidationResult;
+}
+
 export interface BackupExportBundle {
   formatVersion: 'openbiz-backup-v1';
   mode: WorkspaceMode;
@@ -1659,6 +1695,7 @@ export interface BackupExportBundle {
   business: Business;
   datasets: Record<string, unknown[]>;
   storageManifest: BackupStorageManifestEntry[];
+  metadata?: BackupMetadata;
   verification: {
     checksumSha256: string;
     recordCounts: Record<string, number>;

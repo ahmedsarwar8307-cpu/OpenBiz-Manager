@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Download, FileCheck2, History, Lock, Search } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Download, FileCheck2, History, Lock, RotateCcw, Search } from 'lucide-react';
 import type { OpenBizRepository } from '../data/repository';
 import { buildCsvContent, buildJsonExportContent, triggerTextDownload } from '../lib/csvExport';
 import { hasRolePermission, ROLE_LABELS } from '../lib/rbac';
 import type {
   AuditLogEntry,
   BackupExportBundle,
+  BackupValidationResult,
   BusinessWorkspaceSnapshot,
   RoleKey,
   WorkspaceMode,
@@ -54,14 +55,16 @@ export const AuditBackupPanel: React.FC<AuditBackupPanelProps> = ({
     totalRecords: number;
     manifestCount: number;
     checksumSha256: string;
+    schemaVersion?: string;
+    consistencyMode?: string;
   } | null>(null);
-  const [verifyResult, setVerifyResult] = useState<{
+  const [verifyResult, setVerifyResult] = useState<({ fileName: string } & BackupValidationResult) | null>(null);
+  const [pendingRestore, setPendingRestore] = useState<{
     fileName: string;
-    valid: boolean;
-    expectedSha256: string;
-    actualSha256: string;
-    recordCountsMatch: boolean;
+    bundle: BackupExportBundle;
+    validation: BackupValidationResult;
   } | null>(null);
+  const [restoring, setRestoring] = useState(false);
 
   const loadAuditLogs = useCallback(async () => {
     if (!canReadAudit) {
@@ -167,6 +170,12 @@ export const AuditBackupPanel: React.FC<AuditBackupPanelProps> = ({
     setExporting(true);
     try {
       const bundle = await repo.exportBusinessBackup(businessId);
+      const preDownloadCheck = await repo.verifyBusinessBackupBundle(bundle);
+      if (!preDownloadCheck.valid) {
+        throw new Error(
+          `Backup export failed integrity validation and was not downloaded: ${preDownloadCheck.errors.slice(0, 3).join(' | ')}`,
+        );
+      }
       const slug = snapshot.business.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'business';
       const dateStr = bundle.exportedAt.slice(0, 10);
       triggerTextDownload(
@@ -179,6 +188,8 @@ export const AuditBackupPanel: React.FC<AuditBackupPanelProps> = ({
         totalRecords: bundle.verification.totalRecords,
         manifestCount: bundle.storageManifest.length,
         checksumSha256: bundle.verification.checksumSha256,
+        schemaVersion: bundle.metadata?.schemaVersion,
+        consistencyMode: bundle.metadata?.consistencyMode,
       });
       await onRefresh();
       await loadAuditLogs();
@@ -195,18 +206,67 @@ export const AuditBackupPanel: React.FC<AuditBackupPanelProps> = ({
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as BackupExportBundle;
-      if (parsed.formatVersion !== 'openbiz-backup-v1' || !parsed.business?.id || !parsed.datasets) {
-        throw new Error('Unrecognized backup JSON format (expected openbiz-backup-v1).');
-      }
       const result = await repo.verifyBusinessBackupBundle(parsed);
       setVerifyResult({ fileName: file.name, ...result });
       if (result.valid) {
-        onSuccess(`Backup checksum verified cleanly for ${parsed.business.name}.`);
+        onSuccess(`Backup integrity verified cleanly for ${parsed.business?.name || 'business'}.`);
       } else {
-        onError(new Error('Backup checksum or record count mismatch detected.'));
+        onError(
+          new Error(
+            `Backup integrity check failed: ${result.errors.slice(0, 2).join(' | ') || 'Checksum or structural mismatch.'}`,
+          ),
+        );
       }
     } catch (err) {
       onError(err);
+    }
+  };
+
+  const handleSelectRestoreFile = async (file: File | null) => {
+    if (!file || mode !== 'demo') return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as BackupExportBundle;
+      const validation = await repo.verifyBusinessBackupBundle(parsed);
+      setVerifyResult({ fileName: file.name, ...validation });
+      if (!validation.valid) {
+        onError(
+          new Error(
+            `Restore blocked — backup failed validation: ${validation.errors.slice(0, 2).join(' | ') || 'Invalid backup file.'}`,
+          ),
+        );
+        return;
+      }
+      if (parsed.mode !== 'demo') {
+        onError(
+          new Error(
+            'Live Supabase backups cannot be restored in Demo mode. Follow BACKUP_AND_RECOVERY.md for Live recovery.',
+          ),
+        );
+        return;
+      }
+      setPendingRestore({ fileName: file.name, bundle: parsed, validation });
+    } catch (err) {
+      onError(err);
+    }
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!pendingRestore || mode !== 'demo') return;
+    setRestoring(true);
+    try {
+      const res = await repo.restoreBusinessBackup(pendingRestore.bundle);
+      setPendingRestore(null);
+      await onRefresh();
+      await loadAuditLogs();
+      const warningNote = res.storageWarnings.length > 0
+        ? ` (${res.storageWarnings.length} storage warning${res.storageWarnings.length === 1 ? '' : 's'} — see runbook)`
+        : '';
+      onSuccess(`Restored Demo backup for ${res.businessName} (${res.restoredRecords} records)${warningNote}.`);
+    } catch (err) {
+      onError(err);
+    } finally {
+      setRestoring(false);
     }
   };
 
@@ -254,6 +314,23 @@ export const AuditBackupPanel: React.FC<AuditBackupPanelProps> = ({
                 }}
               />
             </label>
+
+            {mode === 'demo' && canExportBackup ? (
+              <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap">
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Restore Demo Backup</span>
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] ?? null;
+                    e.target.value = '';
+                    handleSelectRestoreFile(file);
+                  }}
+                />
+              </label>
+            ) : null}
           </div>
         </div>
 
@@ -265,11 +342,17 @@ export const AuditBackupPanel: React.FC<AuditBackupPanelProps> = ({
         ) : null}
 
         {lastBackupSummary ? (
-          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 text-xs grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 text-xs grid grid-cols-1 sm:grid-cols-4 gap-3">
             <div>
               <div className="text-slate-500 dark:text-slate-400">Records Exported</div>
               <div className="font-semibold tabular-nums-mono text-slate-900 dark:text-slate-100">
                 {lastBackupSummary.totalRecords} ({lastBackupSummary.manifestCount} storage refs)
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-500 dark:text-slate-400">Schema Version</div>
+              <div className="font-mono text-[11px] truncate text-slate-900 dark:text-slate-100">
+                {lastBackupSummary.schemaVersion || 'legacy-v1'}
               </div>
             </div>
             <div>
@@ -295,13 +378,77 @@ export const AuditBackupPanel: React.FC<AuditBackupPanelProps> = ({
                 : 'border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300'
             }`}
           >
-            <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
-            <div className="space-y-0.5">
+            {verifyResult.valid ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            )}
+            <div className="space-y-1">
               <div className="font-medium">
-                {verifyResult.fileName}: {verifyResult.valid ? 'Integrity Verified (SHA-256 & Counts Match)' : 'Integrity Check Failed'}
+                {verifyResult.fileName}:{' '}
+                {verifyResult.valid
+                  ? 'Integrity Verified (SHA-256, Counts, IDs, Foreign Keys & Manifest Match)'
+                  : 'Integrity Check Failed'}
               </div>
               <div className="font-mono text-[11px] break-all">
-                Expected: {verifyResult.expectedSha256} · Actual: {verifyResult.actualSha256}
+                Expected: {verifyResult.expectedSha256 || '—'} · Actual: {verifyResult.actualSha256 || '—'}
+              </div>
+              {verifyResult.errors.length > 0 ? (
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                  {verifyResult.errors.slice(0, 6).map((msg, idx) => (
+                    <li key={idx}>{msg}</li>
+                  ))}
+                </ul>
+              ) : null}
+              {verifyResult.warnings.length > 0 ? (
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px] opacity-80">
+                  {verifyResult.warnings.slice(0, 4).map((msg, idx) => (
+                    <li key={idx}>{msg}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        {pendingRestore ? (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+            <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-xl">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Restore Verified Demo Backup
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                This will replace records for <strong>{pendingRestore.bundle.business.name}</strong> in the local Demo IndexedDB store using <code>{pendingRestore.fileName}</code> ({pendingRestore.bundle.verification.totalRecords} records). Other Demo businesses will remain untouched.
+              </p>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 text-[11px] space-y-1 font-mono">
+                <div>Business ID: {pendingRestore.bundle.business.id}</div>
+                <div>Exported: {pendingRestore.bundle.exportedAt}</div>
+                <div className="truncate">SHA-256: {pendingRestore.validation.actualSha256}</div>
+              </div>
+              {pendingRestore.validation.warnings.length > 0 ? (
+                <div className="rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/50 p-2.5 text-[11px] text-amber-800 dark:text-amber-200 space-y-0.5">
+                  {pendingRestore.validation.warnings.map((w, idx) => (
+                    <div key={idx}>{w}</div>
+                  ))}
+                </div>
+              ) : null}
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={restoring}
+                  onClick={() => setPendingRestore(null)}
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={restoring}
+                  onClick={handleConfirmRestore}
+                  className="rounded-lg bg-slate-900 dark:bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 dark:hover:bg-blue-500 disabled:opacity-50"
+                >
+                  {restoring ? 'Restoring...' : 'Confirm Restore'}
+                </button>
               </div>
             </div>
           </div>

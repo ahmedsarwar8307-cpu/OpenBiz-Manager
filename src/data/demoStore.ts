@@ -13,8 +13,15 @@ import {
 } from './demoIdb';
 import { isValidEmail, validateTaxRateInput } from '../lib/validation';
 import {
+  BACKUP_APP_VERSION,
+  BACKUP_FORMAT_VERSION,
+  BACKUP_MIGRATION_COUNT,
+  BACKUP_SCHEMA_VERSION,
+  computeBackupChecksumSha256,
+  validateBackupBundle,
+} from '../lib/backup';
+import {
   buildDefaultRolePermissions,
-  computeSha256Hex,
   hasRolePermission,
   ROLE_LABELS,
 } from '../lib/rbac';
@@ -41,7 +48,10 @@ import {
   type AuditLogEntry,
   type AuditLogQueryParams,
   type BackupExportBundle,
+  type BackupMetadata,
+  type BackupRestoreResult,
   type BackupStorageManifestEntry,
+  type BackupValidationResult,
   type Business,
   type BusinessInvitationRecord,
   type BusinessMemberRecord,
@@ -7356,6 +7366,42 @@ export const demoStore = {
     const business = state.businesses.find((b) => b.id === businessId);
     if (!business) throw new Error('Business not found in Demo Workspace.');
 
+    const exportedAt = nowIso();
+    const quotations = state.quotations.filter((q) => q.businessId === businessId);
+    const invoices = state.invoices.filter((i) => i.businessId === businessId);
+    const purchaseBills = state.purchaseBills.filter((b) => b.businessId === businessId);
+
+    // Derive normalized documentTaxLines with deterministic unique IDs for referential checks
+    const documentTaxLines = [
+      ...quotations.flatMap((q) =>
+        (q.taxLines ?? []).map((tl, idx) => ({
+          id: `${q.id}:quotation:${idx}:${tl.taxRateId ?? tl.taxName}`,
+          businessId,
+          documentType: 'quotation',
+          documentId: q.id,
+          ...tl,
+        })),
+      ),
+      ...invoices.flatMap((inv) =>
+        (inv.taxLines ?? []).map((tl, idx) => ({
+          id: `${inv.id}:invoice:${idx}:${tl.taxRateId ?? tl.taxName}`,
+          businessId,
+          documentType: 'invoice',
+          documentId: inv.id,
+          ...tl,
+        })),
+      ),
+      ...purchaseBills.flatMap((pb) =>
+        (pb.taxLines ?? []).map((tl, idx) => ({
+          id: `${pb.id}:purchase_bill:${idx}:${tl.taxRateId ?? tl.taxName}`,
+          businessId,
+          documentType: 'purchase_bill',
+          documentId: pb.id,
+          ...tl,
+        })),
+      ),
+    ];
+
     const datasets: Record<string, unknown[]> = {
       businessSettings: state.settings.filter((s) => s.businessId === businessId),
       businessModules: state.modules.filter((m) => m.businessId === businessId),
@@ -7378,13 +7424,15 @@ export const demoStore = {
           })),
         ),
       salespeople: state.salespeople.filter((s) => s.businessId === businessId),
-      quotations: state.quotations.filter((q) => q.businessId === businessId),
-      invoices: state.invoices.filter((i) => i.businessId === businessId),
+      quotations,
+      invoices,
+      documentTaxLines,
+      documentVersions: [],
       documentFiles: state.documentFiles.filter((f) => f.businessId === businessId),
       payments: state.payments.filter((p) => p.businessId === businessId),
       paymentRefunds: state.paymentRefunds.filter((r) => r.businessId === businessId),
       creditNotes: state.creditNotes.filter((c) => c.businessId === businessId),
-      purchaseBills: state.purchaseBills.filter((b) => b.businessId === businessId),
+      purchaseBills,
       vendorPayments: state.vendorPayments.filter((vp) => vp.businessId === businessId),
       vendorPaymentRefunds: state.vendorPaymentRefunds.filter((vr) => vr.businessId === businessId),
       expenses: state.expenses.filter((e) => e.businessId === businessId),
@@ -7396,6 +7444,8 @@ export const demoStore = {
       projectCosts: state.projectCosts.filter((pc) => pc.businessId === businessId),
       projectExpenses: state.projectExpenses.filter((pe) => pe.businessId === businessId),
       projectDocuments: state.projectDocuments.filter((pd) => pd.businessId === businessId),
+      savedFilters: (state.savedFilters ?? []).filter((sf) => sf.businessId === businessId),
+      notifications: (state.notifications ?? []).filter((n) => n.businessId === businessId),
       memberships: state.memberships.filter((m) => m.businessId === businessId),
       invitations: state.invitations.filter((i) => i.businessId === businessId),
       rolePermissions: state.rolePermissions.filter((r) => r.businessId === businessId),
@@ -7442,13 +7492,45 @@ export const demoStore = {
       totalRecords += rows.length;
     }
 
-    const canonicalPayload = JSON.stringify({
-      formatVersion: 'openbiz-backup-v1',
+    const checksumSha256 = await computeBackupChecksumSha256({
+      formatVersion: BACKUP_FORMAT_VERSION,
       businessId: business.id,
       datasets,
       storageManifest,
     });
-    const checksumSha256 = await computeSha256Hex(canonicalPayload);
+
+    const metadata: BackupMetadata = {
+      appVersion: BACKUP_APP_VERSION,
+      schemaVersion: BACKUP_SCHEMA_VERSION,
+      migrationCount: BACKUP_MIGRATION_COUNT,
+      consistencyMode: 'single_state_snapshot',
+      businessId: business.id,
+      exportedAt,
+      tableCount: Object.keys(datasets).length,
+    };
+
+    const snapshotDatasets = structuredClone(datasets);
+    const snapshotStorageManifest = structuredClone(storageManifest);
+
+    const bundle: BackupExportBundle = {
+      formatVersion: BACKUP_FORMAT_VERSION,
+      mode: 'demo',
+      exportedAt,
+      business: structuredClone(business),
+      datasets: snapshotDatasets,
+      storageManifest: snapshotStorageManifest,
+      metadata,
+      verification: {
+        checksumSha256,
+        recordCounts,
+        totalRecords,
+      },
+    };
+
+    const validation = await validateBackupBundle(bundle, { requireMetadata: true });
+    if (!validation.valid) {
+      throw new Error(`Demo backup failed integrity validation: ${validation.errors.slice(0, 3).join(' | ')}`);
+    }
 
     appendAudit(
       state,
@@ -7456,46 +7538,151 @@ export const demoStore = {
       'export_business_backup',
       'businesses',
       businessId,
-      `Exported full JSON backup (${totalRecords} records, SHA-256 ${checksumSha256.slice(0, 12)})`,
+      `Exported verified JSON backup (${totalRecords} records, SHA-256 ${checksumSha256.slice(0, 12)})`,
     );
     writeState(state);
 
-    return {
-      formatVersion: 'openbiz-backup-v1',
-      mode: 'demo',
-      exportedAt: nowIso(),
-      business,
-      datasets,
-      storageManifest,
-      verification: {
-        checksumSha256,
-        recordCounts,
-        totalRecords,
-      },
-    };
+    return bundle;
   },
 
-  async verifyBusinessBackupBundle(bundle: BackupExportBundle): Promise<{
-    valid: boolean;
-    expectedSha256: string;
-    actualSha256: string;
-    recordCountsMatch: boolean;
-  }> {
-    const canonicalPayload = JSON.stringify({
-      formatVersion: bundle.formatVersion,
-      businessId: bundle.business.id,
-      datasets: bundle.datasets,
-      storageManifest: bundle.storageManifest,
-    });
-    const actualSha256 = await computeSha256Hex(canonicalPayload);
-    const recordCountsMatch = Object.entries(bundle.datasets).every(
-      ([k, rows]) => Array.isArray(rows) && bundle.verification.recordCounts[k] === rows.length,
+  async verifyBusinessBackupBundle(bundle: BackupExportBundle): Promise<BackupValidationResult> {
+    return validateBackupBundle(bundle, { requireMetadata: false });
+  },
+
+  async restoreBusinessBackup(rawBundle: unknown): Promise<BackupRestoreResult> {
+    if (rawBundle && typeof rawBundle === 'object' && (rawBundle as { mode?: unknown }).mode === 'live') {
+      throw new Error(
+        'Cannot restore a Live Supabase backup into the Demo Workspace. Use scripts/restore_verify.sh and pg_restore for Live recovery.',
+      );
+    }
+
+    const validation = await validateBackupBundle(rawBundle, { requireMetadata: false });
+    if (!validation.valid) {
+      throw new Error(`Backup restore aborted — integrity check failed: ${validation.errors.slice(0, 3).join(' | ')}`);
+    }
+
+    const bundle = rawBundle as BackupExportBundle;
+
+    const state = readState();
+    const businessId = bundle.business.id;
+    const existingBiz = state.businesses.find((b) => b.id === businessId);
+    if (existingBiz) {
+      const role = getDemoActorRole(state, businessId);
+      if (role !== 'owner' && role !== 'admin') {
+        throw new Error('Only business Owners or Admins can restore over an existing Demo business.');
+      }
+    }
+
+    const ds = bundle.datasets;
+    const arr = <T,>(key: string): T[] => {
+      const val = ds[key];
+      return Array.isArray(val) ? (structuredClone(val) as T[]) : [];
+    };
+
+    // Detect any storage references that lack embedded binary data in Demo mode
+    const storageWarnings: string[] = [];
+    const restoredAssets = arr<DocumentAsset>('documentAssets');
+    for (const asset of restoredAssets) {
+      if (!asset.previewDataUrl) {
+        storageWarnings.push(`Brand asset "${asset.fileName}" (${asset.storagePath}) has no embedded file data in this backup.`);
+      }
+    }
+    const restoredDocFiles = arr<DocumentFileRecord>('documentFiles');
+    for (const docFile of restoredDocFiles) {
+      storageWarnings.push(`Archived PDF "${docFile.fileName}" (${docFile.storagePath}) stores metadata only; binary PDF must be restored separately in Live Storage.`);
+    }
+    const restoredExpenses = arr<Expense>('expenses');
+    for (const exp of restoredExpenses) {
+      if (exp.receiptStoragePath) {
+        storageWarnings.push(`Expense receipt "${exp.receiptFileName || exp.receiptStoragePath}" requires separate binary Storage restoration.`);
+      }
+    }
+
+    // Build replacement state scoped strictly to bundle.business.id (other Demo businesses remain untouched)
+    const nextState: DemoDatabaseState = structuredClone(state);
+    const keepOther = <T extends { businessId: string }>(list: T[]): T[] =>
+      (list ?? []).filter((row) => row.businessId !== businessId);
+
+    nextState.businesses = [
+      ...nextState.businesses.filter((b) => b.id !== businessId),
+      structuredClone(bundle.business),
+    ];
+    nextState.settings = [...keepOther(nextState.settings), ...arr<BusinessSettings>('businessSettings')];
+    nextState.modules = [...keepOther(nextState.modules), ...arr<BusinessModule>('businessModules')];
+    nextState.taxRates = [...keepOther(nextState.taxRates), ...arr<TaxRate>('taxRates')];
+    nextState.sequences = [...keepOther(nextState.sequences), ...arr<DocumentSequence>('documentSequences')];
+    nextState.templates = [...keepOther(nextState.templates), ...arr<DocumentTemplate>('documentTemplates')];
+    nextState.assets = [...keepOther(nextState.assets), ...restoredAssets];
+    nextState.categories = [...keepOther(nextState.categories), ...arr<ProductCategory>('productCategories')];
+    nextState.expenseCategories = [...keepOther(nextState.expenseCategories), ...arr<ExpenseCategory>('expenseCategories')];
+    nextState.units = [...keepOther(nextState.units), ...arr<Unit>('units')];
+    nextState.parties = [...keepOther(nextState.parties), ...arr<Party>('parties')];
+    nextState.products = [...keepOther(nextState.products), ...arr<Product>('products')];
+    nextState.salespeople = [...keepOther(nextState.salespeople), ...arr<Salesperson>('salespeople')];
+    nextState.quotations = [...keepOther(nextState.quotations), ...arr<Quotation>('quotations')];
+    nextState.invoices = [...keepOther(nextState.invoices), ...arr<Invoice>('invoices')];
+    nextState.documentFiles = [...keepOther(nextState.documentFiles), ...restoredDocFiles];
+    nextState.payments = [...keepOther(nextState.payments), ...arr<CustomerPayment>('payments')];
+    nextState.paymentRefunds = [...keepOther(nextState.paymentRefunds), ...arr<PaymentRefund>('paymentRefunds')];
+    nextState.creditNotes = [...keepOther(nextState.creditNotes), ...arr<CreditNote>('creditNotes')];
+    nextState.purchaseBills = [...keepOther(nextState.purchaseBills), ...arr<PurchaseBill>('purchaseBills')];
+    nextState.vendorPayments = [...keepOther(nextState.vendorPayments), ...arr<VendorPayment>('vendorPayments')];
+    nextState.vendorPaymentRefunds = [...keepOther(nextState.vendorPaymentRefunds), ...arr<VendorPaymentRefund>('vendorPaymentRefunds')];
+    nextState.expenses = [...keepOther(nextState.expenses), ...restoredExpenses];
+    nextState.dailyExpenseRegisters = [
+      ...keepOther(nextState.dailyExpenseRegisters ?? []),
+      ...arr<DailyExpenseRegister>('dailyExpenseRegisters'),
+    ];
+    nextState.projects = [...keepOther(nextState.projects), ...arr<Project>('projects')];
+    nextState.projectInvoices = [...keepOther(nextState.projectInvoices), ...arr<ProjectInvoiceLink>('projectInvoices')];
+    nextState.projectMilestones = [
+      ...keepOther(nextState.projectMilestones ?? []),
+      ...arr<ProjectMilestone>('projectMilestones'),
+    ];
+    nextState.projectMilestoneInvoices = [
+      ...keepOther(nextState.projectMilestoneInvoices ?? []),
+      ...arr<ProjectMilestoneInvoiceLink>('projectMilestoneInvoices'),
+    ];
+    nextState.projectCosts = [...keepOther(nextState.projectCosts), ...arr<ProjectCost>('projectCosts')];
+    nextState.projectExpenses = [...keepOther(nextState.projectExpenses), ...arr<ProjectExpenseLink>('projectExpenses')];
+    nextState.projectDocuments = [...keepOther(nextState.projectDocuments), ...arr<ProjectDocumentRecord>('projectDocuments')];
+    nextState.savedFilters = [
+      ...keepOther(nextState.savedFilters ?? []),
+      ...arr<SavedFilter>('savedFilters'),
+    ];
+    nextState.notifications = [
+      ...keepOther(nextState.notifications ?? []),
+      ...arr<AppNotification>('notifications'),
+    ];
+    nextState.memberships = [...keepOther(nextState.memberships), ...arr<BusinessMemberRecord>('memberships')];
+    nextState.invitations = [...keepOther(nextState.invitations), ...arr<BusinessInvitationRecord>('invitations')];
+    nextState.rolePermissions = [...keepOther(nextState.rolePermissions), ...arr<RolePermissionRule>('rolePermissions')];
+    nextState.auditLogs = [...keepOther(nextState.auditLogs), ...arr<AuditLogEntry>('auditLogs')];
+
+    // Hydrate safely to fill any defaults absent in older legacy backups without overwriting restored records
+    const hydratedNext = hydrateStageDefaults(nextState);
+    if (!hydratedNext.demoActorRoleByBusiness[businessId]) {
+      hydratedNext.demoActorRoleByBusiness[businessId] = 'owner';
+    }
+
+    appendAudit(
+      hydratedNext,
+      businessId,
+      'restore_business_backup',
+      'businesses',
+      businessId,
+      `Restored verified Demo backup (${bundle.verification.totalRecords} records, SHA-256 ${bundle.verification.checksumSha256.slice(0, 12)})`,
     );
+    writeState(hydratedNext);
+
     return {
-      valid: actualSha256 === bundle.verification.checksumSha256 && recordCountsMatch,
-      expectedSha256: bundle.verification.checksumSha256,
-      actualSha256,
-      recordCountsMatch,
+      businessId,
+      businessName: bundle.business.name,
+      restoredRecords: bundle.verification.totalRecords,
+      restoredDatasets: Object.keys(bundle.datasets).length,
+      storageReferences: bundle.storageManifest.length,
+      storageWarnings,
+      validation,
     };
   },
 };

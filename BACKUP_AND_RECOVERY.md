@@ -1,93 +1,235 @@
-# Backup and Recovery Runbook
+# Backup and Recovery Runbook (Version 1 — Migrations 001–018)
+
+> **Verification Status Disclaimer**
+> Automated backup, validation, pagination-failure, and Demo-mode restore tests pass inside this repository. **Live PostgreSQL `pg_dump`/`pg_restore`, Supabase Storage mirroring, and Auth recovery have NOT yet been executed against a real production/staging Supabase project from this environment.** Do not treat Live disaster recovery as operationally proven until you run a full recovery drill against an isolated Supabase test project.
+
+---
 
 ## Overview
 
-OpenBiz Manager protects your accounting and operational records through two complementary backup layers:
+OpenBiz Manager supports two complementary backup layers covering all **52 business-owned tables** introduced across `supabase/migrations/001` through `018`:
 
-1. **In-App Business JSON Backup + SHA-256 Checksum Verification** (self-service per business from **Settings → Audit Log & Backup**)
-2. **Logical PostgreSQL `pg_dump` / `pg_restore` + Storage Mirroring** (full database & private file recovery for administrators)
+1. **In-App Business JSON Backup + Integrity Verification** (**Settings → Audit Log & Backup**)
+   - **Live Mode**: Calls `GET /api/businesses/:businessId/backup-export` using the signed-in Owner/Admin Bearer JWT (enforces PostgreSQL RLS; **never** uses `SUPABASE_SERVICE_ROLE_KEY`). Fetches every parent and child table flatly via deterministic pagination (`id ASC`) with zero fixed row limits, validates metadata/counts/IDs/foreign keys/storage manifest/SHA-256 before returning HTTP 200, and fails loudly if any query errors or returns inconsistent counts.
+   - **Demo Mode**: Exports the selected Demo business from IndexedDB (`openbiz_demo_db`) as a single in-memory snapshot with full validation. Also supports validated **Demo-only** restore scoped strictly to the target business ID (other Demo businesses stay untouched).
+2. **Logical PostgreSQL `pg_dump` / `pg_restore` + Private Storage Mirroring** (authoritative full-instance recovery for administrators)
+   - `scripts/backup_db.sh` creates a compressed custom-format dump of the `public` schema inside a consistent PostgreSQL MVCC snapshot, verifies archive readability with `pg_restore --list`, and writes a mandatory `.sha256` checksum.
+   - `scripts/backup_storage.mjs` backs up, verifies (offline or remote), and restores objects from all three private Storage buckets without ever making them public.
 
 > **Important Supabase Free-Tier Caveat**
-> Supabase Free Tier projects do **not** include automated daily snapshots or Point-in-Time Recovery (PITR). If you run OpenBiz Manager on a free-tier project, **scheduled logical database backups (`pg_dump`) and private Storage bucket backups are your responsibility**.
+> Supabase Free Tier projects do **not** include automated daily snapshots or Point-in-Time Recovery (PITR). Scheduled `pg_dump` backups and private Storage backups are your responsibility.
+
+### Snapshot Consistency Limitation (Live JSON Export vs `pg_dump`)
+- **Live JSON export (`backup-export`)** uses sequential paginated HTTP/PostgREST reads (`consistencyMode: "sequential_paginated_read"`). It detects mid-export row-count changes and missing parent rows, **but HTTP pagination cannot guarantee a single multi-table MVCC database snapshot**. Run Live JSON exports during quiet windows.
+- **`pg_dump` (`scripts/backup_db.sh`)** runs inside a single PostgreSQL repeatable-read snapshot transaction and is the **authoritative** backup method for Live production disaster recovery.
 
 ---
 
-## 1. Manual Business JSON Backup (In-App)
+## 1. Preparing a Clean Supabase Project
 
-Authorized `owner` and `admin` users can export a single business snapshot as a verified JSON bundle (`openbiz-backup-v1`) directly from **Settings → Audit Log & Backup → Backup & Integrity Verification**:
-
-- **Live Mode**: Calls `GET /api/businesses/:businessId/backup-export` with the signed-in user's Bearer JWT (enforcing PostgreSQL RLS — never `SUPABASE_SERVICE_ROLE_KEY`).
-- **Demo Mode**: Exports the selected Demo business cleanly from IndexedDB (`openbiz_demo_db`) without mixing other businesses.
-- **Checksum Verification**: Every bundle computes a canonical **SHA-256** digest (`checksumSha256`) over its metadata, record counts, storage manifest, and business data payload. Use **Verify Backup File Checksum** in the UI to detect truncation or tampering before archiving or restoring data.
-
-*Note*: The JSON bundle records a `storageManifest` listing paths in private buckets (`business-assets`, `document-pdfs`, `expense-receipts`), while binary files themselves must be backed up separately via Storage download/sync.
+1. Create a fresh, isolated Supabase project (staging or recovery target).
+2. Record the new **Project URL**, **Anon Key**, and **Database Connection String** (`SUPABASE_DB_URL`) in a password manager — never commit them to Git.
+3. Verify that **Storage** is enabled and confirm you have PostgreSQL client tools (`pg_dump`, `pg_restore`, `psql`) and Node.js >= 22.18 installed locally for CLI scripts.
+4. Keep **all** Storage buckets private.
 
 ---
 
-## 2. Automated Logical PostgreSQL Backup (`pg_dump`)
+## 2. Applying Migrations `001`–`018` in Order
 
-Use `scripts/backup_db.sh` (or run `pg_dump` directly) against your Supabase PostgreSQL connection string (`SUPABASE_DB_URL`):
+Apply the full forward-only migration sequence cleanly (never edit existing migration files `001`–`018`):
 
+1. `001_stage1_extensions_and_helpers.sql`
+2. `002_stage1_business_and_config.sql`
+3. `003_stage1_master_records.sql`
+4. `004_stage1_rls_and_functions.sql`
+5. `005_stage2_sales_documents.sql`
+6. `006_stage2_rls_and_functions.sql`
+7. `007_stage3_payments_purchases_expenses.sql`
+8. `008_stage3_rls_and_functions.sql`
+9. `009_stage2_unregistered_clients_and_branding.sql`
+10. `010_stage4_projects_and_reports.sql`
+11. `011_stage5_search_and_reporting.sql`
+12. `012_stage6_rbac_audit_and_backup.sql`
+13. `013_final_upgrade_multitax_and_onetime_payments.sql`
+14. `014_sandbox_financial_consistency_and_dashboard.sql`
+15. `015_invoice_initial_payment_and_atomic_issue.sql`
+16. `016_project_contracts_and_billing_milestones.sql`
+17. `017_project_one_time_recipient_snapshot.sql`
+18. `018_daily_expense_registers.sql`
+
+```bash
+supabase link --project-ref <target-project-ref>
+supabase db push
+```
+
+*(Migration `004` automatically provisions the three private buckets: `business-assets`, `document-pdfs`, and `expense-receipts` with RLS policies scoped by `{business_id}/...`.)*
+
+---
+
+## 3. Configuring Environment Variables Safely
+
+Copy `.env.example` to `.env` locally (never commit `.env` or dump files):
+
+- **Application runtime (`VITE_*` safe for browser bundle)**
+  - `VITE_SUPABASE_URL` — Supabase project URL
+  - `VITE_SUPABASE_ANON_KEY` — public anon key (strictly subject to RLS)
+  - `PORT=3000`, `NODE_ENV=production`, `APP_URL=<your-app-url>`
+- **Admin/CLI backup scripts ONLY (never prefixed with `VITE_`, never imported by browser or `server.ts`)**
+  - `SUPABASE_DB_URL` — PostgreSQL connection string for `scripts/backup_db.sh`
+  - `RESTORE_DB_URL` — isolated staging/target DB connection string for `scripts/restore_verify.sh`
+  - `SUPABASE_SERVICE_ROLE_KEY` — optional CLI secret used **only** by `scripts/backup_storage.mjs` for private bucket mirroring/restoration
+
+---
+
+## 4. Restoring Business Database Records (`pg_dump` / `pg_restore`)
+
+### Creating a Live Database Backup
 ```bash
 export SUPABASE_DB_URL="postgresql://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=require"
 ./scripts/backup_db.sh ./backups
 ```
+Creates `openbiz_<timestamp>.dump` + `openbiz_<timestamp>.dump.sha256` and confirms readability with `pg_restore --list`.
 
-This creates a compressed custom-format dump (`openbiz_<timestamp>.dump`) plus a `.sha256` checksum file using:
-
+### Restoring to an Isolated Target Database
 ```bash
-pg_dump \
-  --format=custom \
-  --no-owner \
-  --no-privileges \
-  --schema=public \
-  --file="$OUT_FILE" \
-  "$SUPABASE_DB_URL"
+export RESTORE_DB_URL="postgresql://postgres:<password>@<target-host>:5432/postgres?sslmode=require"
+./scripts/restore_verify.sh ./backups/openbiz_YYYYMMDD_HHMMSS.dump
 ```
+`restore_verify.sh`:
+1. Verifies the `.sha256` checksum (fails if missing unless `--allow-no-checksum` is explicitly passed).
+2. Checks `pg_restore --list` readability.
+3. Restores into `RESTORE_DB_URL` with `--exit-on-error --no-owner --no-privileges`.
+4. Confirms **all 53 public application tables** (`businesses` + 52 business-owned tables from migrations `001`–`018`) exist with `rowsecurity = true`.
+5. Prints row counts across financial, daily-expense, project/milestone, RBAC, and audit tables.
+6. Runs orphan foreign-key checks across `daily_expense_registers`, `project_milestones`, `project_milestone_invoices`, and `payment_allocations`.
 
-### Recommended Cadence & Storage
-- **Daily** `pg_dump` for active businesses; **weekly** minimum for low-volume instances.
-- Store `.dump` and `.sha256` files in encrypted off-site storage (never commit dumps into Git).
+> **WARNING**: `restore_verify.sh` passes `--clean --if-exists` to `pg_restore`. Never point `RESTORE_DB_URL` at an active production database!
 
 ---
 
-## 3. Private Storage Bucket Backup
+## 5. Private Storage Asset Backup & Recovery
 
-Back up objects inside these three private buckets (`supabase/migrations/004_stage1_rls_and_functions.sql` & `007`/`009`):
-1. `business-assets` (logos, letterheads, transparent PNG stamps, signatures)
-2. `document-pdfs` (archived server-generated quotation/invoice PDFs)
-3. `expense-receipts` (expense supporting receipts)
+OpenBiz Manager stores private business files under `{business_id}/...` inside three **private** Supabase Storage buckets:
+1. `business-assets` — logos, letterheads, transparent PNG e-stamps, signatures.
+2. `document-pdfs` — archived server-generated quotation/invoice PDFs.
+3. `expense-receipts` — uploaded expense receipt attachments.
 
-All objects are stored under `{business_id}/...`. Mirror these buckets with Supabase CLI / S3-compatible sync on the same schedule as `pg_dump`.
+*(Note: `project_documents` stores metadata and an optional `storage_path`, but migrations `001`–`018` do not yet provision a separate bucket for project attachments.)*
+
+**Never make private buckets public to simplify backup or recovery.**
+
+### Back Up Private Buckets
+```bash
+export SUPABASE_URL="https://<source-project-ref>.supabase.co"
+export SUPABASE_SERVICE_ROLE_KEY="<source-service-role-key>"
+node scripts/backup_storage.mjs --mode=backup --dir=./backups/storage
+```
+*(Optional: add `--business-id=<uuid>` to back up a single business.)* Writes all files and SHA-256 digests into `./backups/storage/storage_manifest.json`.
+
+### Verify Archive Offline Against a JSON Backup Bundle
+```bash
+unset SUPABASE_SERVICE_ROLE_KEY
+node scripts/backup_storage.mjs --mode=verify --dir=./backups/storage --bundle=./backups/openbiz-backup.json
+```
+
+### Restore Private Buckets & Verify Every DB Asset Reference
+```bash
+export SUPABASE_URL="https://<target-project-ref>.supabase.co"
+export SUPABASE_SERVICE_ROLE_KEY="<target-service-role-key>"
+node scripts/backup_storage.mjs --mode=restore --dir=./backups/storage --bundle=./backups/openbiz-backup.json
+```
+After uploading, the script re-checks every entry in the JSON backup's `storageManifest` against target Supabase Storage and fails loudly if any referenced logo, letterhead, stamp, signature, PDF, or receipt is missing.
 
 ---
 
-## 4. Disaster Recovery & Clean-Instance Restore Procedure
+## 6. Authentication Users, Memberships & Employee Recovery
 
-Test your backups periodically against a **clean staging/scratch database** using `scripts/restore_verify.sh`:
+**`pg_dump --schema=public` does NOT back up Supabase Auth user accounts (`auth.users`, `auth.identities`, passwords, MFA factors, or active sessions).**
 
-```bash
-export RESTORE_DB_URL="postgresql://postgres:<password>@localhost:5432/openbiz_restore_test"
-./scripts/restore_verify.sh ./backups/openbiz_20261215_070000.dump
-```
+- **Never** export passwords, password hashes, access tokens, refresh tokens, or service-role keys into ordinary business JSON backups (OpenBiz backup validation actively rejects bundles containing any of those fields).
+- **What IS preserved in OpenBiz backups**:
+  - `business_memberships` (`user_id`, `role_key`, `status`, business link)
+  - `role_permissions` (per-role permission matrix)
+  - `business_invitations` (pending/accepted/revoked email invitations)
+  - `audit_logs` (actor IDs and historical actions)
+- **How to recover Auth accounts on a clean Supabase project**:
+  1. **Preferred (platform-level)**: Use Supabase's native project backups / PITR if available on your plan to preserve `auth.users` UUIDs intact.
+  2. **Clean-project manual re-provisioning**:
+     - Create/invite each employee user in Supabase Auth (or let users register with their original email addresses).
+     - **Important**: On a fresh project, newly created Auth users receive **new UUIDs**. Map each old `business_memberships.user_id` to the user's new `auth.users.id` (verified by owner email matching) inside a controlled administrative SQL transaction before granting access.
+     - Re-send any pending invitations from **Settings → Team & Permissions**.
+     - Owners/Admins should confirm the `employee_rbac` module state and review the role permission matrix immediately after access restoration.
 
-### Manual Step-by-Step Recovery Checklist
-1. **Verify Dump Checksum**:
-   ```bash
-   sha256sum -c openbiz_YYYYMMDD_HHMMSS.dump.sha256
-   ```
-2. **Prepare Clean Target Database**:
-   - Provision a fresh PostgreSQL / Supabase project and apply migrations `001` through `013` (or restore into an empty `public` schema after enabling required extensions from `001_stage1_extensions_and_helpers.sql`).
-3. **Restore Data**:
-   ```bash
-   pg_restore --clean --if-exists --no-owner --no-privileges --dbname="$TARGET_DB_URL" openbiz_YYYYMMDD_HHMMSS.dump
-   ```
-4. **Verify Schema, RLS & Row Counts**:
-   - Confirm `pg_tables` shows `rowsecurity = true` on `businesses`, `quotations`, `invoices`, `payments`, `purchase_bills`, `expenses`, `projects`, `role_permissions`, `business_invitations`, and `audit_logs`.
-   - Spot-check business totals (`businesses`, `invoices`, `payments`, `audit_logs`).
-5. **Restore Private Storage Objects & Environment Variables**:
-   - Re-upload mirrored `{business_id}/...` objects to `business-assets`, `document-pdfs`, and `expense-receipts`.
-   - Point `.env` (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`) to the recovered project and restart the server.
-6. **Post-Restore Application Sanity Check**:
-   - Verify `GET /api/health` returns `{"ok":true,"stage":6,...}`.
-   - Sign in as the business owner, run **Verify Backup File Checksum** against your latest JSON bundle, and confirm branding previews and PDF exports render cleanly.
+---
+
+## 7. Verifying Restored Record Counts & Relationships
+
+1. Compare the table counts printed by `scripts/restore_verify.sh` against your latest pre-disaster JSON backup manifest (`verification.recordCounts` and `metadata.childRecordCounts`).
+2. Confirm `invoices`, `quotations`, `purchase_bills`, `payments`, `payment_refunds`, `credit_notes`, `expenses`, `daily_expense_registers`, `projects`, `project_milestones`, `project_milestone_invoices`, `document_tax_lines`, and `document_versions` match expected totals.
+3. Confirm `v_invoice_balances`, `v_purchase_bill_balances`, and `v_project_profitability` return consistent derived totals (no orphaned allocations or missing parents).
+4. Verify every `document_assets` row (logo, letterhead, e-stamp, signature) resolves in `business-assets` using `scripts/backup_storage.mjs --mode=verify --bundle=<backup.json>`.
+
+---
+
+## 8. Post-Recovery Login & Access Permission Testing
+
+1. Verify `GET /api/health` returns `{"ok":true,"service":"openbiz-manager","stage":6,"supabaseConfigured":true}`.
+2. Sign in as the **Owner** account and verify:
+   - Dashboard KPIs, Receivables, Payables, Expenses (including Daily Registers), and Projects match pre-backup figures.
+   - Branding assets (logo, letterhead, signature, e-stamp) render in Print Preview and server-generated A4 PDF download.
+   - Existing issued invoices keep immutable snapshots and payment summaries.
+   - Export a fresh **Business Backup (JSON)** from **Settings → Audit Log & Backup** and verify it passes integrity validation.
+3. Sign in as a **restricted employee role** (e.g., Viewer or Salesperson) and verify:
+   - Unauthorized modules/writes are blocked by both UI and PostgreSQL RLS.
+   - Cross-business data remains completely isolated.
+   - Audit log viewer respects `audit.read` permission.
+
+---
+
+## 9. Demo-Mode Backup & Restore
+
+Demo Mode stores all workspaces locally in browser IndexedDB (`openbiz_demo_db`).
+
+- **Backup**: Open **Settings → Audit Log & Backup → Export Business Backup (JSON)**. OpenBiz validates metadata, counts, unique IDs, foreign keys, storage manifest, and SHA-256 before downloading.
+- **Verify**: Click **Verify Backup JSON** and select the file. Validation checks checksum, metadata, all required datasets, bidirectional record counts, unique IDs, tenant isolation, foreign keys, secret-leak guard, and storage manifest completeness.
+- **Restore**: Click **Restore Demo Backup** (Demo mode only), review the confirmation dialog (business ID, timestamp, SHA-256, and any storage warnings), and confirm.
+  - Restores **only** that business ID in IndexedDB — other Demo businesses remain untouched.
+  - Refuses tampered files, broken foreign keys, missing datasets, or Live-mode backups.
+  - Appends a `restore_business_backup` audit log entry.
+  - Supports legacy `openbiz-backup-v1` Demo bundles (missing newer optional arrays are hydrated cleanly without losing data).
+
+---
+
+## 10. Live-Mode Backup & Restore Summary
+
+- **Automated / Scheduled (Recommended)**:
+  - Daily `scripts/backup_db.sh` (`pg_dump --schema=public` + `.sha256`).
+  - Daily `scripts/backup_storage.mjs --mode=backup` (private buckets + SHA-256 manifest).
+  - Encrypt dumps and storage archives at rest in off-site storage. Never commit backups into Git.
+- **Self-Service Per-Business Snapshot**:
+  - **Settings → Audit Log & Backup → Export Business Backup (JSON)** (Owner/Admin JWT + RLS, zero service-role key).
+  - Browser-based restore is intentionally **disabled** in Live mode to prevent unsafe partial overwrites. Use `scripts/restore_verify.sh` + `pg_restore` + `scripts/backup_storage.mjs --mode=restore`.
+
+---
+
+## 11. What Cannot Be Recovered Automatically
+
+- **Supabase Auth credentials & sessions**: passwords, password hashes, MFA enrollments, OAuth tokens, active refresh tokens.
+- **Active environment secrets**: `.env` values (`SUPABASE_DB_URL`, `SUPABASE_SERVICE_ROLE_KEY`, anon keys).
+- **Binary files omitted from JSON backups**: JSON exports store only `storageManifest` references for `business-assets`, `document-pdfs`, and `expense-receipts`. Without a matching Storage backup, database references remain orphaned.
+- **Changes made after the last backup timestamp** on projects without PITR.
+- **Live `document_versions` history inside Demo backups**: Demo mode does not persist a separate `document_versions` table (`documentVersions` exports as `[]` in Demo mode, while Live exports all rows from `public.document_versions`).
+- **Project attachments (`project_documents`)**: metadata is backed up, but migrations `001`–`018` do not yet define a dedicated Storage bucket for project file binaries.
+
+---
+
+## 12. Periodic Recovery Drill Checklist
+
+Run quarterly (or before any major release):
+1. Take a fresh DB dump (`scripts/backup_db.sh`), private Storage archive (`scripts/backup_storage.mjs --mode=backup`), and one in-app JSON backup.
+2. Verify offline checksums (`sha256sum -c` and `scripts/backup_storage.mjs --mode=verify --bundle=...`).
+3. Spin up an **isolated** staging PostgreSQL / Supabase instance and apply migrations `001`–`018`.
+4. Run `scripts/restore_verify.sh` against the isolated DB and confirm all 53 tables, RLS flags, row counts, and orphan FK checks pass.
+5. Restore private Storage into the staging project and re-verify every DB asset reference.
+6. Provision a test Owner user and one restricted role user, map memberships, sign in, and confirm invoices, payments, daily expenses, projects/milestones, branding assets, PDFs, and RBAC restrictions work properly.
+7. Record the drill date, dump checksum, restored row counts, recovery duration, and issues found — then tear down the temporary staging database.

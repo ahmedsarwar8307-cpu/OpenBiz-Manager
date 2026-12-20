@@ -1,6 +1,6 @@
 import Decimal from 'decimal.js';
 import { getEffectiveDecimalPlaces } from '../lib/currency';
-import { computeSha256Hex } from '../lib/rbac';
+import { validateBackupBundle } from '../lib/backup';
 import {
   calculateDocumentTotals,
   calculatePurchaseBillTotals,
@@ -15,6 +15,8 @@ import type {
   AuditLogEntry,
   AuditLogQueryParams,
   BackupExportBundle,
+  BackupRestoreResult,
+  BackupValidationResult,
   Business,
   BusinessInvitationRecord,
   BusinessMemberRecord,
@@ -1095,6 +1097,8 @@ export function createRepository(mode: WorkspaceMode) {
       exportBusinessBackup: async (businessId: string) => demoStore.exportBusinessBackup(businessId),
       verifyBusinessBackupBundle: async (bundle: BackupExportBundle) =>
         demoStore.verifyBusinessBackupBundle(bundle),
+      restoreBusinessBackup: async (bundle: BackupExportBundle) =>
+        demoStore.restoreBusinessBackup(bundle),
     };
   }
 
@@ -4857,31 +4861,24 @@ export function createRepository(mode: WorkspaceMode) {
         const errBody = await res.json().catch(() => ({ error: 'Failed to export business backup.' }));
         throw new Error(errBody.error || 'Failed to export business backup.');
       }
-      return (await res.json()) as BackupExportBundle;
+      const bundle = (await res.json()) as BackupExportBundle;
+      const validation = await validateBackupBundle(bundle, { requireMetadata: true });
+      if (!validation.valid) {
+        throw new Error(
+          `Downloaded backup failed integrity validation: ${validation.errors.slice(0, 3).join(' | ')}`,
+        );
+      }
+      return bundle;
     },
 
-    async verifyBusinessBackupBundle(bundle: BackupExportBundle): Promise<{
-      valid: boolean;
-      expectedSha256: string;
-      actualSha256: string;
-      recordCountsMatch: boolean;
-    }> {
-      const canonicalPayload = JSON.stringify({
-        formatVersion: bundle.formatVersion,
-        businessId: bundle.business.id,
-        datasets: bundle.datasets,
-        storageManifest: bundle.storageManifest,
-      });
-      const actualSha256 = await computeSha256Hex(canonicalPayload);
-      const recordCountsMatch = Object.entries(bundle.datasets).every(
-        ([k, rows]) => Array.isArray(rows) && bundle.verification.recordCounts[k] === rows.length,
+    async verifyBusinessBackupBundle(bundle: BackupExportBundle): Promise<BackupValidationResult> {
+      return validateBackupBundle(bundle, { requireMetadata: false });
+    },
+
+    async restoreBusinessBackup(_bundle: BackupExportBundle): Promise<BackupRestoreResult> {
+      throw new Error(
+        'Live mode backups cannot be restored from the browser. Use scripts/restore_verify.sh, pg_restore, and scripts/backup_storage.mjs as documented in BACKUP_AND_RECOVERY.md.',
       );
-      return {
-        valid: actualSha256 === bundle.verification.checksumSha256 && recordCountsMatch,
-        expectedSha256: bundle.verification.checksumSha256,
-        actualSha256,
-        recordCountsMatch,
-      };
     },
   };
 }
