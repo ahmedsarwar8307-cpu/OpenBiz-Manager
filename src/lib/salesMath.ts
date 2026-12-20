@@ -1070,6 +1070,10 @@ export interface SalespersonReportRow {
   collectedBase: string;
   outstandingBase: string;
   estimatedCommissionBase: string;
+  distinctProductsCount: number;
+  totalUnitsSold: string;
+  quotationCount: number;
+  quotedValueBase: string;
 }
 
 export interface CrossModuleTransactionRow {
@@ -1138,11 +1142,16 @@ export interface Stage4BusinessReport {
     activeCount: number;
     attributedInvoicesCount: number;
     revenueExTaxBase: string;
+    taxTotalBase: string;
+    grossInvoicedBase: string;
     collectedBase: string;
+    outstandingBase: string;
     totalCommissionBase: string;
     unassignedInvoicesCount: number;
     unassignedRevenueExTaxBase: string;
     unassignedCollectedBase: string;
+    selectedSalespersonId: string | null;
+    productRows: ProductSalesReportRow[];
     rows: SalespersonReportRow[];
   };
   transactions: {
@@ -1282,6 +1291,10 @@ export function deriveStage4BusinessReport(params: {
       gross: Decimal;
       collected: Decimal;
       due: Decimal;
+      productKeys: Set<string>;
+      unitsSold: Decimal;
+      quotationCount: number;
+      quotedValue: Decimal;
     }
   >();
 
@@ -1299,7 +1312,41 @@ export function deriveStage4BusinessReport(params: {
       gross: new Decimal(0),
       collected: new Decimal(0),
       due: new Decimal(0),
+      productKeys: new Set<string>(),
+      unitsSold: new Decimal(0),
+      quotationCount: 0,
+      quotedValue: new Decimal(0),
     });
+  }
+
+  // Separate quotation activity (non-sale; NEVER added to invoice revenue, commissions, or product sales)
+  for (const qt of params.quotations ?? []) {
+    if (qt.status === 'draft' || qt.status === 'cancelled') continue;
+    if (!qt.salespersonId) continue;
+    if (!inRange(qt.issueDate)) continue;
+    if (filterPartyId && qt.partyId !== filterPartyId) continue;
+    if (filterSalespersonId && qt.salespersonId !== filterSalespersonId) continue;
+    const sp = spMap.get(qt.salespersonId);
+    const spEntry = spAggMap.get(qt.salespersonId) ?? {
+      salespersonId: qt.salespersonId,
+      name: sp?.name || 'Historical Salesperson',
+      email: sp?.email ?? null,
+      isActive: sp?.isActive ?? false,
+      commissionRate: sp?.commissionRate ?? '0',
+      invoiceCount: 0,
+      exTax: new Decimal(0),
+      tax: new Decimal(0),
+      gross: new Decimal(0),
+      collected: new Decimal(0),
+      due: new Decimal(0),
+      productKeys: new Set<string>(),
+      unitsSold: new Decimal(0),
+      quotationCount: 0,
+      quotedValue: new Decimal(0),
+    };
+    spEntry.quotationCount += 1;
+    spEntry.quotedValue = spEntry.quotedValue.plus(new Decimal(qt.baseGrandTotal || 0));
+    spAggMap.set(qt.salespersonId, spEntry);
   }
 
   let unassignedInvoicesCount = 0;
@@ -1408,6 +1455,10 @@ export function deriveStage4BusinessReport(params: {
         gross: new Decimal(0),
         collected: new Decimal(0),
         due: new Decimal(0),
+        productKeys: new Set<string>(),
+        unitsSold: new Decimal(0),
+        quotationCount: 0,
+        quotedValue: new Decimal(0),
       };
       spEntry.invoiceCount += 1;
       spEntry.exTax = spEntry.exTax.plus(invExTax);
@@ -1415,6 +1466,17 @@ export function deriveStage4BusinessReport(params: {
       spEntry.gross = spEntry.gross.plus(invGross);
       spEntry.collected = spEntry.collected.plus(invCollected);
       spEntry.due = spEntry.due.plus(invDue);
+      for (const li of inv.items ?? []) {
+        if (filterProductId && li.productId !== filterProductId) continue;
+        const catalogProd = li.productId ? productMap.get(li.productId) : null;
+        const itemName = catalogProd?.name || li.description;
+        const itemSku = li.sku || catalogProd?.sku || '';
+        const rowKey = li.productId
+          ? `prod:${li.productId}`
+          : `adhoc:${li.itemType}:${itemSku.toLowerCase()}:${itemName.trim().toLowerCase()}`;
+        spEntry.productKeys.add(rowKey);
+        spEntry.unitsSold = spEntry.unitsSold.plus(li.quantity || 0);
+      }
       spAggMap.set(inv.salespersonId, spEntry);
     } else {
       unassignedInvoicesCount += 1;
@@ -1503,10 +1565,14 @@ export function deriveStage4BusinessReport(params: {
 
   let spAttributedInvoices = 0;
   let spRevExTax = new Decimal(0);
+  let spTaxTotal = new Decimal(0);
+  let spGrossTotal = new Decimal(0);
   let spCollected = new Decimal(0);
+  let spOutstanding = new Decimal(0);
   let spCommissionTotal = new Decimal(0);
   const salespersonRows: SalespersonReportRow[] = Array.from(spAggMap.values())
     .filter((s) => {
+      if (filterSalespersonId) return s.salespersonId === filterSalespersonId;
       if (searchLower) {
         const hay = `${s.name} ${s.email || ''}`.toLowerCase();
         if (!hay.includes(searchLower)) return false;
@@ -1518,7 +1584,10 @@ export function deriveStage4BusinessReport(params: {
       const commission = roundCurrency(s.exTax.times(rateDec.div(100)), decimals, roundingMode);
       spAttributedInvoices += s.invoiceCount;
       spRevExTax = spRevExTax.plus(s.exTax);
+      spTaxTotal = spTaxTotal.plus(s.tax);
+      spGrossTotal = spGrossTotal.plus(s.gross);
       spCollected = spCollected.plus(s.collected);
+      spOutstanding = spOutstanding.plus(s.due);
       spCommissionTotal = spCommissionTotal.plus(commission);
       return {
         salespersonId: s.salespersonId,
@@ -1533,6 +1602,10 @@ export function deriveStage4BusinessReport(params: {
         collectedBase: roundToStorageString(s.collected, decimals, roundingMode),
         outstandingBase: roundToStorageString(s.due, decimals, roundingMode),
         estimatedCommissionBase: roundToStorageString(commission, decimals, roundingMode),
+        distinctProductsCount: s.productKeys.size,
+        totalUnitsSold: s.unitsSold.toDecimalPlaces(4).toString(),
+        quotationCount: s.quotationCount,
+        quotedValueBase: roundToStorageString(s.quotedValue, decimals, roundingMode),
       };
     })
     .sort((a, b) => new Decimal(b.revenueExTaxBase).comparedTo(a.revenueExTaxBase));
@@ -2044,11 +2117,16 @@ export function deriveStage4BusinessReport(params: {
       activeCount: (params.salespeople ?? []).filter((s) => s.isActive).length,
       attributedInvoicesCount: spAttributedInvoices,
       revenueExTaxBase: roundToStorageString(spRevExTax, decimals, roundingMode),
+      taxTotalBase: roundToStorageString(spTaxTotal, decimals, roundingMode),
+      grossInvoicedBase: roundToStorageString(spGrossTotal, decimals, roundingMode),
       collectedBase: roundToStorageString(spCollected, decimals, roundingMode),
+      outstandingBase: roundToStorageString(spOutstanding, decimals, roundingMode),
       totalCommissionBase: roundToStorageString(spCommissionTotal, decimals, roundingMode),
       unassignedInvoicesCount,
       unassignedRevenueExTaxBase: roundToStorageString(unassignedRevExTax, decimals, roundingMode),
       unassignedCollectedBase: roundToStorageString(unassignedCollected, decimals, roundingMode),
+      selectedSalespersonId: filterSalespersonId || null,
+      productRows: filterSalespersonId ? topProductRows : [],
       rows: salespersonRows,
     },
     transactions: {

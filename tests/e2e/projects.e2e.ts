@@ -316,8 +316,8 @@ test.describe('Projects Module & Billing Milestones E2E', () => {
     expect(biz0Proj?.isEnabled).toBe(true);
     expect(biz0Proj?.enabledAt).toBeTruthy();
     expect(biz0Proj?.disabledAt).toBeNull();
-    // Other optional modules stay disabled
-    expect(afterIdb.biz0Modules.find((m) => m.moduleKey === 'salespeople')?.isEnabled).toBe(false);
+    // Salespeople untouched old-default upgrades in Demo; other optional modules stay disabled
+    expect(afterIdb.biz0Modules.find((m) => m.moduleKey === 'salespeople')?.isEnabled).toBe(true);
     expect(afterIdb.biz0Modules.find((m) => m.moduleKey === 'employee_rbac')?.isEnabled).toBe(false);
     // Intentional opt-out on biz1 stays disabled
     if (beforeState.biz1Id) {

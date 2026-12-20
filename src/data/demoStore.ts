@@ -215,14 +215,18 @@ function nowIso(): string {
 }
 
 function buildDefaultModulesForBusiness(businessId: string, createdAt: string): BusinessModule[] {
-  return MODULE_DEFINITIONS.map((def) => ({
-    id: makeId(),
-    businessId,
-    moduleKey: def.key,
-    isEnabled: def.defaultEnabled,
-    enabledAt: def.defaultEnabled ? createdAt : null,
-    disabledAt: null,
-  }));
+  return MODULE_DEFINITIONS.map((def) => {
+    // Enable Salespeople by default in Demo workspaces only (keeps MODULE_DEFINITIONS defaultEnabled = false for Live).
+    const isEnabled = def.key === 'salespeople' ? true : def.defaultEnabled;
+    return {
+      id: makeId(),
+      businessId,
+      moduleKey: def.key,
+      isEnabled,
+      enabledAt: isEnabled ? createdAt : null,
+      disabledAt: null,
+    };
+  });
 }
 
 function buildDefaultSequencesForBusiness(businessId: string): DocumentSequence[] {
@@ -1846,45 +1850,56 @@ export function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState 
     raw.modules = [];
   }
   // Safe, idempotent compatibility fix for existing Demo workspaces:
-  // 1. If a business is missing the 'projects' module entry entirely, insert it enabled once.
-  // 2. If a business has an untouched old-default 'projects' entry created while
-  //    projects.defaultEnabled was false (isEnabled: false, enabledAt: null, disabledAt: null)
-  //    AND there is no 'toggle_module' audit record disabling Projects for that business,
-  //    upgrade it to enabled once.
+  // 1. If a business is missing the 'projects' or 'salespeople' module entry entirely, insert it enabled once.
+  // 2. If a business has an untouched old-default entry created while defaultEnabled was false
+  //    (isEnabled: false, enabledAt: null, disabledAt: null) AND there is no 'toggle_module' audit record
+  //    disabling that module for that business, upgrade it to enabled once (respecting dependencies).
   // 3. NEVER override genuine user opt-outs (disabledAt set, enabledAt previously set, or
-  //    toggle_module audit log present) and NEVER touch other optional modules.
+  //    toggle_module audit log present) and NEVER touch other optional modules (e.g., employee_rbac).
   const auditLogs = Array.isArray(raw.auditLogs) ? raw.auditLogs : [];
+  const demoUpgradeTargets: Array<{ moduleKey: ModuleKey; auditPattern: RegExp; dependsOn: ModuleKey[] }> = [
+    { moduleKey: 'projects', auditPattern: /\bprojects\b/i, dependsOn: [] },
+    { moduleKey: 'salespeople', auditPattern: /\bsalespeople\b/i, dependsOn: ['sales_invoices'] },
+  ];
   for (const biz of raw.businesses ?? []) {
-    const existingProjects = raw.modules.find(
-      (m) => m.businessId === biz.id && m.moduleKey === 'projects',
-    );
-    if (!existingProjects) {
-      raw.modules.push({
-        id: makeId(),
-        businessId: biz.id,
-        moduleKey: 'projects',
-        isEnabled: true,
-        enabledAt: biz.createdAt || nowIso(),
-        disabledAt: null,
+    for (const target of demoUpgradeTargets) {
+      const depsSatisfied = target.dependsOn.every((depKey) => {
+        const depMod = raw.modules.find((m) => m.businessId === biz.id && m.moduleKey === depKey);
+        return depMod ? depMod.isEnabled : true;
       });
-      continue;
-    }
-    if (existingProjects.isEnabled) {
-      continue;
-    }
-    const hasToggleAudit = auditLogs.some(
-      (entry) =>
-        entry.businessId === biz.id &&
-        entry.action === 'toggle_module' &&
-        (entry.entityId === existingProjects.id ||
-          (typeof entry.summary === 'string' && /\bprojects\b/i.test(entry.summary))),
-    );
-    const isUntouchedOldDefault =
-      !existingProjects.enabledAt && !existingProjects.disabledAt && !hasToggleAudit;
-    if (isUntouchedOldDefault) {
-      existingProjects.isEnabled = true;
-      existingProjects.enabledAt = biz.createdAt || nowIso();
-      existingProjects.disabledAt = null;
+      if (!depsSatisfied) continue;
+
+      const existingMod = raw.modules.find(
+        (m) => m.businessId === biz.id && m.moduleKey === target.moduleKey,
+      );
+      if (!existingMod) {
+        raw.modules.push({
+          id: makeId(),
+          businessId: biz.id,
+          moduleKey: target.moduleKey,
+          isEnabled: true,
+          enabledAt: biz.createdAt || nowIso(),
+          disabledAt: null,
+        });
+        continue;
+      }
+      if (existingMod.isEnabled) {
+        continue;
+      }
+      const hasToggleAudit = auditLogs.some(
+        (entry) =>
+          entry.businessId === biz.id &&
+          entry.action === 'toggle_module' &&
+          (entry.entityId === existingMod.id ||
+            (typeof entry.summary === 'string' && target.auditPattern.test(entry.summary))),
+      );
+      const isUntouchedOldDefault =
+        !existingMod.enabledAt && !existingMod.disabledAt && !hasToggleAudit;
+      if (isUntouchedOldDefault) {
+        existingMod.isEnabled = true;
+        existingMod.enabledAt = biz.createdAt || nowIso();
+        existingMod.disabledAt = null;
+      }
     }
   }
   if (!Array.isArray(raw.templates)) {

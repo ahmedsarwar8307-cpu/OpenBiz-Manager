@@ -122,6 +122,65 @@ export function buildReportTabExport(params: {
   }
 
   if (activeTab === 'salespeople') {
+    const selectedId = report.salespeople.selectedSalespersonId;
+    if (selectedId) {
+      const individual = report.salespeople.rows.find((r) => r.salespersonId === selectedId) ?? report.salespeople.rows[0] ?? null;
+      const slug = (individual?.name ?? selectedId)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'salesperson';
+      return {
+        csvFileName: `${prefix}-salesperson-${slug}-products.csv`,
+        jsonFileName: `${prefix}-salesperson-${slug}-products.json`,
+        headers: [
+          'Salesperson',
+          'Product / Service',
+          'SKU',
+          'Type',
+          'Invoices',
+          'Quantity Sold',
+          `Ex-Tax Revenue (${baseCurrency})`,
+          `Tax (${baseCurrency})`,
+          `Gross Revenue (${baseCurrency})`,
+        ],
+        csvRows: report.salespeople.productRows.map((p) => [
+          individual?.name ?? '',
+          p.productName,
+          p.sku,
+          p.itemType,
+          p.invoiceCount,
+          p.quantitySold,
+          p.exTaxBase,
+          p.taxBase,
+          p.grossBase,
+        ]),
+        jsonPayload: {
+          businessName,
+          baseCurrency,
+          reportTab: activeTab,
+          exportedAt,
+          filters,
+          summary: {
+            salespersonId: selectedId,
+            salespersonName: individual?.name ?? null,
+            commissionRate: individual?.commissionRate ?? '0.00',
+            issuedInvoicesCount: individual?.invoiceCount ?? 0,
+            revenueExTaxBase: individual?.revenueExTaxBase ?? '0.00',
+            taxTotalBase: individual?.taxTotalBase ?? '0.00',
+            grossInvoicedBase: individual?.grossInvoicedBase ?? '0.00',
+            collectedBase: individual?.collectedBase ?? '0.00',
+            outstandingBase: individual?.outstandingBase ?? '0.00',
+            estimatedCommissionBase: individual?.estimatedCommissionBase ?? '0.00',
+            distinctProductsCount: individual?.distinctProductsCount ?? 0,
+            totalUnitsSold: individual?.totalUnitsSold ?? '0',
+            quotationCount: individual?.quotationCount ?? 0,
+            quotedValueBase: individual?.quotedValueBase ?? '0.00',
+          },
+          rows: report.salespeople.productRows,
+        },
+      };
+    }
+
     return {
       csvFileName: `${prefix}-salespeople-performance.csv`,
       jsonFileName: `${prefix}-salespeople-performance.json`,
@@ -131,12 +190,16 @@ export function buildReportTabExport(params: {
         'Status',
         'Commission %',
         'Issued Invoices',
+        'Distinct Products',
+        'Units Sold',
         `Ex-Tax Revenue (${baseCurrency})`,
         `Tax (${baseCurrency})`,
         `Gross Invoiced (${baseCurrency})`,
         `Cash Collected (${baseCurrency})`,
         `Outstanding (${baseCurrency})`,
         `Estimated Commission (${baseCurrency})`,
+        'Quotations (Non-Sale)',
+        `Quoted Value (${baseCurrency})`,
       ],
       csvRows: report.salespeople.rows.map((row) => [
         row.name,
@@ -144,12 +207,16 @@ export function buildReportTabExport(params: {
         row.isActive ? 'Active' : 'Inactive',
         row.commissionRate,
         row.invoiceCount,
+        row.distinctProductsCount,
+        row.totalUnitsSold,
         row.revenueExTaxBase,
         row.taxTotalBase,
         row.grossInvoicedBase,
         row.collectedBase,
         row.outstandingBase,
         row.estimatedCommissionBase,
+        row.quotationCount,
+        row.quotedValueBase,
       ]),
       jsonPayload: {
         businessName,
@@ -161,7 +228,10 @@ export function buildReportTabExport(params: {
           activeCount: report.salespeople.activeCount,
           attributedInvoicesCount: report.salespeople.attributedInvoicesCount,
           revenueExTaxBase: report.salespeople.revenueExTaxBase,
+          taxTotalBase: report.salespeople.taxTotalBase,
+          grossInvoicedBase: report.salespeople.grossInvoicedBase,
           collectedBase: report.salespeople.collectedBase,
+          outstandingBase: report.salespeople.outstandingBase,
           totalCommissionBase: report.salespeople.totalCommissionBase,
           unassignedInvoicesCount: report.salespeople.unassignedInvoicesCount,
           unassignedRevenueExTaxBase: report.salespeople.unassignedRevenueExTaxBase,

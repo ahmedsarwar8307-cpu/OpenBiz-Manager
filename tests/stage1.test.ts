@@ -59,7 +59,7 @@ describe('Stage 1 — Demo Workspace Isolation, CRUD, Similarity, Settings & Mod
     expect(byKey.purchases).toBe(true);
     expect(byKey.expenses).toBe(true);
     expect(byKey.projects).toBe(true);
-    expect(byKey.salespeople).toBe(false);
+    expect(byKey.salespeople).toBe(true);
     expect(byKey.employee_rbac).toBe(false);
   });
 

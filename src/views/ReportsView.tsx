@@ -464,9 +464,48 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ repo, snapshot }) => {
           </div>
         </div>
 
-        {/* Toggles + Saved Filter Presets Row */}
+        {/* Toggles + Date Presets + Saved Filter Presets Row */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
           <div className="flex flex-wrap items-center gap-4">
+            <div className="inline-flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <span>Period:</span>
+              <button
+                type="button"
+                onClick={() => {
+                  const now = new Date();
+                  const y = now.getUTCFullYear();
+                  const m = now.getUTCMonth();
+                  const start = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
+                  const end = new Date(Date.UTC(y, m + 1, 0)).toISOString().slice(0, 10);
+                  setDateFrom(start);
+                  setDateTo(end);
+                }}
+                className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
+              >
+                This Month
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const y = new Date().getUTCFullYear();
+                  setDateFrom(`${y}-01-01`);
+                  setDateTo(`${y}-12-31`);
+                }}
+                className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
+              >
+                This Year
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDateFrom('');
+                  setDateTo('');
+                }}
+                className="text-slate-600 dark:text-slate-300 hover:underline"
+              >
+                All Dates
+              </button>
+            </div>
             <label className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300 cursor-pointer">
               <input
                 type="checkbox"
@@ -773,6 +812,212 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ repo, snapshot }) => {
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-xs text-slate-600 dark:text-slate-300">
               The <strong>Salespeople</strong> module is currently disabled for this business and no historical salesperson-assigned invoices exist. Enable <strong>Salespeople</strong> in Settings to assign sales representatives and track commission performance.
             </div>
+          ) : reportData.report.salespeople.selectedSalespersonId ? (
+            (() => {
+              const selId = reportData.report.salespeople.selectedSalespersonId;
+              const ind =
+                reportData.report.salespeople.rows.find((r) => r.salespersonId === selId) ??
+                reportData.report.salespeople.rows[0] ??
+                null;
+              const prodRows = reportData.report.salespeople.productRows;
+              const prodExTaxSum = prodRows.reduce((acc, p) => acc.plus(p.exTaxBase || 0), new Decimal(0));
+              const prodTaxSum = prodRows.reduce((acc, p) => acc.plus(p.taxBase || 0), new Decimal(0));
+              const prodGrossSum = prodRows.reduce((acc, p) => acc.plus(p.grossBase || 0), new Decimal(0));
+              const prodUnitsSum = prodRows.reduce((acc, p) => acc.plus(p.quantitySold || 0), new Decimal(0));
+              const periodLabel =
+                dateFrom && dateTo
+                  ? `${dateFrom} to ${dateTo}`
+                  : dateFrom
+                    ? `From ${dateFrom}`
+                    : dateTo
+                      ? `Up to ${dateTo}`
+                      : 'All recorded dates';
+
+              return (
+                <>
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {ind?.name || salespersonOptions.find((s) => s.id === selId)?.name || 'Selected Salesperson'}
+                        <span className="ml-2 text-xs font-normal text-slate-500 dark:text-slate-400">
+                          {ind ? (ind.isActive ? 'Active' : 'Inactive') : ''}
+                          {ind ? ` · ${ind.commissionRate}% commission` : ''}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums-mono">
+                        Period: {periodLabel} · Basis: Issued, non-cancelled invoice issue dates ({baseCurrency})
+                        {ind?.email ? ` · ${ind.email}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSalespersonId('all')}
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      All Salespeople
+                    </button>
+                  </div>
+
+                  {/* Individual 9-Metric Performance Summary */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Issued Sales Invoices</div>
+                      <div className="mt-1.5 text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
+                        {ind?.invoiceCount ?? 0}
+                      </div>
+                      <div className="mt-1 text-[11px] text-slate-500">Drafts &amp; cancelled excluded</div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Sales Revenue (Ex-Tax)</div>
+                      <div className="mt-1.5 text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
+                        {formatCurrency(ind?.revenueExTaxBase ?? '0', baseCurrency, currencyOpts)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Total Tax</div>
+                      <div className="mt-1.5 text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
+                        {formatCurrency(ind?.taxTotalBase ?? '0', baseCurrency, currencyOpts)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Gross Invoiced Sales</div>
+                      <div className="mt-1.5 text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
+                        {formatCurrency(ind?.grossInvoicedBase ?? '0', baseCurrency, currencyOpts)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Cash Collected</div>
+                      <div className="mt-1.5 text-lg font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums-mono">
+                        {formatCurrency(ind?.collectedBase ?? '0', baseCurrency, currencyOpts)}
+                      </div>
+                      <div className="mt-1 text-[11px] text-slate-500">Actual net payments received</div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Outstanding Customer Balance</div>
+                      <div className="mt-1.5 text-lg font-semibold text-amber-700 dark:text-amber-400 tabular-nums-mono">
+                        {formatCurrency(ind?.outstandingBase ?? '0', baseCurrency, currencyOpts)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Estimated Commission</div>
+                      <div className="mt-1.5 text-lg font-semibold text-blue-700 dark:text-blue-400 tabular-nums-mono">
+                        {formatCurrency(ind?.estimatedCommissionBase ?? '0', baseCurrency, currencyOpts)}
+                      </div>
+                      <div className="mt-1 text-[11px] text-slate-500">
+                        {ind?.commissionRate ?? '0.00'}% of ex-tax sales (estimate, not paid cash)
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Distinct Products &amp; Services Sold</div>
+                      <div className="mt-1.5 text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
+                        {ind?.distinctProductsCount ?? prodRows.length}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Total Quantity Sold</div>
+                      <div className="mt-1.5 text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
+                        {ind?.totalUnitsSold ?? prodUnitsSum.toDecimalPlaces(4).toString()}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Separate Non-Sale Quotation Activity */}
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-4 py-3 text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <strong>Quotations (Separate Non-Sale Activity):</strong>{' '}
+                      {ind?.quotationCount ?? 0} issued/active quotation{(ind?.quotationCount ?? 0) === 1 ? '' : 's'} — excluded from realized sales, product totals, and commissions.
+                    </span>
+                    <span className="tabular-nums-mono font-medium">
+                      Quoted Value: {formatCurrency(ind?.quotedValueBase ?? '0', baseCurrency, currencyOpts)}
+                    </span>
+                  </div>
+
+                  {/* Product-by-Product Performance Table */}
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+                    <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Product-by-Product Performance
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Derived from issued, non-cancelled invoices assigned to this salesperson ({periodLabel})
+                      </div>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-500">
+                          <tr>
+                            <th className="px-4 py-2.5 font-medium">Product / Service</th>
+                            <th className="px-4 py-2.5 font-medium">SKU</th>
+                            <th className="px-4 py-2.5 font-medium">Type</th>
+                            <th className="px-4 py-2.5 font-medium text-right">Invoices</th>
+                            <th className="px-4 py-2.5 font-medium text-right">Qty Sold</th>
+                            <th className="px-4 py-2.5 font-medium text-right">Ex-Tax Revenue</th>
+                            <th className="px-4 py-2.5 font-medium text-right">Tax</th>
+                            <th className="px-4 py-2.5 font-medium text-right">Gross Revenue</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {prodRows.length === 0 ? (
+                            <tr>
+                              <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                                No issued invoice line items found for this salesperson in the selected period.
+                              </td>
+                            </tr>
+                          ) : (
+                            prodRows.map((p) => (
+                              <tr key={p.rowKey}>
+                                <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100 whitespace-pre-line">
+                                  {p.productName}
+                                </td>
+                                <td className="px-4 py-2.5 tabular-nums-mono text-slate-500">
+                                  {p.sku || '—'}
+                                </td>
+                                <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300 capitalize">
+                                  {p.itemType}
+                                </td>
+                                <td className="px-4 py-2.5 text-right tabular-nums-mono">{p.invoiceCount}</td>
+                                <td className="px-4 py-2.5 text-right tabular-nums-mono">{p.quantitySold}</td>
+                                <td className="px-4 py-2.5 text-right tabular-nums-mono font-semibold">
+                                  {formatCurrency(p.exTaxBase, baseCurrency, currencyOpts)}
+                                </td>
+                                <td className="px-4 py-2.5 text-right tabular-nums-mono text-slate-600 dark:text-slate-300">
+                                  {formatCurrency(p.taxBase, baseCurrency, currencyOpts)}
+                                </td>
+                                <td className="px-4 py-2.5 text-right tabular-nums-mono font-medium">
+                                  {formatCurrency(p.grossBase, baseCurrency, currencyOpts)}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                        {prodRows.length > 0 ? (
+                          <tfoot className="border-t-2 border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60 font-semibold text-slate-900 dark:text-slate-100">
+                            <tr>
+                              <td className="px-4 py-2.5" colSpan={3}>Total (Reconciled to Issued Lines)</td>
+                              <td className="px-4 py-2.5 text-right tabular-nums-mono text-slate-500 font-normal">
+                                {ind?.invoiceCount ?? 0} inv
+                              </td>
+                              <td className="px-4 py-2.5 text-right tabular-nums-mono">
+                                {prodUnitsSum.toDecimalPlaces(4).toString()}
+                              </td>
+                              <td className="px-4 py-2.5 text-right tabular-nums-mono">
+                                {formatCurrency(prodExTaxSum.toString(), baseCurrency, currencyOpts)}
+                              </td>
+                              <td className="px-4 py-2.5 text-right tabular-nums-mono">
+                                {formatCurrency(prodTaxSum.toString(), baseCurrency, currencyOpts)}
+                              </td>
+                              <td className="px-4 py-2.5 text-right tabular-nums-mono">
+                                {formatCurrency(prodGrossSum.toString(), baseCurrency, currencyOpts)}
+                              </td>
+                            </tr>
+                          </tfoot>
+                        ) : null}
+                      </table>
+                    </div>
+                  </div>
+                </>
+              );
+            })()
           ) : (
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -806,6 +1051,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ repo, snapshot }) => {
               </div>
 
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+                <div className="px-4 py-2.5 border-b border-slate-100 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+                  Select a salesperson (click a name or use the Salesperson filter above) to inspect complete individual metrics and product-by-product sales breakdown.
+                </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-500">
@@ -814,6 +1062,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ repo, snapshot }) => {
                         <th className="px-4 py-2.5 font-medium">Status</th>
                         <th className="px-4 py-2.5 font-medium text-right">Commission %</th>
                         <th className="px-4 py-2.5 font-medium text-right">Invoices</th>
+                        <th className="px-4 py-2.5 font-medium text-right">Products</th>
                         <th className="px-4 py-2.5 font-medium text-right">Ex-Tax Revenue</th>
                         <th className="px-4 py-2.5 font-medium text-right">Cash Collected</th>
                         <th className="px-4 py-2.5 font-medium text-right">Outstanding</th>
@@ -823,7 +1072,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ repo, snapshot }) => {
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                       {reportData.report.salespeople.rows.length === 0 ? (
                         <tr>
-                          <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                          <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
                             No salesperson records match the active filters.
                           </td>
                         </tr>
@@ -831,7 +1080,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ repo, snapshot }) => {
                         reportData.report.salespeople.rows.map((row) => (
                           <tr key={row.salespersonId}>
                             <td className="px-4 py-2.5">
-                              <div className="font-medium text-slate-900 dark:text-slate-100">{row.name}</div>
+                              <button
+                                type="button"
+                                onClick={() => setSalespersonId(row.salespersonId)}
+                                className="font-medium text-blue-700 dark:text-blue-400 hover:underline text-left"
+                              >
+                                {row.name}
+                              </button>
                               {row.email ? (
                                 <div className="text-[11px] text-slate-500">{row.email}</div>
                               ) : null}
@@ -841,6 +1096,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ repo, snapshot }) => {
                             </td>
                             <td className="px-4 py-2.5 text-right tabular-nums-mono">{row.commissionRate}%</td>
                             <td className="px-4 py-2.5 text-right tabular-nums-mono">{row.invoiceCount}</td>
+                            <td className="px-4 py-2.5 text-right tabular-nums-mono">{row.distinctProductsCount}</td>
                             <td className="px-4 py-2.5 text-right tabular-nums-mono font-semibold">
                               {formatCurrency(row.revenueExTaxBase, baseCurrency, currencyOpts)}
                             </td>

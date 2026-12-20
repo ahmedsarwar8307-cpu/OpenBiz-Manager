@@ -28,8 +28,10 @@ describe('Projects Restoration & Billing Milestones', () => {
     });
     const snap = demoStore.getWorkspaceSnapshot(created.id);
     expect(snap.modules.find((m) => m.moduleKey === 'projects')?.isEnabled).toBe(true);
+    // Demo enables salespeople by default, while Live MODULE_DEFINITIONS default stays false
+    expect(MODULE_DEFINITIONS.find((m) => m.key === 'salespeople')?.defaultEnabled).toBe(false);
+    expect(snap.modules.find((m) => m.moduleKey === 'salespeople')?.isEnabled).toBe(true);
     // Unrelated optional modules stay disabled by default
-    expect(snap.modules.find((m) => m.moduleKey === 'salespeople')?.isEnabled).toBe(false);
     expect(snap.modules.find((m) => m.moduleKey === 'employee_rbac')?.isEnabled).toBe(false);
   });
 
@@ -122,9 +124,11 @@ describe('Projects Restoration & Billing Milestones', () => {
     expect(optOutProjMod?.isEnabled).toBe(false);
     expect(optOutProjMod?.disabledAt).toBe('2025-02-01T00:00:00.000Z');
     expect(auditOptOutProjMod?.isEnabled).toBe(false);
-    expect(otherDisabled?.isEnabled).toBe(false);
+    // Untouched old-default salespeople upgrades in Demo mode (respects Live default=false)
+    expect(otherDisabled?.isEnabled).toBe(true);
+    expect(oldDefaultSales?.isEnabled).toBe(true);
+    // Unrelated optional modules remain disabled
     expect(otherDisabled2?.isEnabled).toBe(false);
-    expect(oldDefaultSales?.isEnabled).toBe(false);
     expect(oldDefaultRbac?.isEnabled).toBe(false);
 
     // Existing legacy project retains estimatedRevenue and gets safe contractValue/contractDate defaults
