@@ -3413,15 +3413,23 @@ export const demoStore = {
     const ts = nowIso();
     const defaultTmplId = state.templates.find((t) => t.businessId === businessId && t.documentType === 'quotation' && t.isDefault)?.id ?? null;
 
+    const requestedSalespersonId = input.salespersonId ? input.salespersonId.trim() || null : null;
+
     if (quotationId) {
       const existing = state.quotations.find((q) => q.id === quotationId && q.businessId === businessId);
       if (!existing) throw new Error('Quotation not found in active business.');
       if (existing.lockedAt !== null || existing.status !== 'draft') {
         throw new Error('Issued or locked quotations cannot be edited. Duplicate or create a new quotation instead.');
       }
+      if (requestedSalespersonId && requestedSalespersonId !== existing.salespersonId) {
+        const sp = state.salespeople.find(
+          (s) => s.id === requestedSalespersonId && s.businessId === businessId && s.deletedAt === null,
+        );
+        if (!sp) throw new Error('Salesperson not found in active business.');
+      }
       existing.partyId = resolvedPartyId;
       existing.recipientSnapshot = resolvedRecipientSnap;
-      existing.salespersonId = input.salespersonId || null;
+      existing.salespersonId = requestedSalespersonId;
       existing.templateId = input.templateId ?? existing.templateId ?? defaultTmplId;
       existing.issueDate = input.issueDate;
       existing.expiryDate = input.expiryDate || null;
@@ -3447,6 +3455,13 @@ export const demoStore = {
       return existing;
     }
 
+    if (requestedSalespersonId) {
+      const sp = state.salespeople.find(
+        (s) => s.id === requestedSalespersonId && s.businessId === businessId && s.deletedAt === null,
+      );
+      if (!sp) throw new Error('Salesperson not found in active business.');
+    }
+
     const created: Quotation = {
       id: makeId(),
       businessId,
@@ -3454,7 +3469,7 @@ export const demoStore = {
       status: 'draft',
       partyId: resolvedPartyId,
       recipientSnapshot: resolvedRecipientSnap,
-      salespersonId: input.salespersonId || null,
+      salespersonId: requestedSalespersonId,
       templateId: input.templateId ?? defaultTmplId,
       issueDate: input.issueDate,
       expiryDate: input.expiryDate || null,
@@ -3786,15 +3801,23 @@ export const demoStore = {
     const ts = nowIso();
     const defaultTmplId = state.templates.find((t) => t.businessId === businessId && t.documentType === 'invoice' && t.isDefault)?.id ?? null;
 
+    const requestedSalespersonId = input.salespersonId ? input.salespersonId.trim() || null : null;
+
     if (invoiceId) {
       const existing = state.invoices.find((inv) => inv.id === invoiceId && inv.businessId === businessId);
       if (!existing) throw new Error('Invoice not found in active business.');
       if (existing.lockedAt !== null || existing.status !== 'draft') {
         throw new Error('Issued or cancelled invoices are immutable and cannot be edited.');
       }
+      if (requestedSalespersonId && requestedSalespersonId !== existing.salespersonId) {
+        const sp = state.salespeople.find(
+          (s) => s.id === requestedSalespersonId && s.businessId === businessId && s.deletedAt === null,
+        );
+        if (!sp) throw new Error('Salesperson not found in active business.');
+      }
       existing.partyId = resolvedPartyId;
       existing.recipientSnapshot = resolvedRecipientSnap;
-      existing.salespersonId = input.salespersonId || null;
+      existing.salespersonId = requestedSalespersonId;
       existing.sourceQuotationId = input.sourceQuotationId ?? existing.sourceQuotationId;
       existing.templateId = input.templateId ?? existing.templateId ?? defaultTmplId;
       existing.issueDate = input.issueDate;
@@ -3821,6 +3844,13 @@ export const demoStore = {
       return existing;
     }
 
+    if (requestedSalespersonId) {
+      const sp = state.salespeople.find(
+        (s) => s.id === requestedSalespersonId && s.businessId === businessId && s.deletedAt === null,
+      );
+      if (!sp) throw new Error('Salesperson not found in active business.');
+    }
+
     const created: Invoice = {
       id: makeId(),
       businessId,
@@ -3828,7 +3858,7 @@ export const demoStore = {
       status: 'draft',
       partyId: resolvedPartyId,
       recipientSnapshot: resolvedRecipientSnap,
-      salespersonId: input.salespersonId || null,
+      salespersonId: requestedSalespersonId,
       sourceQuotationId: input.sourceQuotationId ?? null,
       templateId: input.templateId ?? defaultTmplId,
       issueDate: input.issueDate,

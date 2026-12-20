@@ -88,9 +88,19 @@ test.describe('OpenBiz Manager — Demo Sandbox E2E Smoke Suite', () => {
     await expect(page.getByText('Download Server PDF')).toBeVisible();
     await page.getByRole('button', { name: 'Close preview' }).click();
 
-    // 7. Create & Issue an Invoice with Full payment received at creation
+    // 7. Create & Issue an Invoice with Full payment received at creation (one-time recipient + multiline description)
     await page.getByRole('button', { name: /New Invoice/i }).click();
-    await page.getByPlaceholder('Item or service description').first().fill('Immediate Cash Sale Item');
+    await page.getByRole('button', { name: /One-Time Recipient/i }).click();
+    await page.getByPlaceholder('e.g., Horizon Event Planners').fill('Mr. Touqeer');
+    const descArea = page.getByPlaceholder(/Item or service description/i).first();
+    await descArea.fill('Window Blinds');
+    await descArea.press('Enter');
+    await descArea.type('Living Room: 120 x 180 cm');
+    await descArea.press('Enter');
+    await descArea.type('Bedroom: 90 x 150 cm');
+    // Pressing Enter inside the description textarea must NOT submit or close the modal
+    await expect(page.getByRole('heading', { name: /New Invoice/i })).toBeVisible();
+    await expect(descArea).toHaveValue('Window Blinds\nLiving Room: 120 x 180 cm\nBedroom: 90 x 150 cm');
     await page.getByLabel(/Unit Price/i).first().fill('2000');
     await page.getByLabel(/Full payment received/i).check();
     await page.getByLabel(/Payment Method/i).selectOption('cash');
@@ -103,9 +113,16 @@ test.describe('OpenBiz Manager — Demo Sandbox E2E Smoke Suite', () => {
     await page.getByRole('button', { name: /View A4 \/ Print Invoice/i }).click();
     await expect(page.getByRole('heading', { name: /Invoice Preview.*INV-2026-0005/i })).toBeVisible();
     const sheetFull = page.locator('#print-sheet-root');
+    await expect(sheetFull.getByText('Bill To', { exact: true })).toBeVisible();
+    await expect(sheetFull.getByText('Mr. Touqeer', { exact: true })).toBeVisible();
+    await expect(sheetFull.getByText(/One-Time/i)).toHaveCount(0);
+    await expect(sheetFull.getByText(/Window Blinds/)).toBeVisible();
+    await expect(sheetFull.getByText(/Living Room: 120 x 180 cm/)).toBeVisible();
+    await expect(sheetFull.getByText(/Bedroom: 90 x 150 cm/)).toBeVisible();
     await expect(sheetFull.getByText('Payment Status: Paid')).toBeVisible();
     await expect(sheetFull.getByText('Paid in full — no balance due.')).toBeVisible();
-    await expect(sheetFull.getByText(/Original contractual terms preserved below/i)).toBeVisible();
+    await expect(sheetFull.getByText(/Original contractual terms preserved below/i)).toHaveCount(0);
+    await expect(sheetFull.getByText(/This invoice has been paid in full/i)).toHaveCount(0);
     await expect(sheetFull.getByText('Payments Received')).toBeVisible();
     await expect(sheetFull.getByText(/POS-9001/)).toBeVisible();
     await expect(sheetFull.getByText('Outstanding Balance Due')).toHaveCount(0);
@@ -117,7 +134,7 @@ test.describe('OpenBiz Manager — Demo Sandbox E2E Smoke Suite', () => {
 
     // 8. Create & Issue an Invoice with Partial payment / Advance received
     await page.getByRole('button', { name: /New Invoice/i }).click();
-    await page.getByPlaceholder('Item or service description').first().fill('Advance Deposit Project');
+    await page.getByPlaceholder(/Item or service description/i).first().fill('Advance Deposit Project');
     await page.getByLabel(/Unit Price/i).first().fill('1000');
     await page.getByLabel(/Partial payment \/ Advance received/i).check();
     await page.getByLabel(/Amount Received/i).fill('500');

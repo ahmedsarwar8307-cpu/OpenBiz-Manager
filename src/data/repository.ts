@@ -2162,11 +2162,38 @@ export function createRepository(mode: WorkspaceMode) {
         decimalPlacesOverride: set.decimal_places_override,
       });
 
+      const requestedSalespersonId = input.salespersonId ? input.salespersonId.trim() || null : null;
+      if (requestedSalespersonId) {
+        let keepExisting = false;
+        if (quotationId) {
+          const { data: existingQ } = await sb
+            .from('quotations')
+            .select('salesperson_id')
+            .eq('id', quotationId)
+            .eq('business_id', businessId)
+            .maybeSingle();
+          if (existingQ?.salesperson_id === requestedSalespersonId) {
+            keepExisting = true;
+          }
+        }
+        if (!keepExisting) {
+          const { data: spRow, error: spErr } = await sb
+            .from('salespeople')
+            .select('id')
+            .eq('id', requestedSalespersonId)
+            .eq('business_id', businessId)
+            .is('deleted_at', null)
+            .maybeSingle();
+          if (spErr) throw new Error(spErr.message);
+          if (!spRow) throw new Error('Salesperson not found in active business.');
+        }
+      }
+
       const headerPayload = {
         business_id: businessId,
         party_id: resolvedPartyId,
         recipient_snapshot: resolvedRecipientSnap,
-        salesperson_id: input.salespersonId || null,
+        salesperson_id: requestedSalespersonId,
         template_id: input.templateId || null,
         issue_date: input.issueDate,
         expiry_date: input.expiryDate || null,
@@ -2434,11 +2461,38 @@ export function createRepository(mode: WorkspaceMode) {
         decimalPlacesOverride: set.decimal_places_override,
       });
 
+      const requestedSalespersonId = input.salespersonId ? input.salespersonId.trim() || null : null;
+      if (requestedSalespersonId) {
+        let keepExisting = false;
+        if (invoiceId) {
+          const { data: existingInv } = await sb
+            .from('invoices')
+            .select('salesperson_id')
+            .eq('id', invoiceId)
+            .eq('business_id', businessId)
+            .maybeSingle();
+          if (existingInv?.salesperson_id === requestedSalespersonId) {
+            keepExisting = true;
+          }
+        }
+        if (!keepExisting) {
+          const { data: spRow, error: spErr } = await sb
+            .from('salespeople')
+            .select('id')
+            .eq('id', requestedSalespersonId)
+            .eq('business_id', businessId)
+            .is('deleted_at', null)
+            .maybeSingle();
+          if (spErr) throw new Error(spErr.message);
+          if (!spRow) throw new Error('Salesperson not found in active business.');
+        }
+      }
+
       const headerPayload = {
         business_id: businessId,
         party_id: resolvedPartyId,
         recipient_snapshot: resolvedRecipientSnap,
-        salesperson_id: input.salespersonId || null,
+        salesperson_id: requestedSalespersonId,
         source_quotation_id: input.sourceQuotationId || null,
         template_id: input.templateId || null,
         issue_date: input.issueDate,

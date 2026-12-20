@@ -7,7 +7,6 @@ import {
   resolveDiscountPresentation,
   resolvePaymentPresentation,
   resolveTaxPresentation,
-  termsContainPaymentDueLanguage,
 } from '../src/lib/documentPresentation';
 import { shareDocumentPdfFile } from '../src/lib/pdfDownload';
 
@@ -312,7 +311,6 @@ describe('Invoice & Quotation Presentation, Conditional Sections & PDF Paginatio
     expect(pres.mode).toBe('paid');
     expect(pres.showPaidToDateRow).toBe(false);
     expect(pres.showBalanceDueRow).toBe(false);
-    expect(termsContainPaymentDueLanguage(payload.terms)).toBe(true);
 
     const pdf = await renderSalesDocumentPdf(payload);
     expect(countPdfPages(pdf)).toBe(1);
@@ -320,7 +318,8 @@ describe('Invoice & Quotation Presentation, Conditional Sections & PDF Paginatio
     expect(text).toContain('PAYMENT STATUS: PAID');
     expect(text).toContain('Paid in full');
     expect(text).toContain('RCP-2026-0001');
-    expect(text).toContain('Original contractual terms preserved below');
+    expect(text).not.toContain('Original contractual terms preserved below');
+    expect(text).not.toContain('This invoice has been paid in full');
     expect(text).toContain('Payment due within 15 days of invoice date.');
     expect(text).not.toContain('Outstanding Balance Due');
     expect(text).not.toContain('Advance Payment');

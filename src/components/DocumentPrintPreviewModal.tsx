@@ -11,7 +11,6 @@ import {
   resolveDiscountPresentation,
   resolvePaymentPresentation,
   resolveTaxPresentation,
-  termsContainPaymentDueLanguage,
 } from '../lib/documentPresentation';
 import { ensurePdfBlob, shareDocumentPdfFile, triggerBlobDownload } from '../lib/pdfDownload';
 import type {
@@ -189,7 +188,7 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
 
   const partyAddress = party?.addresses.find((a) => a.isDefault) ?? party?.addresses[0];
   const partyDisplay = {
-    name: partySnap?.displayName || recipientSnap?.displayName || party?.displayName || 'One-Time Recipient',
+    name: partySnap?.displayName || recipientSnap?.displayName || party?.displayName || 'Customer',
     legalName: partySnap?.legalName ?? recipientSnap?.legalName ?? party?.legalName ?? null,
     email: partySnap?.email ?? recipientSnap?.email ?? party?.email ?? null,
     phone: partySnap?.phone ?? recipientSnap?.phone ?? party?.phone ?? null,
@@ -391,9 +390,6 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
       : 'Total Amount';
   const trimmedNotes = typeof document.notes === 'string' ? document.notes.trim() : '';
   const trimmedTerms = typeof document.terms === 'string' ? document.terms.trim() : '';
-  const showSettledTermsNote = Boolean(
-    payPres?.mode === 'paid' && trimmedTerms && termsContainPaymentDueLanguage(trimmedTerms),
-  );
   const busyAction = downloadingPdf || sharingAction !== null;
 
   const modalContent = (
@@ -625,7 +621,6 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
                 <div className="space-y-0.5">
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                     {documentType === 'invoice' ? 'Bill To' : 'Prepared For'}
-                    {document.partyId === null ? ' · One-Time Client' : ''}
                   </div>
                   <div className="font-semibold text-slate-900 text-sm">{partyDisplay.name}</div>
                   {partyDisplay.legalName && partyDisplay.legalName !== partyDisplay.name ? (
@@ -699,7 +694,7 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
                             {idx + 1}
                           </td>
                           <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-2.5'} align-top`}>
-                            <div className="font-medium text-slate-900 whitespace-pre-line">{item.description}</div>
+                            <div className="font-medium text-slate-900 whitespace-pre-line break-words">{item.description}</div>
                             {item.sku ? <div className="text-[10px] text-slate-500">SKU: {item.sku}</div> : null}
                           </td>
                           <td className={`${isCompact ? 'py-1.5 px-2' : 'py-2 px-2.5'} text-right tabular-nums-mono whitespace-nowrap align-top`}>
@@ -1044,11 +1039,6 @@ export const DocumentPrintPreviewModal: React.FC<DocumentPrintPreviewModalProps>
                   {trimmedTerms ? (
                     <div>
                       <div className="font-semibold text-slate-800">Terms &amp; Conditions</div>
-                      {showSettledTermsNote ? (
-                        <p className="mt-0.5 text-[11px] italic text-emerald-700">
-                          Original contractual terms preserved below. This invoice has been paid in full.
-                        </p>
-                      ) : null}
                       <p className="mt-0.5 whitespace-pre-line">{trimmedTerms}</p>
                     </div>
                   ) : null}

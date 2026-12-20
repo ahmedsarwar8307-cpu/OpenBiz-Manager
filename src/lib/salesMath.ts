@@ -1140,6 +1140,9 @@ export interface Stage4BusinessReport {
     revenueExTaxBase: string;
     collectedBase: string;
     totalCommissionBase: string;
+    unassignedInvoicesCount: number;
+    unassignedRevenueExTaxBase: string;
+    unassignedCollectedBase: string;
     rows: SalespersonReportRow[];
   };
   transactions: {
@@ -1299,6 +1302,10 @@ export function deriveStage4BusinessReport(params: {
     });
   }
 
+  let unassignedInvoicesCount = 0;
+  let unassignedRevExTax = new Decimal(0);
+  let unassignedCollected = new Decimal(0);
+
   for (const inv of params.invoices) {
     if (!inRange(inv.issueDate)) continue;
     if (filterPartyId && inv.partyId !== filterPartyId) continue;
@@ -1409,6 +1416,10 @@ export function deriveStage4BusinessReport(params: {
       spEntry.collected = spEntry.collected.plus(invCollected);
       spEntry.due = spEntry.due.plus(invDue);
       spAggMap.set(inv.salespersonId, spEntry);
+    } else {
+      unassignedInvoicesCount += 1;
+      unassignedRevExTax = unassignedRevExTax.plus(invExTax);
+      unassignedCollected = unassignedCollected.plus(invCollected);
     }
 
     // Customer Receivables (AR)
@@ -2035,6 +2046,9 @@ export function deriveStage4BusinessReport(params: {
       revenueExTaxBase: roundToStorageString(spRevExTax, decimals, roundingMode),
       collectedBase: roundToStorageString(spCollected, decimals, roundingMode),
       totalCommissionBase: roundToStorageString(spCommissionTotal, decimals, roundingMode),
+      unassignedInvoicesCount,
+      unassignedRevenueExTaxBase: roundToStorageString(unassignedRevExTax, decimals, roundingMode),
+      unassignedCollectedBase: roundToStorageString(unassignedCollected, decimals, roundingMode),
       rows: salespersonRows,
     },
     transactions: {

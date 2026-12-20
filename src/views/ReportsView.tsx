@@ -859,6 +859,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ repo, snapshot }) => {
                     </tbody>
                   </table>
                 </div>
+                {reportData.report.salespeople.unassignedInvoicesCount > 0 ? (
+                  <div className="px-4 py-2.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <strong>Unassigned issued invoices:</strong>{' '}
+                      {reportData.report.salespeople.unassignedInvoicesCount} invoice
+                      {reportData.report.salespeople.unassignedInvoicesCount === 1 ? '' : 's'} not attributed to a salesperson (preserved as unassigned; excluded from commissions).
+                    </span>
+                    <span className="tabular-nums-mono">
+                      Ex-Tax: {formatCurrency(reportData.report.salespeople.unassignedRevenueExTaxBase, baseCurrency, currencyOpts)} · Collected:{' '}
+                      {formatCurrency(reportData.report.salespeople.unassignedCollectedBase, baseCurrency, currencyOpts)}
+                    </span>
+                  </div>
+                ) : null}
               </div>
             </>
           )}

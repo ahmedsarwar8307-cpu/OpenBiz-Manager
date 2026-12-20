@@ -250,17 +250,66 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
     async function loadLookups() {
       setLoadingMaster(true);
       try {
-        const [custRes, prodRes, spRes] = await Promise.all([
+        const loadAllActiveSalespeople = async (): Promise<Salesperson[]> => {
+          if (!salespeopleEnabled) return [];
+          const collected: Salesperson[] = [];
+          let page = 1;
+          let totalPages = 1;
+          while (page <= totalPages && page <= 20) {
+            const spPage = await repo.querySalespeople(snapshot.business.id, {
+              status: 'active',
+              page,
+              pageSize: 100,
+            });
+            collected.push(...spPage.items);
+            totalPages = spPage.totalPages;
+            page += 1;
+          }
+          // Ensure an existing assigned salesperson (e.g. inactive/archived) stays visible in the select
+          const assignedId = existingDocument?.salespersonId;
+          if (assignedId && !collected.some((sp) => sp.id === assignedId)) {
+            let found: Salesperson | undefined;
+            let p = 1;
+            let tp = 1;
+            while (!found && p <= tp && p <= 20) {
+              const allPage = await repo.querySalespeople(snapshot.business.id, {
+                status: 'all',
+                page: p,
+                pageSize: 100,
+              });
+              found = allPage.items.find((sp) => sp.id === assignedId);
+              tp = allPage.totalPages;
+              p += 1;
+            }
+            if (found) {
+              collected.push(found);
+            } else {
+              collected.push({
+                id: assignedId,
+                businessId: snapshot.business.id,
+                name: 'Assigned Salesperson (Archived)',
+                email: null,
+                phone: null,
+                commissionRate: '0',
+                isActive: false,
+                createdAt: '',
+                updatedAt: '',
+                deletedAt: null,
+              });
+            }
+          }
+          return collected;
+        };
+
+        const [custRes, prodRes, allSalespeople] = await Promise.all([
           repo.queryParties(snapshot.business.id, { role: 'customer', status: 'active', pageSize: 200 }),
           repo.queryProducts(snapshot.business.id, { status: 'active', pageSize: 200 }),
-          salespeopleEnabled
-            ? repo.querySalespeople(snapshot.business.id, { status: 'active', pageSize: 100 })
-            : Promise.resolve({ items: [] as Salesperson[], total: 0, page: 1, pageSize: 100, totalPages: 1 }),
+          loadAllActiveSalespeople(),
         ]);
         if (cancelled) return;
         setCustomers(custRes.items);
         setCatalog(prodRes.items);
-        setSalespeople(spRes.items);
+        setSalespeople(allSalespeople);
 
         if (!existingDocument && !initializedDefaultRef.current) {
           initializedDefaultRef.current = true;
@@ -932,9 +981,15 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                       {salespeople.map((sp) => (
                         <option key={sp.id} value={sp.id}>
                           {sp.name}
+                          {!sp.isActive && !sp.name.includes('(Archived)') ? ' (Inactive)' : ''}
                         </option>
                       ))}
                     </select>
+                    {!loadingMaster && salespeople.filter((sp) => sp.isActive).length === 0 ? (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        No active salespeople yet — add team members under Salespeople in the sidebar.
+                      </p>
+                    ) : null}
                   </label>
                 ) : null}
 
@@ -1020,15 +1075,15 @@ export const SalesDocumentModal: React.FC<SalesDocumentModalProps> = ({
                             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                               Description *
                             </span>
-                            <input
-                              type="text"
+                            <textarea
+                              rows={3}
                               value={line.description}
                               onChange={(e) => {
                                 updateLine(idx, { description: e.target.value });
                                 clearFieldError(`item_${idx}_description`);
                               }}
-                              placeholder="Item or service description"
-                              className={`w-full rounded-md border bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 ${
+                              placeholder="Item or service description (press Enter for a new line)"
+                              className={`w-full min-h-[64px] resize-y rounded-md border bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs leading-relaxed text-slate-900 dark:text-slate-100 ${
                                 fieldErrors[`item_${idx}_description`]
                                   ? 'border-red-500 dark:border-red-500'
                                   : 'border-slate-200 dark:border-slate-700'

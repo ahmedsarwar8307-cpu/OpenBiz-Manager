@@ -271,14 +271,6 @@ export function resolvePaymentPresentation(
   };
 }
 
-const PAYMENT_DUE_TERMS_RE =
-  /\b(net\s*\d+|due\s+(within|on|upon|by|in)|payable\s+(within|on|upon|by|in)|balance\s+due|payment\s+due|days?\s+of\s+(invoice|issue|receipt)|before\s+due)\b/i;
-
-export function termsContainPaymentDueLanguage(terms?: string | null): boolean {
-  if (!terms || !terms.trim()) return false;
-  return PAYMENT_DUE_TERMS_RE.test(terms);
-}
-
 export function buildSharePdfFileName(
   documentType: 'invoice' | 'quotation',
   documentNumber: string,

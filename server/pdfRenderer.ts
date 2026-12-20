@@ -6,7 +6,6 @@ import {
   resolveDiscountPresentation,
   resolvePaymentPresentation,
   resolveTaxPresentation,
-  termsContainPaymentDueLanguage,
 } from '../src/lib/documentPresentation.ts';
 
 export type StampSignaturePlacement = 'totals_left' | 'totals_right' | 'footer_left' | 'footer_right';
@@ -178,6 +177,74 @@ function formatMoney(amount: string, currency: string, decimals: number): string
   const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   const num = fracPart !== undefined ? `${withCommas}.${fracPart}` : withCommas;
   return `${dec.isNegative() ? '-' : ''}${currency} ${num}`;
+}
+
+function wrapTextToWidth(
+  doc: PDFKit.PDFDocument,
+  rawText: string,
+  maxWidth: number,
+): string[] {
+  const safeWidth = Math.max(24, maxWidth);
+  const paragraphs = (rawText ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const lines: string[] = [];
+
+  const splitOverlongToken = (token: string): string[] => {
+    if (doc.widthOfString(token) <= safeWidth) return [token];
+    const parts: string[] = [];
+    let chunk = '';
+    for (const ch of Array.from(token)) {
+      const candidate = chunk + ch;
+      if (chunk.length > 0 && doc.widthOfString(candidate) > safeWidth) {
+        parts.push(chunk);
+        chunk = ch;
+      } else {
+        chunk = candidate;
+      }
+    }
+    if (chunk) parts.push(chunk);
+    return parts;
+  };
+
+  for (const para of paragraphs) {
+    if (para.length === 0) {
+      lines.push('');
+      continue;
+    }
+    const leadingMatch = para.match(/^[ \t]+/);
+    const leading = leadingMatch ? leadingMatch[0].replace(/\t/g, '  ') : '';
+    const trimmed = para.slice(leadingMatch ? leadingMatch[0].length : 0).trimEnd();
+    if (!trimmed) {
+      lines.push('');
+      continue;
+    }
+    const tokens = trimmed.split(/\s+/).filter(Boolean);
+    let current = leading;
+
+    for (const token of tokens) {
+      const tokenParts = splitOverlongToken(token);
+      for (const part of tokenParts) {
+        if (!current || current === leading) {
+          if (doc.widthOfString(current + part) <= safeWidth) {
+            current += part;
+          } else {
+            if (current.trim().length > 0) lines.push(current);
+            current = part;
+          }
+          continue;
+        }
+        const candidate = `${current} ${part}`;
+        if (doc.widthOfString(candidate) <= safeWidth) {
+          current = candidate;
+        } else {
+          lines.push(current);
+          current = part;
+        }
+      }
+    }
+    lines.push(current);
+  }
+
+  return lines.length > 0 ? lines : [''];
 }
 
 export async function renderSalesDocumentPdf(payload: PdfRenderPayload): Promise<Buffer> {
@@ -455,9 +522,9 @@ export async function renderSalesDocumentPdf(payload: PdfRenderPayload): Promise
     const colTaxX = colDiscX + colDiscW;
     const colTotalX = colTaxX + colTaxW;
 
+    const tableHeaderH = isCompact ? 19 : 21;
     const drawTableHeader = (topY: number) => {
-      const h = isCompact ? 19 : 21;
-      doc.rect(leftX, topY, pageWidth, h).fill(accent);
+      doc.rect(leftX, topY, pageWidth, tableHeaderH).fill(accent);
       doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(7.6);
       const ty = topY + (isCompact ? 5.5 : 6.5);
       doc.text('#', colIdxX + 4, ty, { width: colIdxW - 6, lineBreak: false });
@@ -471,12 +538,15 @@ export async function renderSalesDocumentPdf(payload: PdfRenderPayload): Promise
         doc.text('Tax', colTaxX, ty, { width: colTaxW - 4, align: 'right', lineBreak: false });
       }
       doc.text('Amount', colTotalX, ty, { width: colTotalW - 6, align: 'right', lineBreak: false });
-      return topY + h;
+      return topY + tableHeaderH;
     };
 
     y = drawTableHeader(y);
 
     const itemPadV = isCompact ? 4.5 : 6;
+    const descFontSize = isCompact ? 7.8 : 8.3;
+    const usableTablePageH = () => contentBottomY() - (doc.page.margins.top + tableHeaderH);
+
     for (let idx = 0; idx < payload.items.length; idx++) {
       const item = payload.items[idx];
       const realTaxes = getRealItemTaxes(item);
@@ -512,62 +582,154 @@ export async function renderSalesDocumentPdf(payload: PdfRenderPayload): Promise
         }
       }
 
-      doc.font('Helvetica').fontSize(isCompact ? 7.8 : 8.3);
-      const descH = doc.heightOfString(item.description, { width: colDescW - 8 });
+      const qtyStr = `${new Decimal(item.quantity).toString()}${item.unitSymbol ? ` ${item.unitSymbol}` : ''}`;
+      const priceStr = formatMoney(item.unitPrice, payload.transactionCurrency, payload.decimalPlaces);
+      const totalStr = formatMoney(item.lineTotal, payload.transactionCurrency, payload.decimalPlaces);
+
+      const drawRowMetadata = (cellY: number) => {
+        doc.fillColor(subtle).font('Helvetica').fontSize(isCompact ? 7.5 : 7.8).text(String(idx + 1), colIdxX + 4, cellY, {
+          width: colIdxW - 6,
+          lineBreak: false,
+        });
+        doc.fillColor(ink).font('Helvetica').fontSize(isCompact ? 7.8 : 8.2);
+        doc.text(qtyStr, colQtyX, cellY, { width: colQtyW - 4, align: 'right' });
+        doc.text(priceStr, colPriceX, cellY, { width: colPriceW - 4, align: 'right' });
+        if (showDiscCol) {
+          doc.fillColor(muted).font('Helvetica').fontSize(7.2).text(discCellText, colDiscX, cellY, {
+            width: colDiscW - 4,
+            align: 'right',
+          });
+        }
+        if (showTaxCol) {
+          doc.fillColor(muted).font('Helvetica').fontSize(7.2).text(taxCellText, colTaxX, cellY, {
+            width: colTaxW - 4,
+            align: 'right',
+          });
+        }
+        doc.fillColor(ink).font('Helvetica-Bold').fontSize(isCompact ? 7.8 : 8.3).text(totalStr, colTotalX, cellY, {
+          width: colTotalW - 6,
+          align: 'right',
+        });
+      };
+
+      doc.font('Helvetica').fontSize(descFontSize);
+      const lineH = doc.currentLineHeight(true);
+      const descLines = wrapTextToWidth(doc, item.description, colDescW - 8);
       const skuH = item.sku ? 9.5 : 0;
       const taxH = showTaxCol ? doc.font('Helvetica').fontSize(7.2).heightOfString(taxCellText, { width: colTaxW - 4 }) : 0;
       const discH = showDiscCol ? doc.font('Helvetica').fontSize(7.2).heightOfString(discCellText, { width: colDiscW - 4 }) : 0;
-      const rowContentH = Math.max(descH + skuH, taxH, discH, 10.5);
-      const rowH = rowContentH + itemPadV * 2;
+      const metaH = Math.max(taxH, discH, 10.5);
+      const fullRowContentH = Math.max(descLines.length * lineH + skuH, metaH);
+      const fullRowH = fullRowContentH + itemPadV * 2;
 
-      y = ensureSpace(rowH, () => drawTableHeader(doc.page.margins.top));
+      if (fullRowH <= usableTablePageH()) {
+        y = ensureSpace(fullRowH, () => drawTableHeader(doc.page.margins.top));
+        if (idx % 2 === 1) {
+          doc.rect(leftX, y, pageWidth, fullRowH).fill(zebraFill);
+        }
+        const cellY = y + itemPadV;
+        drawRowMetadata(cellY);
 
-      if (idx % 2 === 1) {
-        doc.rect(leftX, y, pageWidth, rowH).fill(zebraFill);
+        doc.fillColor(ink).font('Helvetica').fontSize(descFontSize);
+        let textY = cellY;
+        for (const descLine of descLines) {
+          if (descLine.length > 0) {
+            doc.text(descLine, colDescX + 4, textY, { width: colDescW - 8, lineBreak: false });
+          }
+          textY += lineH;
+        }
+        if (item.sku) {
+          doc.fillColor(subtle).font('Helvetica').fontSize(7).text(`SKU: ${item.sku}`, colDescX + 4, textY + 1, {
+            width: colDescW - 8,
+            lineBreak: false,
+          });
+        }
+
+        y += fullRowH;
+        doc.moveTo(leftX, y).lineTo(rightX, y).strokeColor(rowRule).lineWidth(0.5).stroke();
+      } else {
+        // Ultra-tall single item description: safely paginate across pages with repeated table headers
+        const minFirstChunkH = Math.max(metaH, lineH * 2) + itemPadV * 2;
+        y = ensureSpace(minFirstChunkH, () => drawTableHeader(doc.page.margins.top));
+
+        let cursor = 0;
+        let isFirstChunk = true;
+        let skuDrawn = !item.sku;
+
+        while (cursor < descLines.length || !skuDrawn) {
+          const remaining = descLines.length - cursor;
+          const availInnerH = contentBottomY() - y - itemPadV * 2;
+
+          if (availInnerH < lineH) {
+            doc.addPage();
+            y = drawTableHeader(doc.page.margins.top);
+            continue;
+          }
+
+          let takeCount = 0;
+          let drawSkuHere = false;
+          if (remaining > 0) {
+            const maxLines = Math.max(1, Math.floor(availInnerH / lineH));
+            takeCount = Math.min(remaining, maxLines);
+            if (takeCount === remaining && !skuDrawn) {
+              if (takeCount * lineH + skuH <= availInnerH) {
+                drawSkuHere = true;
+              }
+            }
+          } else if (!skuDrawn) {
+            if (skuH <= availInnerH) {
+              drawSkuHere = true;
+            } else {
+              doc.addPage();
+              y = drawTableHeader(doc.page.margins.top);
+              continue;
+            }
+          }
+
+          const slice = descLines.slice(cursor, cursor + takeCount);
+          const chunkContentH = Math.max(
+            slice.length * lineH + (drawSkuHere ? skuH : 0),
+            isFirstChunk ? metaH : 0,
+          );
+          const chunkH = chunkContentH + itemPadV * 2;
+
+          if (idx % 2 === 1) {
+            doc.rect(leftX, y, pageWidth, chunkH).fill(zebraFill);
+          }
+
+          const cellY = y + itemPadV;
+          if (isFirstChunk) {
+            drawRowMetadata(cellY);
+            isFirstChunk = false;
+          }
+
+          doc.fillColor(ink).font('Helvetica').fontSize(descFontSize);
+          let textY = cellY;
+          for (const descLine of slice) {
+            if (descLine.length > 0) {
+              doc.text(descLine, colDescX + 4, textY, { width: colDescW - 8, lineBreak: false });
+            }
+            textY += lineH;
+          }
+          if (drawSkuHere && item.sku) {
+            doc.fillColor(subtle).font('Helvetica').fontSize(7).text(`SKU: ${item.sku}`, colDescX + 4, textY + 1, {
+              width: colDescW - 8,
+              lineBreak: false,
+            });
+            skuDrawn = true;
+          }
+
+          cursor += takeCount;
+          y += chunkH;
+
+          if (cursor < descLines.length || !skuDrawn) {
+            doc.addPage();
+            y = drawTableHeader(doc.page.margins.top);
+          }
+        }
+
+        doc.moveTo(leftX, y).lineTo(rightX, y).strokeColor(rowRule).lineWidth(0.5).stroke();
       }
-
-      const cellY = y + itemPadV;
-      doc.fillColor(subtle).font('Helvetica').fontSize(isCompact ? 7.5 : 7.8).text(String(idx + 1), colIdxX + 4, cellY, {
-        width: colIdxW - 6,
-      });
-
-      doc.fillColor(ink).font('Helvetica').fontSize(isCompact ? 7.8 : 8.3).text(item.description, colDescX + 4, cellY, {
-        width: colDescW - 8,
-      });
-      if (item.sku) {
-        doc.fillColor(subtle).font('Helvetica').fontSize(7).text(`SKU: ${item.sku}`, colDescX + 4, doc.y + 1, {
-          width: colDescW - 8,
-        });
-      }
-
-      const qtyStr = `${new Decimal(item.quantity).toString()}${item.unitSymbol ? ` ${item.unitSymbol}` : ''}`;
-      doc.fillColor(ink).font('Helvetica').fontSize(isCompact ? 7.8 : 8.2);
-      doc.text(qtyStr, colQtyX, cellY, { width: colQtyW - 4, align: 'right' });
-      doc.text(formatMoney(item.unitPrice, payload.transactionCurrency, payload.decimalPlaces), colPriceX, cellY, {
-        width: colPriceW - 4,
-        align: 'right',
-      });
-      if (showDiscCol) {
-        doc.fillColor(muted).font('Helvetica').fontSize(7.2).text(discCellText, colDiscX, cellY, {
-          width: colDiscW - 4,
-          align: 'right',
-        });
-      }
-      if (showTaxCol) {
-        doc.fillColor(muted).font('Helvetica').fontSize(7.2).text(taxCellText, colTaxX, cellY, {
-          width: colTaxW - 4,
-          align: 'right',
-        });
-      }
-      doc.fillColor(ink).font('Helvetica-Bold').fontSize(isCompact ? 7.8 : 8.3).text(
-        formatMoney(item.lineTotal, payload.transactionCurrency, payload.decimalPlaces),
-        colTotalX,
-        cellY,
-        { width: colTotalW - 6, align: 'right' },
-      );
-
-      y += rowH;
-      doc.moveTo(leftX, y).lineTo(rightX, y).strokeColor(rowRule).lineWidth(0.5).stroke();
     }
 
     // Build totals summary rows conditionally (no zero tax/discount clutter!)
@@ -890,23 +1052,11 @@ export async function renderSalesDocumentPdf(payload: PdfRenderPayload): Promise
 
     const trimmedTerms = typeof payload.terms === 'string' ? payload.terms.trim() : '';
     if (trimmedTerms) {
-      const showSettledNote =
-        payPres?.mode === 'paid' && termsContainPaymentDueLanguage(trimmedTerms);
       doc.font('Helvetica').fontSize(8);
-      const termsH = doc.heightOfString(trimmedTerms, { width: pageWidth }) + 18 + (showSettledNote ? 12 : 0);
+      const termsH = doc.heightOfString(trimmedTerms, { width: pageWidth }) + 18;
       y = ensureSpace(Math.min(termsH, 90));
       doc.font('Helvetica-Bold').fontSize(8).fillColor(ink).text('Terms & Conditions', leftX, y);
-      let termsBodyY = doc.y + 2;
-      if (showSettledNote) {
-        doc.font('Helvetica-Oblique').fontSize(7.4).fillColor(paidColor).text(
-          'Original contractual terms preserved below. This invoice has been paid in full.',
-          leftX,
-          termsBodyY,
-          { width: pageWidth },
-        );
-        termsBodyY = doc.y + 2;
-      }
-      doc.font('Helvetica').fontSize(8).fillColor(muted).text(trimmedTerms, leftX, termsBodyY, { width: pageWidth });
+      doc.font('Helvetica').fontSize(8).fillColor(muted).text(trimmedTerms, leftX, doc.y + 2, { width: pageWidth });
       y = doc.y + 10;
     }
 
