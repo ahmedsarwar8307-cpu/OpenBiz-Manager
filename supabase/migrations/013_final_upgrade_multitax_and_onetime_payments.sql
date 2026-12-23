@@ -263,7 +263,7 @@ SELECT
   qi.quotation_id,
   qi.id,
   qi.tax_rate_id,
-  COALESCE(NULLIF(pg_catalog.trim(qi.tax_rate_name), ''), tr.name, 'Tax'),
+  COALESCE(NULLIF(pg_catalog.btrim(qi.tax_rate_name), ''), tr.name, 'Tax'),
   tr.code,
   CASE
     WHEN qi.tax_type = 'withholding' THEN 'withholding'
@@ -297,7 +297,7 @@ SELECT
   ii.invoice_id,
   ii.id,
   ii.tax_rate_id,
-  COALESCE(NULLIF(pg_catalog.trim(ii.tax_rate_name), ''), tr.name, 'Tax'),
+  COALESCE(NULLIF(pg_catalog.btrim(ii.tax_rate_name), ''), tr.name, 'Tax'),
   tr.code,
   CASE
     WHEN ii.tax_type = 'withholding' THEN 'withholding'
@@ -331,7 +331,7 @@ SELECT
   pbi.purchase_bill_id,
   pbi.id,
   pbi.tax_rate_id,
-  COALESCE(NULLIF(pg_catalog.trim(pbi.tax_rate_name), ''), tr.name, 'Tax'),
+  COALESCE(NULLIF(pg_catalog.btrim(pbi.tax_rate_name), ''), tr.name, 'Tax'),
   tr.code,
   CASE
     WHEN pbi.tax_type = 'withholding' THEN 'withholding'
@@ -565,7 +565,7 @@ ALTER TABLE public.payments
   ADD CONSTRAINT chk_payments_party_or_recipient
   CHECK (
     party_id IS NOT NULL
-    OR pg_catalog.char_length(pg_catalog.trim(COALESCE(recipient_label, ''))) > 0
+    OR pg_catalog.char_length(pg_catalog.btrim(COALESCE(recipient_label, ''))) > 0
   );
 
 ALTER TABLE public.credit_notes
@@ -684,7 +684,7 @@ BEGIN
         is_compound, is_withholding, sort_order
       ) VALUES (
         p_business_id, p_quotation_id, v_item.id, v_item.tax_rate_id,
-        COALESCE(NULLIF(pg_catalog.trim(v_item.tax_rate_name), ''), 'Tax'),
+        COALESCE(NULLIF(pg_catalog.btrim(v_item.tax_rate_name), ''), 'Tax'),
         CASE WHEN v_item.tax_type = 'withholding' THEN 'withholding' WHEN v_item.tax_rate_percent = 0 THEN 'zero_rated' ELSE 'standard' END,
         v_item.tax_type, 'line_net', v_item.tax_rate_percent, 10,
         FALSE, (v_item.tax_type = 'withholding'), 0
@@ -953,7 +953,7 @@ BEGIN
         is_compound, is_withholding, sort_order
       ) VALUES (
         p_business_id, p_invoice_id, v_item.id, v_item.tax_rate_id,
-        COALESCE(NULLIF(pg_catalog.trim(v_item.tax_rate_name), ''), 'Tax'),
+        COALESCE(NULLIF(pg_catalog.btrim(v_item.tax_rate_name), ''), 'Tax'),
         CASE WHEN v_item.tax_type = 'withholding' THEN 'withholding' WHEN v_item.tax_rate_percent = 0 THEN 'zero_rated' ELSE 'standard' END,
         v_item.tax_type, 'line_net', v_item.tax_rate_percent, 10,
         FALSE, (v_item.tax_type = 'withholding'), 0
@@ -1355,7 +1355,7 @@ BEGIN
         is_compound, is_withholding, sort_order
       ) VALUES (
         p_business_id, p_bill_id, v_item.id, v_item.tax_rate_id,
-        COALESCE(NULLIF(pg_catalog.trim(v_item.tax_rate_name), ''), 'Tax'),
+        COALESCE(NULLIF(pg_catalog.btrim(v_item.tax_rate_name), ''), 'Tax'),
         CASE WHEN v_item.tax_type = 'withholding' THEN 'withholding' WHEN v_item.tax_rate_percent = 0 THEN 'zero_rated' ELSE 'standard' END,
         v_item.tax_type, 'line_net', v_item.tax_rate_percent, 10,
         FALSE, (v_item.tax_type = 'withholding'), 0
@@ -1604,8 +1604,8 @@ BEGIN
   -- If one-time recipient payment, resolve recipient_label from first allocated invoice before insert
   IF p_party_id IS NULL THEN
     SELECT COALESCE(
-      NULLIF(pg_catalog.trim(i.party_snapshot->>'displayName'), ''),
-      NULLIF(pg_catalog.trim(i.recipient_snapshot->>'displayName'), ''),
+      NULLIF(pg_catalog.btrim(i.party_snapshot->>'displayName'), ''),
+      NULLIF(pg_catalog.btrim(i.recipient_snapshot->>'displayName'), ''),
       'One-Time Recipient'
     ) INTO v_recipient_label
     FROM public.invoices i
@@ -1623,8 +1623,8 @@ BEGIN
     p_business_id, v_doc_no, p_party_id, v_recipient_label, COALESCE(p_payment_date, CURRENT_DATE),
     p_transaction_currency, v_biz.default_currency, p_exchange_rate,
     v_rounded_amt, v_base_amt, COALESCE(p_payment_method, 'bank_transfer'),
-    NULLIF(pg_catalog.trim(COALESCE(p_reference_no, '')), ''),
-    NULLIF(pg_catalog.trim(COALESCE(p_notes, '')), ''),
+    NULLIF(pg_catalog.btrim(COALESCE(p_reference_no, '')), ''),
+    NULLIF(pg_catalog.btrim(COALESCE(p_notes, '')), ''),
     'recorded', auth.uid()
   )
   RETURNING * INTO v_payment;
@@ -1743,7 +1743,7 @@ BEGIN
   IF NOT public.auth_is_module_enabled(p_business_id, 'payments') THEN
     RAISE EXCEPTION 'Payments module is disabled.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_reason, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_reason, ''))) = 0 THEN
     RAISE EXCEPTION 'Credit note reason is required.';
   END IF;
 
@@ -1788,8 +1788,8 @@ BEGIN
     END IF;
 
     v_recipient_label := COALESCE(
-      NULLIF(pg_catalog.trim(v_inv.party_snapshot->>'displayName'), ''),
-      NULLIF(pg_catalog.trim(v_inv.recipient_snapshot->>'displayName'), '')
+      NULLIF(pg_catalog.btrim(v_inv.party_snapshot->>'displayName'), ''),
+      NULLIF(pg_catalog.btrim(v_inv.recipient_snapshot->>'displayName'), '')
     );
 
     SELECT (
@@ -1818,7 +1818,7 @@ BEGIN
     transaction_currency, base_currency, exchange_rate, total_amount, base_total_amount, reason, created_by
   ) VALUES (
     p_business_id, v_doc_no, 'issued', p_party_id, v_recipient_label, p_invoice_id, COALESCE(p_issue_date, CURRENT_DATE),
-    p_transaction_currency, v_biz.default_currency, p_exchange_rate, v_amt, v_base_amt, pg_catalog.trim(p_reason), auth.uid()
+    p_transaction_currency, v_biz.default_currency, p_exchange_rate, v_amt, v_base_amt, pg_catalog.btrim(p_reason), auth.uid()
   )
   RETURNING * INTO v_cn;
 
@@ -1888,7 +1888,7 @@ BEGIN
     END IF;
   END IF;
 
-  v_display_name := pg_catalog.trim(COALESCE(v_snap->>'displayName', ''));
+  v_display_name := pg_catalog.btrim(COALESCE(v_snap->>'displayName', ''));
   IF pg_catalog.char_length(v_display_name) = 0 THEN
     RAISE EXCEPTION 'No one-time recipient details found on this document.';
   END IF;
@@ -1899,10 +1899,10 @@ BEGIN
   ) VALUES (
     p_business_id,
     v_display_name,
-    NULLIF(pg_catalog.trim(COALESCE(v_snap->>'legalName', '')), ''),
-    NULLIF(pg_catalog.trim(COALESCE(v_snap->>'email', '')), ''),
-    NULLIF(pg_catalog.trim(COALESCE(v_snap->>'phone', '')), ''),
-    NULLIF(pg_catalog.trim(COALESCE(v_snap->>'taxId', '')), ''),
+    NULLIF(pg_catalog.btrim(COALESCE(v_snap->>'legalName', '')), ''),
+    NULLIF(pg_catalog.btrim(COALESCE(v_snap->>'email', '')), ''),
+    NULLIF(pg_catalog.btrim(COALESCE(v_snap->>'phone', '')), ''),
+    NULLIF(pg_catalog.btrim(COALESCE(v_snap->>'taxId', '')), ''),
     v_biz.default_currency,
     30,
     TRUE
@@ -1912,7 +1912,7 @@ BEGIN
   INSERT INTO public.party_roles (business_id, party_id, role, credit_limit, opening_balance)
   VALUES (p_business_id, v_party.id, 'customer', 0, 0);
 
-  v_billing_addr := pg_catalog.trim(COALESCE(v_snap->>'billingAddress', ''));
+  v_billing_addr := pg_catalog.btrim(COALESCE(v_snap->>'billingAddress', ''));
   IF pg_catalog.char_length(v_billing_addr) > 0 THEN
     INSERT INTO public.party_addresses (
       business_id, party_id, address_type, line1, country_code, is_default

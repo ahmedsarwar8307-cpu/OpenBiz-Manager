@@ -159,7 +159,7 @@ BEGIN
     RAISE EXCEPTION 'Add at least one expense row before saving.';
   END IF;
 
-  v_clean_req_id := NULLIF(pg_catalog.trim(COALESCE(p_client_request_id, '')), '');
+  v_clean_req_id := NULLIF(pg_catalog.btrim(COALESCE(p_client_request_id, '')), '');
 
   -- Idempotency check: prevent duplicate entries on retries
   IF v_clean_req_id IS NOT NULL THEN
@@ -195,7 +195,7 @@ BEGIN
   FOR v_row IN SELECT * FROM pg_catalog.jsonb_array_elements(p_rows)
   LOOP
     v_idx := v_idx + 1;
-    v_desc := pg_catalog.trim(COALESCE(v_row->>'description', ''));
+    v_desc := pg_catalog.btrim(COALESCE(v_row->>'description', ''));
     IF pg_catalog.char_length(v_desc) = 0 THEN
       RAISE EXCEPTION 'Row %: Description is required.', v_idx;
     END IF;
@@ -223,13 +223,13 @@ BEGIN
       RAISE EXCEPTION 'Row %: Amount must be greater than zero.', v_idx;
     END IF;
 
-    v_method := COALESCE(NULLIF(pg_catalog.trim(COALESCE(v_row->>'paymentMethod', '')), ''), 'cash');
+    v_method := COALESCE(NULLIF(pg_catalog.btrim(COALESCE(v_row->>'paymentMethod', '')), ''), 'cash');
     IF v_method NOT IN ('bank_transfer', 'cash', 'card', 'cheque', 'online', 'other') THEN
       RAISE EXCEPTION 'Row %: Unsupported payment method (%).', v_idx, v_method;
     END IF;
 
     BEGIN
-      v_row_date := COALESCE(NULLIF(pg_catalog.trim(COALESCE(v_row->>'expenseDate', '')), '')::DATE, p_register_date);
+      v_row_date := COALESCE(NULLIF(pg_catalog.btrim(COALESCE(v_row->>'expenseDate', '')), '')::DATE, p_register_date);
     EXCEPTION WHEN OTHERS THEN
       RAISE EXCEPTION 'Row %: Expense date must be a valid YYYY-MM-DD date.', v_idx;
     END;
@@ -240,22 +240,22 @@ BEGIN
     business_id, register_date, currency, notes, status, client_request_id, entry_count, created_by
   ) VALUES (
     p_business_id, p_register_date, v_biz.default_currency,
-    NULLIF(pg_catalog.trim(COALESCE(p_notes, '')), ''), 'saved', v_clean_req_id,
+    NULLIF(pg_catalog.btrim(COALESCE(p_notes, '')), ''), 'saved', v_clean_req_id,
     pg_catalog.jsonb_array_length(p_rows), auth.uid()
   )
   RETURNING * INTO v_reg;
 
   FOR v_row IN SELECT * FROM pg_catalog.jsonb_array_elements(p_rows)
   LOOP
-    v_desc := pg_catalog.trim(COALESCE(v_row->>'description', ''));
+    v_desc := pg_catalog.btrim(COALESCE(v_row->>'description', ''));
     v_cat_id := (v_row->>'categoryId')::UUID;
-    v_payee := NULLIF(pg_catalog.trim(COALESCE(v_row->>'payeeName', '')), '');
+    v_payee := NULLIF(pg_catalog.btrim(COALESCE(v_row->>'payeeName', '')), '');
     v_amount := public.round_currency((v_row->>'amount')::NUMERIC, v_decimals, v_set.rounding_mode);
     v_base_amt := v_amount;
-    v_method := COALESCE(NULLIF(pg_catalog.trim(COALESCE(v_row->>'paymentMethod', '')), ''), 'cash');
-    v_ref := NULLIF(pg_catalog.trim(COALESCE(v_row->>'referenceNo', '')), '');
-    v_note := NULLIF(pg_catalog.trim(COALESCE(v_row->>'notes', '')), '');
-    v_row_date := COALESCE(NULLIF(pg_catalog.trim(COALESCE(v_row->>'expenseDate', '')), '')::DATE, p_register_date);
+    v_method := COALESCE(NULLIF(pg_catalog.btrim(COALESCE(v_row->>'paymentMethod', '')), ''), 'cash');
+    v_ref := NULLIF(pg_catalog.btrim(COALESCE(v_row->>'referenceNo', '')), '');
+    v_note := NULLIF(pg_catalog.btrim(COALESCE(v_row->>'notes', '')), '');
+    v_row_date := COALESCE(NULLIF(pg_catalog.btrim(COALESCE(v_row->>'expenseDate', '')), '')::DATE, p_register_date);
 
     v_doc_no := public.next_document_number(p_business_id, 'expense');
 

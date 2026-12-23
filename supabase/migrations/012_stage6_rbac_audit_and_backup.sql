@@ -257,7 +257,7 @@ BEGIN
     RAISE EXCEPTION 'Invalid invitation role: %', p_role_key;
   END IF;
 
-  v_email := lower(pg_catalog.trim(p_invited_email));
+  v_email := lower(pg_catalog.btrim(p_invited_email));
   IF pg_catalog.char_length(v_email) < 4 OR v_email NOT LIKE '%@%.%' THEN
     RAISE EXCEPTION 'A valid email address is required.';
   END IF;
@@ -358,7 +358,7 @@ BEGIN
     RAISE EXCEPTION 'Authentication required';
   END IF;
 
-  v_jwt_email := lower(pg_catalog.trim(COALESCE(auth.jwt() ->> 'email', '')));
+  v_jwt_email := lower(pg_catalog.btrim(COALESCE(auth.jwt() ->> 'email', '')));
   IF v_jwt_email = '' THEN
     RAISE EXCEPTION 'Verified user email is required to accept an invitation.';
   END IF;
@@ -376,7 +376,7 @@ BEGIN
     RAISE EXCEPTION 'Invitation is no longer active.';
   END IF;
 
-  IF lower(pg_catalog.trim(v_inv.invited_email)) <> v_jwt_email THEN
+  IF lower(pg_catalog.btrim(v_inv.invited_email)) <> v_jwt_email THEN
     RAISE EXCEPTION 'Invitation email does not match the signed-in account.';
   END IF;
 

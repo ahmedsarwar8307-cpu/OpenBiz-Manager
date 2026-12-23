@@ -20,7 +20,7 @@ ALTER TABLE public.quotations
     party_id IS NOT NULL
     OR (
       recipient_snapshot IS NOT NULL
-      AND pg_catalog.char_length(pg_catalog.trim(COALESCE(recipient_snapshot->>'displayName', ''))) > 0
+      AND pg_catalog.char_length(pg_catalog.btrim(COALESCE(recipient_snapshot->>'displayName', ''))) > 0
     )
   );
 
@@ -36,7 +36,7 @@ ALTER TABLE public.invoices
     party_id IS NOT NULL
     OR (
       recipient_snapshot IS NOT NULL
-      AND pg_catalog.char_length(pg_catalog.trim(COALESCE(recipient_snapshot->>'displayName', ''))) > 0
+      AND pg_catalog.char_length(pg_catalog.btrim(COALESCE(recipient_snapshot->>'displayName', ''))) > 0
     )
   );
 
@@ -121,7 +121,7 @@ BEGIN
   INSERT INTO public.businesses (
     name, business_type, country_code, timezone, default_currency, created_by
   ) VALUES (
-    pg_catalog.trim(p_name), p_business_type, p_country_code, p_timezone, p_default_currency, v_user_id
+    pg_catalog.btrim(p_name), p_business_type, p_country_code, p_timezone, p_default_currency, v_user_id
   ) RETURNING id INTO v_business_id;
 
   INSERT INTO public.business_settings (business_id, rounding_mode)
@@ -186,7 +186,7 @@ BEGIN
     'create_business',
     'businesses',
     v_business_id,
-    pg_catalog.jsonb_build_object('name', pg_catalog.trim(p_name), 'currency', p_default_currency)
+    pg_catalog.jsonb_build_object('name', pg_catalog.btrim(p_name), 'currency', p_default_currency)
   );
 
   RETURN v_business_id;
@@ -318,7 +318,7 @@ BEGIN
       'isOneTimeRecipient', FALSE
     );
   ELSE
-    v_display_name := pg_catalog.trim(COALESCE(p_recipient_snapshot->>'displayName', ''));
+    v_display_name := pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'displayName', ''));
     IF pg_catalog.char_length(v_display_name) = 0 THEN
       RAISE EXCEPTION 'Recipient name is required before issuing a document.';
     END IF;
@@ -326,12 +326,12 @@ BEGIN
     party_snap := pg_catalog.jsonb_build_object(
       'id', NULL,
       'displayName', v_display_name,
-      'legalName', NULLIF(pg_catalog.trim(COALESCE(p_recipient_snapshot->>'legalName', '')), ''),
-      'email', NULLIF(pg_catalog.trim(COALESCE(p_recipient_snapshot->>'email', '')), ''),
-      'phone', NULLIF(pg_catalog.trim(COALESCE(p_recipient_snapshot->>'phone', '')), ''),
-      'taxId', NULLIF(pg_catalog.trim(COALESCE(p_recipient_snapshot->>'taxId', '')), ''),
+      'legalName', NULLIF(pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'legalName', '')), ''),
+      'email', NULLIF(pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'email', '')), ''),
+      'phone', NULLIF(pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'phone', '')), ''),
+      'taxId', NULLIF(pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'taxId', '')), ''),
       'paymentTermsDays', 30,
-      'billingAddress', NULLIF(pg_catalog.trim(COALESCE(p_recipient_snapshot->>'billingAddress', '')), ''),
+      'billingAddress', NULLIF(pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'billingAddress', '')), ''),
       'isOneTimeRecipient', TRUE
     );
   END IF;
@@ -840,7 +840,7 @@ BEGIN
     END IF;
   END IF;
 
-  v_display_name := pg_catalog.trim(COALESCE(v_snap->>'displayName', ''));
+  v_display_name := pg_catalog.btrim(COALESCE(v_snap->>'displayName', ''));
   IF pg_catalog.char_length(v_display_name) = 0 THEN
     RAISE EXCEPTION 'No one-time recipient details found on this document.';
   END IF;
@@ -851,10 +851,10 @@ BEGIN
   ) VALUES (
     p_business_id,
     v_display_name,
-    NULLIF(pg_catalog.trim(COALESCE(v_snap->>'legalName', '')), ''),
-    NULLIF(pg_catalog.trim(COALESCE(v_snap->>'email', '')), ''),
-    NULLIF(pg_catalog.trim(COALESCE(v_snap->>'phone', '')), ''),
-    NULLIF(pg_catalog.trim(COALESCE(v_snap->>'taxId', '')), ''),
+    NULLIF(pg_catalog.btrim(COALESCE(v_snap->>'legalName', '')), ''),
+    NULLIF(pg_catalog.btrim(COALESCE(v_snap->>'email', '')), ''),
+    NULLIF(pg_catalog.btrim(COALESCE(v_snap->>'phone', '')), ''),
+    NULLIF(pg_catalog.btrim(COALESCE(v_snap->>'taxId', '')), ''),
     v_biz.default_currency,
     30,
     TRUE
@@ -864,7 +864,7 @@ BEGIN
   INSERT INTO public.party_roles (business_id, party_id, role, credit_limit, opening_balance)
   VALUES (p_business_id, v_party.id, 'customer', 0, 0);
 
-  v_billing_addr := pg_catalog.trim(COALESCE(v_snap->>'billingAddress', ''));
+  v_billing_addr := pg_catalog.btrim(COALESCE(v_snap->>'billingAddress', ''));
   IF pg_catalog.char_length(v_billing_addr) > 0 THEN
     INSERT INTO public.party_addresses (
       business_id, party_id, address_type, line1, country_code, is_default

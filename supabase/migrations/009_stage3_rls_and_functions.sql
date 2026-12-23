@@ -157,7 +157,7 @@ BEGIN
   IF NOT public.auth_has_business_role(p_business_id, ARRAY['owner', 'admin', 'accountant']) THEN
     RAISE EXCEPTION 'Only owners, admins, or accountants can cancel issued invoices.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_reason, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_reason, ''))) = 0 THEN
     RAISE EXCEPTION 'Cancellation reason is required.';
   END IF;
 
@@ -195,7 +195,7 @@ BEGIN
   UPDATE public.invoices
   SET status = 'cancelled',
       cancelled_at = pg_catalog.now(),
-      cancel_reason = pg_catalog.trim(p_reason)
+      cancel_reason = pg_catalog.btrim(p_reason)
   WHERE id = p_invoice_id
   RETURNING * INTO v_inv;
   PERFORM pg_catalog.set_config('openbiz.internal_doc_transition', 'false', TRUE);
@@ -217,7 +217,7 @@ BEGIN
     'cancel_invoice',
     'invoices',
     p_invoice_id,
-    pg_catalog.jsonb_build_object('document_number', v_inv.document_number, 'reason', pg_catalog.trim(p_reason))
+    pg_catalog.jsonb_build_object('document_number', v_inv.document_number, 'reason', pg_catalog.btrim(p_reason))
   );
 
   RETURN v_inv;
@@ -313,8 +313,8 @@ BEGIN
     p_business_id, v_doc_no, p_party_id, COALESCE(p_payment_date, CURRENT_DATE),
     p_transaction_currency, v_biz.default_currency, p_exchange_rate,
     v_rounded_amt, v_base_amt, COALESCE(p_payment_method, 'bank_transfer'),
-    NULLIF(pg_catalog.trim(COALESCE(p_reference_no, '')), ''),
-    NULLIF(pg_catalog.trim(COALESCE(p_notes, '')), ''),
+    NULLIF(pg_catalog.btrim(COALESCE(p_reference_no, '')), ''),
+    NULLIF(pg_catalog.btrim(COALESCE(p_notes, '')), ''),
     'recorded', auth.uid()
   )
   RETURNING * INTO v_payment;
@@ -567,7 +567,7 @@ BEGIN
   IF p_refund_type NOT IN ('refund', 'reversal') THEN
     RAISE EXCEPTION 'Invalid refund type. Must be refund or reversal.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_reason, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_reason, ''))) = 0 THEN
     RAISE EXCEPTION 'Refund or reversal reason is required.';
   END IF;
 
@@ -638,7 +638,7 @@ BEGIN
   ) VALUES (
     p_business_id, v_refund_no, v_pay.id, p_refund_type, COALESCE(p_refund_date, CURRENT_DATE),
     v_refund_amt, v_base_amt, v_unalloc_refund, COALESCE(p_payment_method, v_pay.payment_method),
-    NULLIF(pg_catalog.trim(COALESCE(p_reference_no, '')), ''), pg_catalog.trim(p_reason), 'recorded', auth.uid()
+    NULLIF(pg_catalog.btrim(COALESCE(p_reference_no, '')), ''), pg_catalog.btrim(p_reason), 'recorded', auth.uid()
   )
   RETURNING * INTO v_refund;
 
@@ -694,7 +694,7 @@ BEGIN
       'refund_type', p_refund_type,
       'amount', v_refund_amt,
       'unallocated_refund_amount', v_unalloc_refund,
-      'reason', pg_catalog.trim(p_reason)
+      'reason', pg_catalog.btrim(p_reason)
     )
   );
 
@@ -719,7 +719,7 @@ BEGIN
   IF NOT public.auth_has_business_role(p_business_id, ARRAY['owner', 'admin', 'accountant']) THEN
     RAISE EXCEPTION 'Unauthorized to void payment refunds.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_reason, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_reason, ''))) = 0 THEN
     RAISE EXCEPTION 'Void reason is required.';
   END IF;
 
@@ -737,7 +737,7 @@ BEGIN
 
   PERFORM pg_catalog.set_config('openbiz.internal_fin_transition', 'true', TRUE);
   UPDATE public.payment_refunds
-  SET status = 'voided', voided_at = pg_catalog.now(), void_reason = pg_catalog.trim(p_reason)
+  SET status = 'voided', voided_at = pg_catalog.now(), void_reason = pg_catalog.btrim(p_reason)
   WHERE id = v_ref.id
   RETURNING * INTO v_ref;
 
@@ -749,7 +749,7 @@ BEGIN
   INSERT INTO public.audit_logs (business_id, actor_user_id, action, entity_type, entity_id, after_json)
   VALUES (
     p_business_id, auth.uid(), 'void_payment_refund', 'payment_refunds', v_ref.id,
-    pg_catalog.jsonb_build_object('refund_number', v_ref.refund_number, 'reason', pg_catalog.trim(p_reason))
+    pg_catalog.jsonb_build_object('refund_number', v_ref.refund_number, 'reason', pg_catalog.btrim(p_reason))
   );
 
   RETURN v_ref;
@@ -790,7 +790,7 @@ BEGIN
   IF NOT public.auth_is_module_enabled(p_business_id, 'payments') THEN
     RAISE EXCEPTION 'Payments module is disabled.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_reason, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_reason, ''))) = 0 THEN
     RAISE EXCEPTION 'Credit note reason is required.';
   END IF;
   IF NOT EXISTS (
@@ -849,7 +849,7 @@ BEGIN
     transaction_currency, base_currency, exchange_rate, total_amount, base_total_amount, reason, created_by
   ) VALUES (
     p_business_id, v_doc_no, 'issued', p_party_id, p_invoice_id, COALESCE(p_issue_date, CURRENT_DATE),
-    p_transaction_currency, v_biz.default_currency, p_exchange_rate, v_amt, v_base_amt, pg_catalog.trim(p_reason), auth.uid()
+    p_transaction_currency, v_biz.default_currency, p_exchange_rate, v_amt, v_base_amt, pg_catalog.btrim(p_reason), auth.uid()
   )
   RETURNING * INTO v_cn;
 
@@ -879,7 +879,7 @@ BEGIN
   IF NOT public.auth_has_business_role(p_business_id, ARRAY['owner', 'admin', 'accountant']) THEN
     RAISE EXCEPTION 'Unauthorized to void credit notes.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_reason, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_reason, ''))) = 0 THEN
     RAISE EXCEPTION 'Void reason is required.';
   END IF;
 
@@ -897,7 +897,7 @@ BEGIN
 
   PERFORM pg_catalog.set_config('openbiz.internal_fin_transition', 'true', TRUE);
   UPDATE public.credit_notes
-  SET status = 'voided', voided_at = pg_catalog.now(), void_reason = pg_catalog.trim(p_reason)
+  SET status = 'voided', voided_at = pg_catalog.now(), void_reason = pg_catalog.btrim(p_reason)
   WHERE id = v_cn.id
   RETURNING * INTO v_cn;
   PERFORM pg_catalog.set_config('openbiz.internal_fin_transition', 'false', TRUE);
@@ -905,7 +905,7 @@ BEGIN
   INSERT INTO public.audit_logs (business_id, actor_user_id, action, entity_type, entity_id, after_json)
   VALUES (
     p_business_id, auth.uid(), 'void_credit_note', 'credit_notes', v_cn.id,
-    pg_catalog.jsonb_build_object('document_number', v_cn.document_number, 'reason', pg_catalog.trim(p_reason))
+    pg_catalog.jsonb_build_object('document_number', v_cn.document_number, 'reason', pg_catalog.btrim(p_reason))
   );
 
   RETURN v_cn;
@@ -1090,7 +1090,7 @@ BEGIN
   IF NOT public.auth_has_business_role(p_business_id, ARRAY['owner', 'admin', 'accountant']) THEN
     RAISE EXCEPTION 'Only owners, admins, or accountants can cancel issued purchase bills.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_reason, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_reason, ''))) = 0 THEN
     RAISE EXCEPTION 'Cancellation reason is required.';
   END IF;
 
@@ -1124,7 +1124,7 @@ BEGIN
   UPDATE public.purchase_bills
   SET status = 'cancelled',
       cancelled_at = pg_catalog.now(),
-      cancel_reason = pg_catalog.trim(p_reason)
+      cancel_reason = pg_catalog.btrim(p_reason)
   WHERE id = p_bill_id
   RETURNING * INTO v_bill;
   PERFORM pg_catalog.set_config('openbiz.internal_doc_transition', 'false', TRUE);
@@ -1132,7 +1132,7 @@ BEGIN
   INSERT INTO public.audit_logs (business_id, actor_user_id, action, entity_type, entity_id, after_json)
   VALUES (
     p_business_id, auth.uid(), 'cancel_purchase_bill', 'purchase_bills', p_bill_id,
-    pg_catalog.jsonb_build_object('document_number', v_bill.document_number, 'reason', pg_catalog.trim(p_reason))
+    pg_catalog.jsonb_build_object('document_number', v_bill.document_number, 'reason', pg_catalog.btrim(p_reason))
   );
 
   RETURN v_bill;
@@ -1227,8 +1227,8 @@ BEGIN
     p_business_id, v_doc_no, p_party_id, COALESCE(p_payment_date, CURRENT_DATE),
     p_transaction_currency, v_biz.default_currency, p_exchange_rate,
     v_rounded_amt, v_base_amt, COALESCE(p_payment_method, 'bank_transfer'),
-    NULLIF(pg_catalog.trim(COALESCE(p_reference_no, '')), ''),
-    NULLIF(pg_catalog.trim(COALESCE(p_notes, '')), ''),
+    NULLIF(pg_catalog.btrim(COALESCE(p_reference_no, '')), ''),
+    NULLIF(pg_catalog.btrim(COALESCE(p_notes, '')), ''),
     'recorded', auth.uid()
   )
   RETURNING * INTO v_vp;
@@ -1452,7 +1452,7 @@ BEGIN
   IF p_refund_type NOT IN ('refund', 'reversal') THEN
     RAISE EXCEPTION 'Invalid refund type.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_reason, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_reason, ''))) = 0 THEN
     RAISE EXCEPTION 'Vendor refund or reversal reason is required.';
   END IF;
 
@@ -1523,7 +1523,7 @@ BEGIN
   ) VALUES (
     p_business_id, v_refund_no, v_vp.id, p_refund_type, COALESCE(p_refund_date, CURRENT_DATE),
     v_refund_amt, v_base_amt, v_unalloc_refund, COALESCE(p_payment_method, v_vp.payment_method),
-    NULLIF(pg_catalog.trim(COALESCE(p_reference_no, '')), ''), pg_catalog.trim(p_reason), 'recorded', auth.uid()
+    NULLIF(pg_catalog.btrim(COALESCE(p_reference_no, '')), ''), pg_catalog.btrim(p_reason), 'recorded', auth.uid()
   )
   RETURNING * INTO v_refund;
 
@@ -1573,7 +1573,7 @@ BEGIN
   INSERT INTO public.audit_logs (business_id, actor_user_id, action, entity_type, entity_id, after_json)
   VALUES (
     p_business_id, auth.uid(), 'record_vendor_refund', 'vendor_payment_refunds', v_refund.id,
-    pg_catalog.jsonb_build_object('refund_number', v_refund_no, 'amount', v_refund_amt, 'reason', pg_catalog.trim(p_reason))
+    pg_catalog.jsonb_build_object('refund_number', v_refund_no, 'amount', v_refund_amt, 'reason', pg_catalog.btrim(p_reason))
   );
 
   RETURN v_refund;
@@ -1596,7 +1596,7 @@ BEGIN
   IF NOT public.auth_has_business_role(p_business_id, ARRAY['owner', 'admin', 'accountant']) THEN
     RAISE EXCEPTION 'Unauthorized to void vendor refunds.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_reason, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_reason, ''))) = 0 THEN
     RAISE EXCEPTION 'Void reason is required.';
   END IF;
 
@@ -1611,7 +1611,7 @@ BEGIN
 
   PERFORM pg_catalog.set_config('openbiz.internal_fin_transition', 'true', TRUE);
   UPDATE public.vendor_payment_refunds
-  SET status = 'voided', voided_at = pg_catalog.now(), void_reason = pg_catalog.trim(p_reason)
+  SET status = 'voided', voided_at = pg_catalog.now(), void_reason = pg_catalog.btrim(p_reason)
   WHERE id = v_ref.id
   RETURNING * INTO v_ref;
 
@@ -1623,7 +1623,7 @@ BEGIN
   INSERT INTO public.audit_logs (business_id, actor_user_id, action, entity_type, entity_id, after_json)
   VALUES (
     p_business_id, auth.uid(), 'void_vendor_refund', 'vendor_payment_refunds', v_ref.id,
-    pg_catalog.jsonb_build_object('refund_number', v_ref.refund_number, 'reason', pg_catalog.trim(p_reason))
+    pg_catalog.jsonb_build_object('refund_number', v_ref.refund_number, 'reason', pg_catalog.btrim(p_reason))
   );
 
   RETURN v_ref;
@@ -1671,7 +1671,7 @@ BEGIN
   IF NOT public.auth_is_module_enabled(p_business_id, 'expenses') THEN
     RAISE EXCEPTION 'Expenses module is disabled for this business.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_description, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_description, ''))) = 0 THEN
     RAISE EXCEPTION 'Expense description is required.';
   END IF;
   IF NOT EXISTS (
@@ -1708,10 +1708,10 @@ BEGIN
     description, receipt_file_name, receipt_storage_path, status, created_by
   ) VALUES (
     p_business_id, v_doc_no, p_category_id, p_party_id, COALESCE(p_expense_date, CURRENT_DATE),
-    COALESCE(p_payment_method, 'bank_transfer'), NULLIF(pg_catalog.trim(COALESCE(p_reference_no, '')), ''),
+    COALESCE(p_payment_method, 'bank_transfer'), NULLIF(pg_catalog.btrim(COALESCE(p_reference_no, '')), ''),
     p_transaction_currency, v_biz.default_currency, p_exchange_rate,
     v_sub, p_tax_rate_id, v_tax_name, v_tax, v_tot, v_base_tot,
-    pg_catalog.trim(p_description), p_receipt_file_name, p_receipt_storage_path, 'recorded', auth.uid()
+    pg_catalog.btrim(p_description), p_receipt_file_name, p_receipt_storage_path, 'recorded', auth.uid()
   )
   RETURNING * INTO v_exp;
 
@@ -1741,7 +1741,7 @@ BEGIN
   IF NOT public.auth_has_business_role(p_business_id, ARRAY['owner', 'admin', 'accountant']) THEN
     RAISE EXCEPTION 'Unauthorized to void expenses.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_reason, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_reason, ''))) = 0 THEN
     RAISE EXCEPTION 'Void reason is required.';
   END IF;
 
@@ -1756,7 +1756,7 @@ BEGIN
 
   PERFORM pg_catalog.set_config('openbiz.internal_fin_transition', 'true', TRUE);
   UPDATE public.expenses
-  SET status = 'voided', voided_at = pg_catalog.now(), void_reason = pg_catalog.trim(p_reason)
+  SET status = 'voided', voided_at = pg_catalog.now(), void_reason = pg_catalog.btrim(p_reason)
   WHERE id = v_exp.id
   RETURNING * INTO v_exp;
   PERFORM pg_catalog.set_config('openbiz.internal_fin_transition', 'false', TRUE);
@@ -1764,7 +1764,7 @@ BEGIN
   INSERT INTO public.audit_logs (business_id, actor_user_id, action, entity_type, entity_id, after_json)
   VALUES (
     p_business_id, auth.uid(), 'void_expense', 'expenses', v_exp.id,
-    pg_catalog.jsonb_build_object('document_number', v_exp.document_number, 'reason', pg_catalog.trim(p_reason))
+    pg_catalog.jsonb_build_object('document_number', v_exp.document_number, 'reason', pg_catalog.btrim(p_reason))
   );
 
   RETURN v_exp;

@@ -421,7 +421,7 @@ BEGIN
   IF NOT public.auth_has_business_role(p_business_id, ARRAY['owner', 'admin', 'manager', 'accountant']) THEN
     RAISE EXCEPTION 'Insufficient permissions to create projects.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_name, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_name, ''))) = 0 THEN
     RAISE EXCEPTION 'Project name is required.';
   END IF;
   IF p_exchange_rate IS NULL OR p_exchange_rate <= 0 THEN
@@ -433,7 +433,7 @@ BEGIN
 
   SELECT * INTO v_biz FROM public.businesses b WHERE b.id = p_business_id;
   SELECT * INTO v_set FROM public.business_settings bs WHERE bs.business_id = p_business_id;
-  v_curr := COALESCE(NULLIF(pg_catalog.trim(COALESCE(p_currency, '')), ''), v_biz.default_currency)::CHAR(3);
+  v_curr := COALESCE(NULLIF(pg_catalog.btrim(COALESCE(p_currency, '')), ''), v_biz.default_currency)::CHAR(3);
 
   SELECT COALESCE(v_set.decimal_places_override, c.decimal_places, 2)
   INTO v_decimals
@@ -446,8 +446,8 @@ BEGIN
     RAISE EXCEPTION 'Customer party not found in active business.';
   END IF;
 
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_project_code, ''))) > 0 THEN
-    v_code := pg_catalog.trim(p_project_code);
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_project_code, ''))) > 0 THEN
+    v_code := pg_catalog.btrim(p_project_code);
   ELSE
     v_code := public.next_document_number(p_business_id, 'project');
   END IF;
@@ -461,10 +461,10 @@ BEGIN
     start_date, target_end_date, currency, exchange_rate,
     contract_value, contract_date, estimated_revenue, estimated_cost, notes, created_by
   ) VALUES (
-    p_business_id, v_code, pg_catalog.trim(p_name), NULLIF(pg_catalog.trim(COALESCE(p_description, '')), ''),
+    p_business_id, v_code, pg_catalog.btrim(p_name), NULLIF(pg_catalog.btrim(COALESCE(p_description, '')), ''),
     p_party_id, COALESCE(p_status, 'planned'), p_start_date, p_target_end_date,
     v_curr, p_exchange_rate, v_contract_val, p_contract_date, v_est_rev, v_est_cost,
-    NULLIF(pg_catalog.trim(COALESCE(p_notes, '')), ''), auth.uid()
+    NULLIF(pg_catalog.btrim(COALESCE(p_notes, '')), ''), auth.uid()
   )
   RETURNING * INTO v_proj;
 
@@ -520,7 +520,7 @@ BEGIN
   IF NOT public.auth_has_business_role(p_business_id, ARRAY['owner', 'admin', 'manager', 'accountant']) THEN
     RAISE EXCEPTION 'Insufficient permissions to manage project billing milestones.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_name, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_name, ''))) = 0 THEN
     RAISE EXCEPTION 'Milestone name is required.';
   END IF;
   IF p_amount_type NOT IN ('percent', 'fixed') THEN
@@ -594,8 +594,8 @@ BEGIN
 
     UPDATE public.project_milestones
     SET
-      name = pg_catalog.trim(p_name),
-      description = NULLIF(pg_catalog.trim(COALESCE(p_description, '')), ''),
+      name = pg_catalog.btrim(p_name),
+      description = NULLIF(pg_catalog.btrim(COALESCE(p_description, '')), ''),
       amount_type = p_amount_type,
       percentage_value = v_pct,
       fixed_amount = v_fix,
@@ -603,7 +603,7 @@ BEGIN
       expected_invoice_date = p_expected_invoice_date,
       expected_payment_date = p_expected_payment_date,
       display_order = GREATEST(0, v_order),
-      notes = NULLIF(pg_catalog.trim(COALESCE(p_notes, '')), '')
+      notes = NULLIF(pg_catalog.btrim(COALESCE(p_notes, '')), '')
     WHERE business_id = p_business_id AND id = p_milestone_id
     RETURNING * INTO v_result;
 
@@ -627,12 +627,12 @@ BEGIN
       fixed_amount, planned_amount, expected_invoice_date, expected_payment_date,
       display_order, notes, created_by
     ) VALUES (
-      p_business_id, p_project_id, pg_catalog.trim(p_name),
-      NULLIF(pg_catalog.trim(COALESCE(p_description, '')), ''),
+      p_business_id, p_project_id, pg_catalog.btrim(p_name),
+      NULLIF(pg_catalog.btrim(COALESCE(p_description, '')), ''),
       p_amount_type, v_pct, v_fix, v_planned,
       p_expected_invoice_date, p_expected_payment_date,
       GREATEST(0, COALESCE(p_display_order, v_order)),
-      NULLIF(pg_catalog.trim(COALESCE(p_notes, '')), ''),
+      NULLIF(pg_catalog.btrim(COALESCE(p_notes, '')), ''),
       auth.uid()
     )
     RETURNING * INTO v_result;
@@ -819,7 +819,7 @@ BEGIN
 
   IF v_existing_proj_id IS NULL THEN
     INSERT INTO public.project_invoices (business_id, project_id, invoice_id, notes, created_by)
-    VALUES (p_business_id, p_project_id, p_invoice_id, NULLIF(pg_catalog.trim(COALESCE(p_notes, '')), ''), auth.uid());
+    VALUES (p_business_id, p_project_id, p_invoice_id, NULLIF(pg_catalog.btrim(COALESCE(p_notes, '')), ''), auth.uid());
   END IF;
 
   SELECT * INTO v_set FROM public.business_settings bs WHERE bs.business_id = p_business_id;
@@ -853,7 +853,7 @@ BEGIN
     business_id, project_id, milestone_id, invoice_id, allocated_amount, notes, created_by
   ) VALUES (
     p_business_id, p_project_id, p_milestone_id, p_invoice_id, v_alloc,
-    NULLIF(pg_catalog.trim(COALESCE(p_notes, '')), ''), auth.uid()
+    NULLIF(pg_catalog.btrim(COALESCE(p_notes, '')), ''), auth.uid()
   )
   ON CONFLICT (business_id, milestone_id, invoice_id)
   DO UPDATE SET
