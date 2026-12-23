@@ -19,7 +19,7 @@ ALTER TABLE public.projects
     NOT (party_id IS NOT NULL AND recipient_snapshot IS NOT NULL)
     AND (
       recipient_snapshot IS NULL
-      OR pg_catalog.char_length(pg_catalog.trim(COALESCE(recipient_snapshot->>'displayName', ''))) > 0
+      OR pg_catalog.char_length(pg_catalog.btrim(COALESCE(recipient_snapshot->>'displayName', ''))) > 0
     )
   );
 
@@ -76,7 +76,7 @@ BEGIN
   IF NOT public.auth_has_business_role(p_business_id, ARRAY['owner', 'admin', 'manager', 'accountant']) THEN
     RAISE EXCEPTION 'Insufficient permissions to create projects.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_name, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_name, ''))) = 0 THEN
     RAISE EXCEPTION 'Project name is required.';
   END IF;
   IF p_exchange_rate IS NULL OR p_exchange_rate <= 0 THEN
@@ -90,23 +90,23 @@ BEGIN
   END IF;
 
   IF p_recipient_snapshot IS NOT NULL THEN
-    v_rec_name := pg_catalog.trim(COALESCE(p_recipient_snapshot->>'displayName', ''));
+    v_rec_name := pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'displayName', ''));
     IF pg_catalog.char_length(v_rec_name) = 0 THEN
       RAISE EXCEPTION 'Display name is required for a one-time customer.';
     END IF;
     v_rec_snap := pg_catalog.jsonb_build_object(
       'displayName', v_rec_name,
-      'legalName', NULLIF(pg_catalog.trim(COALESCE(p_recipient_snapshot->>'legalName', '')), ''),
-      'email', NULLIF(pg_catalog.trim(COALESCE(p_recipient_snapshot->>'email', '')), ''),
-      'phone', NULLIF(pg_catalog.trim(COALESCE(p_recipient_snapshot->>'phone', '')), ''),
-      'taxId', NULLIF(pg_catalog.trim(COALESCE(p_recipient_snapshot->>'taxId', '')), ''),
-      'billingAddress', NULLIF(pg_catalog.trim(COALESCE(p_recipient_snapshot->>'billingAddress', '')), '')
+      'legalName', NULLIF(pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'legalName', '')), ''),
+      'email', NULLIF(pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'email', '')), ''),
+      'phone', NULLIF(pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'phone', '')), ''),
+      'taxId', NULLIF(pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'taxId', '')), ''),
+      'billingAddress', NULLIF(pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'billingAddress', '')), '')
     );
   END IF;
 
   SELECT * INTO v_biz FROM public.businesses b WHERE b.id = p_business_id;
   SELECT * INTO v_set FROM public.business_settings bs WHERE bs.business_id = p_business_id;
-  v_curr := COALESCE(NULLIF(pg_catalog.trim(COALESCE(p_currency, '')), ''), v_biz.default_currency)::CHAR(3);
+  v_curr := COALESCE(NULLIF(pg_catalog.btrim(COALESCE(p_currency, '')), ''), v_biz.default_currency)::CHAR(3);
 
   SELECT COALESCE(v_set.decimal_places_override, c.decimal_places, 2)
   INTO v_decimals
@@ -119,8 +119,8 @@ BEGIN
     RAISE EXCEPTION 'Customer party not found in active business.';
   END IF;
 
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_project_code, ''))) > 0 THEN
-    v_code := pg_catalog.trim(p_project_code);
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_project_code, ''))) > 0 THEN
+    v_code := pg_catalog.btrim(p_project_code);
   ELSE
     v_code := public.next_document_number(p_business_id, 'project');
   END IF;
@@ -134,10 +134,10 @@ BEGIN
     start_date, target_end_date, currency, exchange_rate,
     contract_value, contract_date, estimated_revenue, estimated_cost, notes, created_by
   ) VALUES (
-    p_business_id, v_code, pg_catalog.trim(p_name), NULLIF(pg_catalog.trim(COALESCE(p_description, '')), ''),
+    p_business_id, v_code, pg_catalog.btrim(p_name), NULLIF(pg_catalog.btrim(COALESCE(p_description, '')), ''),
     p_party_id, v_rec_snap, COALESCE(p_status, 'planned'), p_start_date, p_target_end_date,
     v_curr, p_exchange_rate, v_contract_val, p_contract_date, v_est_rev, v_est_cost,
-    NULLIF(pg_catalog.trim(COALESCE(p_notes, '')), ''), auth.uid()
+    NULLIF(pg_catalog.btrim(COALESCE(p_notes, '')), ''), auth.uid()
   )
   RETURNING * INTO v_proj;
 
@@ -214,7 +214,7 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Project not found in active business.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_name, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_name, ''))) = 0 THEN
     RAISE EXCEPTION 'Project name is required.';
   END IF;
   IF p_exchange_rate IS NULL OR p_exchange_rate <= 0 THEN
@@ -234,35 +234,35 @@ BEGIN
   END IF;
 
   IF p_recipient_snapshot IS NOT NULL THEN
-    v_rec_name := pg_catalog.trim(COALESCE(p_recipient_snapshot->>'displayName', ''));
+    v_rec_name := pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'displayName', ''));
     IF pg_catalog.char_length(v_rec_name) = 0 THEN
       RAISE EXCEPTION 'Display name is required for a one-time customer.';
     END IF;
     v_rec_snap := pg_catalog.jsonb_build_object(
       'displayName', v_rec_name,
-      'legalName', NULLIF(pg_catalog.trim(COALESCE(p_recipient_snapshot->>'legalName', '')), ''),
-      'email', NULLIF(pg_catalog.trim(COALESCE(p_recipient_snapshot->>'email', '')), ''),
-      'phone', NULLIF(pg_catalog.trim(COALESCE(p_recipient_snapshot->>'phone', '')), ''),
-      'taxId', NULLIF(pg_catalog.trim(COALESCE(p_recipient_snapshot->>'taxId', '')), ''),
-      'billingAddress', NULLIF(pg_catalog.trim(COALESCE(p_recipient_snapshot->>'billingAddress', '')), '')
+      'legalName', NULLIF(pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'legalName', '')), ''),
+      'email', NULLIF(pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'email', '')), ''),
+      'phone', NULLIF(pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'phone', '')), ''),
+      'taxId', NULLIF(pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'taxId', '')), ''),
+      'billingAddress', NULLIF(pg_catalog.btrim(COALESCE(p_recipient_snapshot->>'billingAddress', '')), '')
     );
   END IF;
 
   SELECT * INTO v_set FROM public.business_settings bs WHERE bs.business_id = p_business_id;
-  v_curr := COALESCE(NULLIF(pg_catalog.trim(COALESCE(p_currency, '')), ''), v_existing.currency)::CHAR(3);
+  v_curr := COALESCE(NULLIF(pg_catalog.btrim(COALESCE(p_currency, '')), ''), v_existing.currency)::CHAR(3);
   SELECT COALESCE(v_set.decimal_places_override, c.decimal_places, 2)
   INTO v_decimals
   FROM public.currencies c
   WHERE c.code = v_curr;
 
-  v_code := COALESCE(NULLIF(pg_catalog.trim(COALESCE(p_project_code, '')), ''), v_existing.project_code);
+  v_code := COALESCE(NULLIF(pg_catalog.btrim(COALESCE(p_project_code, '')), ''), v_existing.project_code);
 
   -- Only update public.projects; never modify invoices or issued invoice snapshots.
   UPDATE public.projects
   SET
     project_code = v_code,
-    name = pg_catalog.trim(p_name),
-    description = NULLIF(pg_catalog.trim(COALESCE(p_description, '')), ''),
+    name = pg_catalog.btrim(p_name),
+    description = NULLIF(pg_catalog.btrim(COALESCE(p_description, '')), ''),
     party_id = p_party_id,
     recipient_snapshot = v_rec_snap,
     status = COALESCE(p_status, v_existing.status),
@@ -275,7 +275,7 @@ BEGIN
     contract_date = p_contract_date,
     estimated_revenue = public.round_currency(GREATEST(COALESCE(p_estimated_revenue, 0), 0), COALESCE(v_decimals, 2), v_set.rounding_mode),
     estimated_cost = public.round_currency(GREATEST(COALESCE(p_estimated_cost, 0), 0), COALESCE(v_decimals, 2), v_set.rounding_mode),
-    notes = NULLIF(pg_catalog.trim(COALESCE(p_notes, '')), ''),
+    notes = NULLIF(pg_catalog.btrim(COALESCE(p_notes, '')), ''),
     updated_at = now()
   WHERE business_id = p_business_id AND id = p_project_id
   RETURNING * INTO v_proj;

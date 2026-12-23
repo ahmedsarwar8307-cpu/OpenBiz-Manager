@@ -18,8 +18,8 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
-  v_mode TEXT := COALESCE(NULLIF(pg_catalog.trim(COALESCE(p_payment_mode, '')), ''), 'none');
-  v_method TEXT := COALESCE(NULLIF(pg_catalog.trim(COALESCE(p_payment_method, '')), ''), 'bank_transfer');
+  v_mode TEXT := COALESCE(NULLIF(pg_catalog.btrim(COALESCE(p_payment_mode, '')), ''), 'none');
+  v_method TEXT := COALESCE(NULLIF(pg_catalog.btrim(COALESCE(p_payment_method, '')), ''), 'bank_transfer');
   v_inv public.invoices;
   v_biz public.businesses;
   v_set public.business_settings;
@@ -121,8 +121,8 @@ BEGIN
 
   IF v_inv.party_id IS NULL THEN
     v_recipient_label := COALESCE(
-      NULLIF(pg_catalog.trim(v_inv.party_snapshot->>'displayName'), ''),
-      NULLIF(pg_catalog.trim(v_inv.recipient_snapshot->>'displayName'), ''),
+      NULLIF(pg_catalog.btrim(v_inv.party_snapshot->>'displayName'), ''),
+      NULLIF(pg_catalog.btrim(v_inv.recipient_snapshot->>'displayName'), ''),
       'One-Time Recipient'
     );
   END IF;
@@ -137,8 +137,8 @@ BEGIN
     p_business_id, v_pay_doc_no, v_inv.party_id, v_recipient_label, v_pay_date,
     v_inv.transaction_currency, v_biz.default_currency, v_inv.exchange_rate,
     v_pay_amt, v_base_amt, v_method,
-    NULLIF(pg_catalog.trim(COALESCE(p_reference_no, '')), ''),
-    NULLIF(pg_catalog.trim(COALESCE(p_notes, '')), ''),
+    NULLIF(pg_catalog.btrim(COALESCE(p_reference_no, '')), ''),
+    NULLIF(pg_catalog.btrim(COALESCE(p_notes, '')), ''),
     'recorded', auth.uid()
   )
   RETURNING * INTO v_payment;

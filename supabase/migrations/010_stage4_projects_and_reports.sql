@@ -326,7 +326,7 @@ BEGIN
   IF NOT public.auth_has_business_role(p_business_id, ARRAY['owner', 'admin', 'manager', 'accountant']) THEN
     RAISE EXCEPTION 'Insufficient permissions to create projects.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_name, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_name, ''))) = 0 THEN
     RAISE EXCEPTION 'Project name is required.';
   END IF;
   IF p_exchange_rate IS NULL OR p_exchange_rate <= 0 THEN
@@ -335,7 +335,7 @@ BEGIN
 
   SELECT * INTO v_biz FROM public.businesses b WHERE b.id = p_business_id;
   SELECT * INTO v_set FROM public.business_settings bs WHERE bs.business_id = p_business_id;
-  v_curr := COALESCE(NULLIF(pg_catalog.trim(COALESCE(p_currency, '')), ''), v_biz.default_currency)::CHAR(3);
+  v_curr := COALESCE(NULLIF(pg_catalog.btrim(COALESCE(p_currency, '')), ''), v_biz.default_currency)::CHAR(3);
 
   SELECT COALESCE(v_set.decimal_places_override, c.decimal_places, 2)
   INTO v_decimals
@@ -348,8 +348,8 @@ BEGIN
     RAISE EXCEPTION 'Customer party not found in active business.';
   END IF;
 
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_project_code, ''))) > 0 THEN
-    v_code := pg_catalog.trim(p_project_code);
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_project_code, ''))) > 0 THEN
+    v_code := pg_catalog.btrim(p_project_code);
   ELSE
     v_code := public.next_document_number(p_business_id, 'project');
   END IF;
@@ -362,10 +362,10 @@ BEGIN
     start_date, target_end_date, currency, exchange_rate,
     estimated_revenue, estimated_cost, notes, created_by
   ) VALUES (
-    p_business_id, v_code, pg_catalog.trim(p_name), NULLIF(pg_catalog.trim(COALESCE(p_description, '')), ''),
+    p_business_id, v_code, pg_catalog.btrim(p_name), NULLIF(pg_catalog.btrim(COALESCE(p_description, '')), ''),
     p_party_id, COALESCE(p_status, 'planned'), p_start_date, p_target_end_date,
     v_curr, p_exchange_rate, v_est_rev, v_est_cost,
-    NULLIF(pg_catalog.trim(COALESCE(p_notes, '')), ''), auth.uid()
+    NULLIF(pg_catalog.btrim(COALESCE(p_notes, '')), ''), auth.uid()
   )
   RETURNING * INTO v_proj;
 
@@ -414,7 +414,7 @@ BEGIN
   END IF;
 
   INSERT INTO public.project_invoices (business_id, project_id, invoice_id, notes, created_by)
-  VALUES (p_business_id, p_project_id, p_invoice_id, NULLIF(pg_catalog.trim(COALESCE(p_notes, '')), ''), auth.uid())
+  VALUES (p_business_id, p_project_id, p_invoice_id, NULLIF(pg_catalog.btrim(COALESCE(p_notes, '')), ''), auth.uid())
   RETURNING * INTO v_link;
 
   INSERT INTO public.audit_logs (business_id, actor_user_id, action, entity_type, entity_id, after_json)
@@ -498,7 +498,7 @@ BEGIN
   IF NOT public.auth_has_business_role(p_business_id, ARRAY['owner', 'admin', 'manager', 'accountant']) THEN
     RAISE EXCEPTION 'Insufficient permissions to record project costs.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_description, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_description, ''))) = 0 THEN
     RAISE EXCEPTION 'Cost description is required.';
   END IF;
   IF p_amount IS NULL OR p_amount <= 0 THEN
@@ -547,8 +547,8 @@ BEGIN
     transaction_currency, base_currency, exchange_rate, amount, base_amount,
     status, created_by
   ) VALUES (
-    p_business_id, p_project_id, p_cost_category, COALESCE(p_cost_date, CURRENT_DATE), pg_catalog.trim(p_description),
-    p_party_id, p_purchase_bill_id, NULLIF(pg_catalog.trim(COALESCE(p_reference_no, '')), ''),
+    p_business_id, p_project_id, p_cost_category, COALESCE(p_cost_date, CURRENT_DATE), pg_catalog.btrim(p_description),
+    p_party_id, p_purchase_bill_id, NULLIF(pg_catalog.btrim(COALESCE(p_reference_no, '')), ''),
     p_transaction_currency, v_biz.default_currency, p_exchange_rate, v_rounded_amt, v_base_amt,
     'recorded', auth.uid()
   )
@@ -583,7 +583,7 @@ BEGIN
   IF NOT public.auth_has_business_role(p_business_id, ARRAY['owner', 'admin', 'accountant']) THEN
     RAISE EXCEPTION 'Only owners, admins, or accountants can void project costs.';
   END IF;
-  IF pg_catalog.char_length(pg_catalog.trim(COALESCE(p_reason, ''))) = 0 THEN
+  IF pg_catalog.char_length(pg_catalog.btrim(COALESCE(p_reason, ''))) = 0 THEN
     RAISE EXCEPTION 'Void reason is required.';
   END IF;
 
@@ -602,7 +602,7 @@ BEGIN
   UPDATE public.project_costs
   SET status = 'voided',
       voided_at = pg_catalog.now(),
-      void_reason = pg_catalog.trim(p_reason)
+      void_reason = pg_catalog.btrim(p_reason)
   WHERE id = p_project_cost_id
   RETURNING * INTO v_cost;
   PERFORM pg_catalog.set_config('openbiz.internal_fin_transition', 'false', TRUE);
@@ -610,7 +610,7 @@ BEGIN
   INSERT INTO public.audit_logs (business_id, actor_user_id, action, entity_type, entity_id, after_json)
   VALUES (
     p_business_id, auth.uid(), 'void_project_cost', 'project_costs', v_cost.id,
-    pg_catalog.jsonb_build_object('project_id', v_cost.project_id, 'reason', pg_catalog.trim(p_reason))
+    pg_catalog.jsonb_build_object('project_id', v_cost.project_id, 'reason', pg_catalog.btrim(p_reason))
   );
 
   RETURN v_cost;
@@ -652,7 +652,7 @@ BEGIN
   END IF;
 
   INSERT INTO public.project_expenses (business_id, project_id, expense_id, notes, created_by)
-  VALUES (p_business_id, p_project_id, p_expense_id, NULLIF(pg_catalog.trim(COALESCE(p_notes, '')), ''), auth.uid())
+  VALUES (p_business_id, p_project_id, p_expense_id, NULLIF(pg_catalog.btrim(COALESCE(p_notes, '')), ''), auth.uid())
   RETURNING * INTO v_link;
 
   INSERT INTO public.audit_logs (business_id, actor_user_id, action, entity_type, entity_id, after_json)

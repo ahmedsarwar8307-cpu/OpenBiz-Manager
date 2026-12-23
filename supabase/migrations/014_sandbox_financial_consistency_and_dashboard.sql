@@ -197,7 +197,7 @@ BEGIN
         is_compound, is_withholding, sort_order
       ) VALUES (
         p_business_id, p_quotation_id, v_item.id, v_item.tax_rate_id,
-        COALESCE(NULLIF(pg_catalog.trim(v_item.tax_rate_name), ''), 'Tax'),
+        COALESCE(NULLIF(pg_catalog.btrim(v_item.tax_rate_name), ''), 'Tax'),
         CASE WHEN v_item.tax_type = 'withholding' THEN 'withholding' WHEN v_item.tax_rate_percent = 0 THEN 'zero_rated' ELSE 'standard' END,
         v_item.tax_type, 'line_net', v_item.tax_rate_percent, 10,
         FALSE, (v_item.tax_type = 'withholding'), 0
@@ -587,7 +587,7 @@ BEGIN
         is_compound, is_withholding, sort_order
       ) VALUES (
         p_business_id, p_invoice_id, v_item.id, v_item.tax_rate_id,
-        COALESCE(NULLIF(pg_catalog.trim(v_item.tax_rate_name), ''), 'Tax'),
+        COALESCE(NULLIF(pg_catalog.btrim(v_item.tax_rate_name), ''), 'Tax'),
         CASE WHEN v_item.tax_type = 'withholding' THEN 'withholding' WHEN v_item.tax_rate_percent = 0 THEN 'zero_rated' ELSE 'standard' END,
         v_item.tax_type, 'line_net', v_item.tax_rate_percent, 10,
         FALSE, (v_item.tax_type = 'withholding'), 0
@@ -981,7 +981,7 @@ BEGIN
         is_compound, is_withholding, sort_order
       ) VALUES (
         p_business_id, p_bill_id, v_item.id, v_item.tax_rate_id,
-        COALESCE(NULLIF(pg_catalog.trim(v_item.tax_rate_name), ''), 'Tax'),
+        COALESCE(NULLIF(pg_catalog.btrim(v_item.tax_rate_name), ''), 'Tax'),
         CASE WHEN v_item.tax_type = 'withholding' THEN 'withholding' WHEN v_item.tax_rate_percent = 0 THEN 'zero_rated' ELSE 'standard' END,
         v_item.tax_type, 'line_net', v_item.tax_rate_percent, 10,
         FALSE, (v_item.tax_type = 'withholding'), 0
