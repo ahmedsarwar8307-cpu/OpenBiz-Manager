@@ -13,12 +13,12 @@ This project keeps all PostgreSQL schema definitions, currency rounding function
 
 5. `supabase/migrations/005_stage2_sales_documents.sql` — `quotations`, `quotation_items`, `invoices`, `invoice_items`, `document_tax_lines`, `document_versions`, `document_files`, and the authoritative `v_invoice_balances` view (deriving `balance_due` and `payment_status` without mutable copies).
 6. `supabase/migrations/006_stage2_rls_and_functions.sql` — Locked-document immutability triggers, `rpc_issue_quotation`, `rpc_issue_invoice`, `rpc_convert_quotation_to_invoice`, `rpc_cancel_invoice`, and forced RLS across all 7 Stage 2 business-owned tables (`sales_quotations` module write-gating included).
-7. `supabase/migrations/009_stage2_unregistered_clients_and_branding.sql` — Nullable `party_id` + `recipient_snapshot JSONB` check constraints on `quotations` and `invoices`, updated `_build_document_snapshots` / `rpc_issue_quotation` / `rpc_issue_invoice` / `rpc_convert_quotation_to_invoice`, explicit `rpc_save_one_time_recipient_as_customer` promotion without altering locked snapshots, and expanded `document_templates` branding columns (`show_signature`, mm margins, stamp/signature placements).
+7. `supabase/migrations/007_stage2_unregistered_clients_and_branding.sql` — Nullable `party_id` + `recipient_snapshot JSONB` check constraints on `quotations` and `invoices`, updated `_build_document_snapshots` / `rpc_issue_quotation` / `rpc_issue_invoice` / `rpc_convert_quotation_to_invoice`, explicit `rpc_save_one_time_recipient_as_customer` promotion without altering locked snapshots, and expanded `document_templates` branding columns (`show_signature`, mm margins, stamp/signature placements).
 
 ## Stage 3 Migrations (Payments, Refunds, Vendor Purchase Bills & Expenses)
 
-8. `supabase/migrations/007_stage3_payments_purchases_expenses.sql` — 13 Stage 3 tables (`payments`, `payment_allocations`, `payment_refunds`, `refund_allocations`, `credit_notes`, `purchase_bills`, `purchase_bill_items`, `vendor_payments`, `vendor_payment_allocations`, `vendor_payment_refunds`, `vendor_refund_allocations`, `expense_categories`, `expenses`), expanded `document_tax_lines` check constraint for `purchase_bill`, exclusive `NUMERIC` storage, and authoritative `v_invoice_balances` & `v_purchase_bill_balances` views (`security_invoker = true`).
-9. `supabase/migrations/008_stage3_rls_and_functions.sql` — Immutability triggers on purchase bills and financial ledger tables, strengthened `rpc_cancel_invoice`, 14 `SET search_path = ''` `SECURITY DEFINER` atomic RPCs (`FOR UPDATE` row locking in deterministic UUID order), and forced RLS across all 13 Stage 3 tables (`payments`, `purchases`, and `expenses` module write-gating; private `expense-receipts` Storage policies defined in `004`).
+8. `supabase/migrations/008_stage3_payments_purchases_expenses.sql` — 13 Stage 3 tables (`payments`, `payment_allocations`, `payment_refunds`, `refund_allocations`, `credit_notes`, `purchase_bills`, `purchase_bill_items`, `vendor_payments`, `vendor_payment_allocations`, `vendor_payment_refunds`, `vendor_refund_allocations`, `expense_categories`, `expenses`), expanded `document_tax_lines` check constraint for `purchase_bill`, exclusive `NUMERIC` storage, and authoritative `v_invoice_balances` & `v_purchase_bill_balances` views (`security_invoker = true`).
+9. `supabase/migrations/009_stage3_rls_and_functions.sql` — Immutability triggers on purchase bills and financial ledger tables, strengthened `rpc_cancel_invoice`, 14 `SET search_path = ''` `SECURITY DEFINER` atomic RPCs (`FOR UPDATE` row locking in deterministic UUID order), and forced RLS across all 13 Stage 3 tables (`payments`, `purchases`, and `expenses` module write-gating; private `expense-receipts` Storage policies defined in `004`).
 
 ## Stage 4 Migrations (Projects & Profitability)
 
@@ -58,11 +58,15 @@ This project keeps all PostgreSQL schema definitions, currency rounding function
 
 ## Applying Migrations via Supabase CLI
 
-```bash
-supabase link --project-ref <your-project-ref>
-supabase db push
+```powershell
+npx supabase@latest login
+npx supabase@latest link --project-ref <your-project-ref>
+npx supabase@latest migration list --remote
+npx supabase@latest db push --dry-run --remote
+npx supabase@latest db push --remote
 ```
 
+**Important:** Supabase CLI v3 uses the local database by default for database commands. The --remote flag explicitly targets the linked hosted Supabase project. Always inspect migration history and dry-run output before applying migrations.
 ## Security Verification Note
 
 - Stage 1–6 and Final Upgrade static SQL & client/server unit checks in `tests/` verify forced RLS across all business-owned tables, `SET search_path = ''` on all `SECURITY DEFINER` RPCs, zero floating-point financial columns, multi-tax arithmetic, and `security_invoker = true` reporting views.

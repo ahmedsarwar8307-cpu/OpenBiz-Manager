@@ -60,7 +60,7 @@ Open `http://localhost:3000` and click **Enter Demo Workspace** to evaluate all 
 ### Live Supabase Mode
 
 1. Copy `.env.example` to `.env` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (standard app routes authenticate solely with the user's caller JWT—never expose service-role keys).
-2. Apply migrations `001_stage1_extensions_and_helpers.sql` through `018_daily_expense_registers.sql` in exact order (see `docs/DATABASE_MIGRATIONS.md`).
+2. Apply database migrations using the Supabase CLI. Inspect remote migration history and preview changes with `npx supabase@latest migration list --remote` and `npx supabase@latest db push --dry-run --remote` before applying with `npx supabase@latest db push --remote`. See `docs/DATABASE_MIGRATIONS.md` for complete instructions.
 3. Start the server (`npm run dev` for development, or `npm run build && NODE_ENV=production npm start` for production).
 
 ## Verification Commands

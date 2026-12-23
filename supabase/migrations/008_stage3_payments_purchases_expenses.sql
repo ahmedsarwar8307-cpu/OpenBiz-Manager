@@ -1,4 +1,4 @@
--- OpenBiz Manager — Stage 3 Migration 007
+-- OpenBiz Manager — Stage 3 Migration 008
 -- Authoritative Financial Ledger: Customer Payments, Payment Allocations, Refunds & Reversals,
 -- Credit Notes, Vendor Purchase Bills, Vendor Payments & Refunds, General Expenses,
 -- and Authoritative Derived Balance Views (v_invoice_balances, v_purchase_bill_balances).

@@ -622,8 +622,8 @@ describe('Stage 3 — Vendor Purchase Bills, Vendor Payments/Refunds, Strict AR/
 describe('Stage 3 — PostgreSQL Migration Security, Forced RLS, Atomic RPCs & NUMERIC Precision', () => {
   const migrationsDir = path.resolve(process.cwd(), 'supabase/migrations');
   const m4 = fs.readFileSync(path.join(migrationsDir, '004_stage1_rls_and_functions.sql'), 'utf8');
-  const m7 = fs.readFileSync(path.join(migrationsDir, '007_stage3_payments_purchases_expenses.sql'), 'utf8');
-  const m8 = fs.readFileSync(path.join(migrationsDir, '008_stage3_rls_and_functions.sql'), 'utf8');
+  const m7 = fs.readFileSync(path.join(migrationsDir, '008_stage3_payments_purchases_expenses.sql'), 'utf8');
+  const m8 = fs.readFileSync(path.join(migrationsDir, '009_stage3_rls_and_functions.sql'), 'utf8');
 
   const stage3Tables = [
     'payments',

@@ -1,4 +1,4 @@
--- OpenBiz Manager — Stage 2 Refinement Migration 009
+-- OpenBiz Manager — Stage 2 Refinement Migration 007
 -- 1. Support Unregistered / One-Time Recipients on Quotations and Invoices
 --    without automatic permanent customer creation, with immutable issuance
 --    snapshots, full quote-to-invoice carryover, and explicit "Save as Customer".

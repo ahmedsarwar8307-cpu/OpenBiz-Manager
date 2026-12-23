@@ -44,9 +44,9 @@ Apply the full forward-only migration sequence cleanly (never edit existing migr
 4. `004_stage1_rls_and_functions.sql`
 5. `005_stage2_sales_documents.sql`
 6. `006_stage2_rls_and_functions.sql`
-7. `007_stage3_payments_purchases_expenses.sql`
-8. `008_stage3_rls_and_functions.sql`
-9. `009_stage2_unregistered_clients_and_branding.sql`
+7. `007_stage2_unregistered_clients_and_branding.sql`
+8. `008_stage3_payments_purchases_expenses.sql`
+9. `009_stage3_rls_and_functions.sql`
 10. `010_stage4_projects_and_reports.sql`
 11. `011_stage5_search_and_reporting.sql`
 12. `012_stage6_rbac_audit_and_backup.sql`
