@@ -139,6 +139,25 @@ CREATE TABLE IF NOT EXISTS public.project_documents (
 CREATE INDEX IF NOT EXISTS idx_project_documents_project
   ON public.project_documents(business_id, project_id);
 
+-- Compatibility overload: accept integer decimal precision and delegate
+-- to the existing smallint implementation without changing rounding logic.
+CREATE OR REPLACE FUNCTION public.round_currency(
+  p_amount NUMERIC,
+  p_decimal_places INTEGER,
+  p_rounding_mode TEXT DEFAULT 'half_up'
+)
+RETURNS NUMERIC
+LANGUAGE SQL
+IMMUTABLE
+STRICT
+SET search_path = ''
+AS $function$
+  SELECT public.round_currency(
+    p_amount,
+    p_decimal_places::SMALLINT,
+    p_rounding_mode
+  );
+$function$;
 -- 6. Authoritative Project Profitability View (security_invoker = true, exclusive NUMERIC math)
 -- Separates ex-tax invoiced revenue from cash collected, and derives profit + margin % from authoritative records.
 CREATE OR REPLACE VIEW public.v_project_profitability
