@@ -81,12 +81,12 @@ ALTER TABLE public.daily_expense_registers FORCE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS daily_expense_registers_select ON public.daily_expense_registers;
 CREATE POLICY daily_expense_registers_select ON public.daily_expense_registers FOR SELECT
-  USING (public.auth_is_business_member(business_id));
+  USING (public.auth_has_business_access(business_id));
 
 DROP POLICY IF EXISTS daily_expense_registers_insert ON public.daily_expense_registers;
 CREATE POLICY daily_expense_registers_insert ON public.daily_expense_registers FOR INSERT
   WITH CHECK (
-    public.auth_is_business_member(business_id)
+    public.auth_has_business_access(business_id)
     AND public.auth_is_module_enabled(business_id, 'expenses')
     AND public.auth_has_permission(business_id, 'expenses.write')
   );
@@ -94,12 +94,12 @@ CREATE POLICY daily_expense_registers_insert ON public.daily_expense_registers F
 DROP POLICY IF EXISTS daily_expense_registers_update ON public.daily_expense_registers;
 CREATE POLICY daily_expense_registers_update ON public.daily_expense_registers FOR UPDATE
   USING (
-    public.auth_is_business_member(business_id)
+    public.auth_has_business_access(business_id)
     AND public.auth_is_module_enabled(business_id, 'expenses')
     AND public.auth_has_permission(business_id, 'expenses.write')
   )
   WITH CHECK (
-    public.auth_is_business_member(business_id)
+    public.auth_has_business_access(business_id)
     AND public.auth_is_module_enabled(business_id, 'expenses')
     AND public.auth_has_permission(business_id, 'expenses.write')
   );
