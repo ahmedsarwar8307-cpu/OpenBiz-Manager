@@ -635,7 +635,7 @@ describe('Stage 2 — PostgreSQL Migration Security, Immutability Triggers & Der
   const migrationsDir = path.resolve(process.cwd(), 'supabase/migrations');
   const m5 = fs.readFileSync(path.join(migrationsDir, '005_stage2_sales_documents.sql'), 'utf8');
   const m6 = fs.readFileSync(path.join(migrationsDir, '006_stage2_rls_and_functions.sql'), 'utf8');
-  const m9 = fs.readFileSync(path.join(migrationsDir, '009_stage2_unregistered_clients_and_branding.sql'), 'utf8');
+  const m9 = fs.readFileSync(path.join(migrationsDir, '007_stage2_unregistered_clients_and_branding.sql'), 'utf8');
 
   const stage2Tables = [
     'quotations',

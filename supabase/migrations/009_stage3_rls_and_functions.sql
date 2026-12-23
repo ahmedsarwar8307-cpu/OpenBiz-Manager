@@ -1,4 +1,4 @@
--- OpenBiz Manager — Stage 3 Migration 008
+-- OpenBiz Manager — Stage 3 Migration 009
 -- Immutability triggers for financial ledgers & purchase bills, atomic row-locked RPCs
 -- for customer payments, allocations, refunds/reversals, credit notes, vendor purchase bills,
 -- vendor payments/refunds, general expenses, and forced RLS across all 13 Stage 3 tables.
