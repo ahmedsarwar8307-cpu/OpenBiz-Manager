@@ -66,10 +66,21 @@ describe('Cash & Bank Demo repository integration', () => {
 
   it('exports the new ledgers in Demo backups', async () => {
     const business = demoStore.listBusinesses()[0];
+    const account = demoStore.listCashBankAccounts(business.id)[0];
+    demoStore.recordCashBankMovement(business.id, {
+      accountId: account.id, movementType: 'deposit', movementDate: '2026-12-24',
+      amount: '345', description: 'Backup test movement',
+    });
+    const otherBusinessId = demoStore.listBusinesses()[1].id;
+    const otherBusinessAccountsBefore = demoStore.listCashBankAccounts(otherBusinessId).map((row) => row.id);
     const bundle = await demoStore.exportBusinessBackup(business.id);
     expect(bundle.datasets.cashBankAccounts).toHaveLength(demoStore.listCashBankAccounts(business.id).length);
-    expect(bundle.datasets.cashBankMovements).toHaveLength(0);
+    expect(bundle.datasets.cashBankMovements).toHaveLength(1);
     expect(bundle.metadata?.schemaVersion).toBe('019_cash_bank_ledger');
     expect(bundle.metadata?.migrationCount).toBe(19);
+
+    await demoStore.restoreBusinessBackup(bundle);
+    expect(demoStore.queryCashBankMovements(business.id).items).toHaveLength(1);
+    expect(demoStore.listCashBankAccounts(otherBusinessId).map((row) => row.id)).toEqual(otherBusinessAccountsBefore);
   });
 });
