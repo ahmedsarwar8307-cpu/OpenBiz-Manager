@@ -16,7 +16,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
-    "check": "npm run lint && npm test && npm run build"
+    "check": "npm run lint && npm test && npm run build",
+    "desktop:build:server": "npx --yes esbuild@0.25.12 server.ts --bundle --platform=node --format=esm --packages=external --outfile=desktop-server.mjs",
+    "desktop:package": "npm run build && npm run desktop:build:server && npx --yes electron-builder@26.18.0 --win nsis --x64 --publish never"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",
@@ -47,5 +49,40 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "fake-indexeddb": "^6.2.9",
     "typescript-eslint": "^8.76.0"
+  },
+  "main": "desktop/main.cjs",
+  "build": {
+    "appId": "com.openbiz.manager",
+    "productName": "OpenBiz Manager",
+    "electronVersion": "45.8.2",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "desktop/**/*",
+      "desktop-server.mjs",
+      "package.json",
+      "node_modules/**/*"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false
+    }
   }
 }

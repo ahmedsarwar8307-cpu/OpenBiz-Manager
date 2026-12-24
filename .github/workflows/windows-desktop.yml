@@ -1,0 +1,87 @@
+name: Windows Desktop Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: windows-desktop-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-desktop:
+    name: Windows installer, app launch, unit & browser tests
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Repair npm optional Rolldown binding on Windows
+        run: npm install --no-save --package-lock=false --no-audit --no-fund @rolldown/binding-win32-x64-msvc@1.5.1
+
+      - name: TypeScript and ESLint
+        run: npm run lint
+
+      - name: Unit and integration tests
+        run: npm test
+
+      - name: Production web build
+        run: npm run build
+
+      - name: Install Playwright Chromium
+        run: npx playwright install chromium
+
+      - name: Browser end-to-end suite
+        run: npm run test:e2e
+
+      - name: Build Windows x64 NSIS installer
+        run: npm run desktop:package
+
+      - name: Install and launch packaged application smoke test
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem -Path release -Filter '*Setup*.exe' | Select-Object -First 1
+          if (-not $installer) {
+            $installer = Get-ChildItem -Path release -Filter '*.exe' | Select-Object -First 1
+          }
+          if (-not $installer) { throw 'Windows installer was not produced.' }
+
+          $installDir = Join-Path $env:RUNNER_TEMP 'OpenBizManagerDesktopTest'
+          $arguments = "/S /D=$installDir"
+          $install = Start-Process -FilePath $installer.FullName -ArgumentList $arguments -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Silent installer exited with code $($install.ExitCode)." }
+
+          $appExe = Join-Path $installDir 'OpenBiz Manager.exe'
+          if (-not (Test-Path $appExe)) { throw "Installed application was not found at $appExe." }
+
+          $smoke = Start-Process -FilePath $appExe -ArgumentList '--smoke-test' -Wait -PassThru
+          if ($smoke.ExitCode -ne 0) { throw "Packaged Electron smoke test failed with exit code $($smoke.ExitCode)." }
+          Write-Host 'PASS: NSIS installer installed and packaged Electron app served its health endpoint and React entry page.'
+
+      - name: Upload Windows installer and test outputs
+        uses: actions/upload-artifact@v6
+        with:
+          name: openbiz-manager-windows-x64
+          path: |
+            release/*.exe
+            release/*.blockmap
+            playwright-report/**
+            test-results/**
+          if-no-files-found: error
+          retention-days: 14

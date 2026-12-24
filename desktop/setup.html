@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline';">
+  <title>OpenBiz Manager — Connect</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; background: #f4f6f9; color: #172033; font: 14px/1.55 "Segoe UI", Arial, sans-serif; display: grid; place-items: center; padding: 28px; }
+    main { width: min(100%, 520px); background: #fff; border: 1px solid #e3e7ee; border-radius: 16px; padding: 32px; box-shadow: 0 18px 55px rgba(20,32,52,.09); }
+    .mark { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 11px; background: #172033; color: white; font-weight: 800; font-size: 19px; }
+    h1 { margin: 18px 0 4px; font-size: 25px; letter-spacing: -.5px; }
+    p { color: #596579; margin: 8px 0 22px; }
+    label { display: block; font-weight: 650; margin: 17px 0 6px; }
+    input { width: 100%; padding: 12px 13px; border: 1px solid #cfd6e1; border-radius: 8px; font: inherit; outline: none; }
+    input:focus { border-color: #536b91; box-shadow: 0 0 0 3px rgba(83,107,145,.12); }
+    .hint { font-size: 12px; color: #69758a; margin-top: 6px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+    button { border: 0; border-radius: 8px; padding: 12px 16px; font: 650 14px "Segoe UI", Arial, sans-serif; cursor: pointer; }
+    .primary { color: #fff; background: #172033; flex: 1; }
+    .secondary { color: #263247; background: #edf0f5; }
+    #status { min-height: 22px; margin: 12px 0 0; color: #a12b2b; font-size: 13px; }
+    .privacy { border-top: 1px solid #edf0f5; margin-top: 22px; padding-top: 16px; font-size: 12px; color: #69758a; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="mark">O</div>
+    <h1>Connect OpenBiz Manager</h1>
+    <p>Connect this desktop app to your existing Supabase project to use your Live business data. You can also start in Demo mode and configure Live access later.</p>
+    <form id="config-form">
+      <label for="project-url">Supabase Project URL</label>
+      <input id="project-url" type="url" placeholder="https://your-project.supabase.co" autocomplete="url">
+      <div class="hint">Find it in Supabase → Project Settings → API → Project URL.</div>
+      <label for="anon-key">Publishable key / anon public key</label>
+      <input id="anon-key" type="password" placeholder="Paste the public client key" autocomplete="off">
+      <div class="hint">Use the public publishable/anon key only. Never enter a service-role or secret key.</div>
+      <div class="actions">
+        <button class="primary" type="submit">Save connection & open app</button>
+        <button class="secondary" id="demo-mode" type="button">Use Demo mode</button>
+      </div>
+      <div id="status" role="alert" aria-live="polite"></div>
+    </form>
+    <div class="privacy">Your connection details are stored locally in your Windows user profile. OpenBiz uses your signed-in Supabase user session and database row-level security; this setup does not grant the app service-role access.</div>
+  </main>
+  <script>
+    const form = document.getElementById('config-form');
+    const urlInput = document.getElementById('project-url');
+    const keyInput = document.getElementById('anon-key');
+    const status = document.getElementById('status');
+
+    async function save(value) {
+      status.textContent = 'Saving…';
+      const result = await window.openbizSetup.saveConfig(value);
+      if (!result || !result.ok) {
+        status.textContent = result?.error || 'Could not save the connection.';
+        return;
+      }
+      status.style.color = '#237447';
+      status.textContent = 'Saved. Opening OpenBiz Manager…';
+    }
+
+    window.openbizSetup.getConfig().then((config) => {
+      if (config?.configured) {
+        urlInput.value = config.supabaseUrl || '';
+        keyInput.value = config.supabaseAnonKey || '';
+      }
+    }).catch(() => {});
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      status.style.color = '';
+      await save({ supabaseUrl: urlInput.value, supabaseAnonKey: keyInput.value });
+    });
+
+    document.getElementById('demo-mode').addEventListener('click', async () => {
+      status.style.color = '';
+      await save({ supabaseUrl: '', supabaseAnonKey: '' });
+    });
+  </script>
+</body>
+</html>
