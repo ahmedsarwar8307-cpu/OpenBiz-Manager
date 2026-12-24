@@ -145,6 +145,14 @@ BEGIN
     INTO stock FROM public.inventory_movements WHERE business_id=b AND warehouse_id=w.id
       AND product_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid AND status='posted';
   IF stock<>10 THEN RAISE EXCEPTION 'Refused return stock receipt mismatch: %',stock; END IF;
+  PERFORM public.rpc_void_vendor_return_case(b,vref.id,'Test refused return reversal');
+  IF (SELECT status FROM public.inventory_movements WHERE id=vref.inventory_movement_id)<>'voided' THEN
+    RAISE EXCEPTION 'Voiding refused vendor return did not reverse its warehouse receipt.';
+  END IF;
+  SELECT sum(CASE WHEN movement_type IN ('opening','receipt','transfer_in','adjustment_in') THEN quantity ELSE -quantity END)
+    INTO stock FROM public.inventory_movements WHERE business_id=b AND warehouse_id=w.id
+      AND product_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid AND status='posted';
+  IF stock<>8 THEN RAISE EXCEPTION 'Refused return reversal did not restore warehouse stock: %',stock; END IF;
 
   -- Accepted vendor return records credit and must not add warehouse stock.
   vaccept := public.rpc_record_vendor_return(b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002'::uuid,
@@ -166,6 +174,10 @@ BEGIN
   IF NOT failed THEN RAISE EXCEPTION 'Changed vendor return retry payload was accepted.'; END IF;
   IF (SELECT balance_due FROM public.v_purchase_bill_balances WHERE purchase_bill_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0020')<>650 THEN
     RAISE EXCEPTION 'Accepted vendor credit was not applied to the purchase-bill payable.';
+  END IF;
+  PERFORM public.rpc_void_vendor_return_case(b,vaccept.id,'Test accepted return reversal');
+  IF (SELECT balance_due FROM public.v_purchase_bill_balances WHERE purchase_bill_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0020')<>1000 THEN
+    RAISE EXCEPTION 'Voiding accepted vendor return did not restore the purchase-bill payable.';
   END IF;
 
   -- Source-linking uses the existing payment row exactly once.
