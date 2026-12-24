@@ -154,12 +154,12 @@ BEGIN
   END;
   IF NOT failed THEN RAISE EXCEPTION 'Existing source link was silently moved to another cash account.'; END IF;
 
-  INSERT INTO public.payment_refunds(id,business_id,amount,refund_date)
-  VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0011',b,25,DATE '2026-12-24');
+  INSERT INTO public.payment_refunds(id,business_id,original_payment_id,amount,refund_date)
+  VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0011',b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0010'::uuid,25,DATE '2026-12-24');
   INSERT INTO public.vendor_payments(id,business_id,amount,payment_date)
   VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0012',b,40,DATE '2026-12-24');
-  INSERT INTO public.vendor_payment_refunds(id,business_id,amount,refund_date)
-  VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0013',b,10,DATE '2026-12-24');
+  INSERT INTO public.vendor_payment_refunds(id,business_id,original_vendor_payment_id,amount,refund_date)
+  VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0013',b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0012'::uuid,10,DATE '2026-12-24');
   INSERT INTO public.expenses(id,business_id,total,expense_date)
   VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0014',b,15,DATE '2026-12-24');
   PERFORM public.rpc_link_cash_bank_source(b,'customer_refund','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0011'::uuid,a_cash.id);
@@ -168,6 +168,14 @@ BEGIN
   PERFORM public.rpc_link_cash_bank_source(b,'expense','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0014'::uuid,a_cash.id);
   INSERT INTO public.payments(id,business_id,amount,transaction_currency,payment_date)
   VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0015',b,50,'USD',DATE '2026-12-24');
+  INSERT INTO public.payment_refunds(id,business_id,original_payment_id,amount,refund_date)
+  VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0017',b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0015'::uuid,10,DATE '2026-12-24');
+  failed := false;
+  BEGIN
+    PERFORM public.rpc_link_cash_bank_source(b,'customer_refund','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0017'::uuid,a_cash.id);
+  EXCEPTION WHEN OTHERS THEN failed := true;
+  END;
+  IF NOT failed THEN RAISE EXCEPTION 'Refund inherited currency mismatch was accepted.'; END IF;
   failed := false;
   BEGIN
     PERFORM public.rpc_link_cash_bank_source(b,'customer_payment','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0015'::uuid,a_cash.id);
