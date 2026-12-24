@@ -82,6 +82,18 @@ BEGIN
     INTO stock FROM public.inventory_movements WHERE business_id=b AND warehouse_id=w2.id
       AND product_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid AND status='posted';
   IF stock<>0 THEN RAISE EXCEPTION 'Destination stock was not restored after transfer reversal.'; END IF;
+  PERFORM * FROM public.rpc_transfer_inventory_between_warehouses(b,w.id,w2.id,
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,2,DATE '2026-12-24','Transfer later consumed',100,'stock-transfer-consumed');
+  PERFORM public.rpc_record_inventory_movement(b,w2.id,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,
+    'issue',1,DATE '2026-12-24','Consume destination stock',100,'stock-destination-issue');
+  SELECT * INTO transfer_out FROM public.inventory_movements
+    WHERE business_id=b AND client_request_id='stock-transfer-consumed:out';
+  failed := false;
+  BEGIN
+    PERFORM * FROM public.rpc_void_inventory_movement(b,transfer_out.id,'Should not reverse consumed transfer');
+  EXCEPTION WHEN OTHERS THEN failed := true;
+  END;
+  IF NOT failed THEN RAISE EXCEPTION 'Transfer reversal was allowed after destination stock was consumed.'; END IF;
 
   -- Vendor refusal: physical goods return to warehouse; vendor credit remains zero.
   vref := public.rpc_record_vendor_return(b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002'::uuid,
