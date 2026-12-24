@@ -523,6 +523,55 @@ BEGIN
   RETURN v_row;
 END $$;
 
+CREATE OR REPLACE FUNCTION public.trg_sync_cash_bank_source_void()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $source_void$
+DECLARE v_source_type text; v_link public.cash_bank_source_links; v_movement public.cash_bank_movements;
+BEGIN
+  IF OLD.status='recorded' AND NEW.status IN ('voided','cancelled') THEN
+    CASE TG_TABLE_NAME
+      WHEN 'payments' THEN v_source_type:='customer_payment';
+      WHEN 'payment_refunds' THEN v_source_type:='customer_refund';
+      WHEN 'vendor_payments' THEN v_source_type:='vendor_payment';
+      WHEN 'vendor_payment_refunds' THEN v_source_type:='vendor_refund';
+      WHEN 'expenses' THEN v_source_type:='expense';
+      ELSE RAISE EXCEPTION 'Unsupported financial source table for cash-link synchronization.';
+    END CASE;
+    SELECT * INTO v_link FROM public.cash_bank_source_links
+      WHERE business_id=NEW.business_id AND source_type=v_source_type AND source_id=NEW.id;
+    IF FOUND THEN
+      SELECT * INTO v_movement FROM public.cash_bank_movements
+        WHERE business_id=NEW.business_id AND id=v_link.movement_id;
+      IF FOUND AND v_movement.status='posted' THEN
+        PERFORM * FROM public.rpc_void_cash_bank_movement(NEW.business_id,v_movement.id,
+          'Source transaction was '||NEW.status||'.');
+      END IF;
+    END IF;
+  END IF;
+  RETURN NEW;
+END $source_void$;
+
+DO $source_void$
+BEGIN
+  DROP TRIGGER IF EXISTS trg_cash_bank_void_payment_source ON public.payments;
+  CREATE TRIGGER trg_cash_bank_void_payment_source AFTER UPDATE OF status ON public.payments
+    FOR EACH ROW EXECUTE FUNCTION public.trg_sync_cash_bank_source_void();
+  DROP TRIGGER IF EXISTS trg_cash_bank_void_customer_refund_source ON public.payment_refunds;
+  CREATE TRIGGER trg_cash_bank_void_customer_refund_source AFTER UPDATE OF status ON public.payment_refunds
+    FOR EACH ROW EXECUTE FUNCTION public.trg_sync_cash_bank_source_void();
+  DROP TRIGGER IF EXISTS trg_cash_bank_void_vendor_payment_source ON public.vendor_payments;
+  CREATE TRIGGER trg_cash_bank_void_vendor_payment_source AFTER UPDATE OF status ON public.vendor_payments
+    FOR EACH ROW EXECUTE FUNCTION public.trg_sync_cash_bank_source_void();
+  DROP TRIGGER IF EXISTS trg_cash_bank_void_vendor_refund_source ON public.vendor_payment_refunds;
+  CREATE TRIGGER trg_cash_bank_void_vendor_refund_source AFTER UPDATE OF status ON public.vendor_payment_refunds
+    FOR EACH ROW EXECUTE FUNCTION public.trg_sync_cash_bank_source_void();
+  DROP TRIGGER IF EXISTS trg_cash_bank_void_expense_source ON public.expenses;
+  CREATE TRIGGER trg_cash_bank_void_expense_source AFTER UPDATE OF status ON public.expenses
+    FOR EACH ROW EXECUTE FUNCTION public.trg_sync_cash_bank_source_void();
+END $source_void$;
+
+REVOKE ALL ON FUNCTION public.trg_sync_cash_bank_source_void() FROM PUBLIC,anon,authenticated;
+
 CREATE OR REPLACE FUNCTION public.rpc_create_cash_bank_reconciliation(
   p_business_id uuid,p_account_id uuid,p_statement_start date,p_statement_end date,
   p_opening_balance numeric,p_statement_closing_balance numeric,p_notes text DEFAULT NULL
