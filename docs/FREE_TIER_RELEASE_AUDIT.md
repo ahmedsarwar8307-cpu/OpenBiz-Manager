@@ -14,17 +14,18 @@ This workstream is intended to prepare OpenBiz Manager for reliable Windows and 
 - Existing Windows desktop workflow has previously passed CI and installer smoke tests (see `docs/WINDOWS-DESKTOP-TEST-REPORT.md`).
 - Express server currently serves the built SPA and API routes. This is not automatically a drop-in Vercel/Netlify function deployment; server adaptation and platform limits must be verified before choosing a host.
 - Existing payment refund records and vendor payment refund records are monetary adjustments. They are not physical stock returns.
-- No dedicated inventory/warehouse movement ledger or Cash & Bank account ledger was identified in the audited application types/navigation.
+- Cash & Bank account/movement ledger has since been implemented in branch migration 019 with Demo/Live adapters and UI. It remains intentionally separate from existing payments/refunds/expenses; automatic source linking and reconciliation are outstanding.
+- No physical inventory/warehouse movement ledger or customer/vendor returns workflow has been implemented yet.
 
 ## Production database observations (read-only checks)
 
 Project: OpenBiz Manager (`dhrssqtmeeisybppummr`).
 
-- Migrations 001–018 and two corrective migrations are recorded as applied.
-- 54 public tables were counted; RLS is enabled on all 54.
+- Migrations 001–018, two corrective migrations, and the ACL-only migration `20261224105322_revoke_public_rls_auto_enable` are recorded as applied in production. Migration 019 (Cash & Bank) is still not applied.
+- The pre-019 audit counted 54 public tables; RLS was enabled on all 54. Migration 019 adds two business-owned tables with RLS enabled and FORCE RLS in the migration, but is not applied to production.
 - 53 of 54 public tables have FORCE ROW LEVEL SECURITY. The exception is the global currencies lookup table, which is intentionally not tenant-owned; this needs policy review rather than automatically forcing RLS.
 - Supabase Advisor reports security/performance findings. These must be triaged individually. Do not bulk-disable functions, loosen RLS, or alter grants just to silence warnings.
-- Production has real customer/vendor/financial records. No synthetic test transactions have been written to production as part of this audit.
+- Production has real customer/vendor/financial records. No synthetic test transactions or business data have been written to production as part of this audit. The only production change is the ACL-only migration above.
 
 ## Business rules for returns
 
@@ -59,7 +60,7 @@ A proper account ledger must distinguish account movements from party balances. 
 - **Current decision:** Netlify Free is the only candidate verified so far for commercial use without a subscription. A Netlify Server API-only adapter and `netlify.toml` are now in the workstream branch, with an automated API-only server test. This does not prove the Early Access host itself is production-stable. Public deployment is **not ready**: the hosted runtime still needs a staging deployment, real PDF/backup-size checks, Supabase secret configuration, authenticated security tests, and a usage-budget alert/runbook. No Netlify account is connected and no site has been created or published.
 - The existing Supabase project remains the single centralized database. Do not provision per-customer databases, use local filesystem persistence, or expose the service-role key.
 
-## Outstanding verification (not yet claimed as passed)
+## Outstanding implementation and verification (not yet claimed as passed)
 
 - Authenticated Live CRUD from the actual application UI.
 - End-to-end customer cancellation/refund and vendor/warehouse scenarios.
