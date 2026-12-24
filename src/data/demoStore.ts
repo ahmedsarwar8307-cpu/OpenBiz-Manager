@@ -5778,7 +5778,7 @@ export const demoStore = {
   createCashBankAccount(businessId: string, input: CashBankAccountInput): CashBankAccount {
     const state = readState();
     const role = getDemoActorRole(state, businessId);
-    if (!['owner', 'admin', 'manager', 'accountant'].includes(role)) throw new Error('Your role cannot manage cash/bank accounts.');
+    if (!(['owner', 'admin', 'manager', 'accountant'] as RoleKey[]).includes(role)) throw new Error('Your role cannot manage cash/bank accounts.');
     const name = input.name.trim();
     if (!name) throw new Error('Account name is required.');
     if (state.cashBankAccounts.some((account) => account.businessId === businessId && account.name.toLowerCase() === name.toLowerCase())) {
@@ -5803,7 +5803,7 @@ export const demoStore = {
   recordCashBankMovement(businessId: string, input: CashBankMovementInput): CashBankMovement {
     const state = readState();
     const role = getDemoActorRole(state, businessId);
-    if (!['owner', 'admin', 'manager', 'accountant'].includes(role)) throw new Error('Your role cannot record cash/bank movements.');
+    if (!(['owner', 'admin', 'manager', 'accountant'] as RoleKey[]).includes(role)) throw new Error('Your role cannot record cash/bank movements.');
     if (input.clientRequestId) {
       const replay = state.cashBankMovements.find((movement) => movement.businessId === businessId && movement.clientRequestId === input.clientRequestId);
       if (replay) return replay;
@@ -5833,7 +5833,7 @@ export const demoStore = {
   transferCashBank(businessId: string, input: CashBankTransferInput): CashBankMovement[] {
     const state = readState();
     const role = getDemoActorRole(state, businessId);
-    if (!['owner', 'admin', 'manager', 'accountant'].includes(role)) throw new Error('Your role cannot transfer cash/bank funds.');
+    if (!(['owner', 'admin', 'manager', 'accountant'] as RoleKey[]).includes(role)) throw new Error('Your role cannot transfer cash/bank funds.');
     if (input.clientRequestId) {
       const replay = state.cashBankMovements.filter((movement) => movement.businessId === businessId && movement.clientRequestId?.startsWith(input.clientRequestId + ':'));
       if (replay.length === 2) return replay;
@@ -5867,7 +5867,7 @@ export const demoStore = {
   voidCashBankMovement(businessId: string, movementId: string, reason: string): CashBankMovement[] {
     const state = readState();
     const role = getDemoActorRole(state, businessId);
-    if (!['owner', 'admin', 'manager', 'accountant'].includes(role)) throw new Error('Your role cannot void cash/bank movements.');
+    if (!(['owner', 'admin', 'manager', 'accountant'] as RoleKey[]).includes(role)) throw new Error('Your role cannot void cash/bank movements.');
     const cleanReason = reason.trim();
     if (!cleanReason) throw new Error('Void reason is required.');
     const target = state.cashBankMovements.find((movement) => movement.id === movementId && movement.businessId === businessId);
