@@ -295,7 +295,7 @@ CREATE OR REPLACE FUNCTION public.rpc_link_cash_bank_source(
   p_business_id uuid,p_source_type text,p_source_id uuid,p_account_id uuid
 ) RETURNS public.cash_bank_movements LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
-DECLARE v_account public.cash_bank_accounts; v_row public.cash_bank_movements; v_amount numeric; v_date date;
+DECLARE v_account public.cash_bank_accounts; v_row public.cash_bank_movements; v_amount numeric; v_date date; v_currency char(3);
   v_table text; v_amount_col text; v_date_col text; v_movement_type text; v_link public.cash_bank_source_links;
 BEGIN
   IF NOT public.auth_has_business_role(p_business_id,ARRAY['owner','admin','manager','accountant']) THEN RAISE EXCEPTION 'Unauthorized to link financial sources.'; END IF;
@@ -309,11 +309,12 @@ BEGIN
   END CASE;
   SELECT * INTO v_link FROM public.cash_bank_source_links WHERE business_id=p_business_id AND source_type=p_source_type AND source_id=p_source_id;
   IF FOUND THEN SELECT * INTO v_row FROM public.cash_bank_movements WHERE business_id=p_business_id AND id=v_link.movement_id; RETURN v_row; END IF;
-  EXECUTE format('SELECT %I::numeric,%I::date FROM public.%I WHERE business_id=$1 AND id=$2 AND status NOT IN (''voided'',''cancelled'')',v_amount_col,v_date_col,v_table)
-    INTO v_amount,v_date USING p_business_id,p_source_id;
+  EXECUTE format('SELECT %I::numeric,%I::date,transaction_currency::char(3) FROM public.%I WHERE business_id=$1 AND id=$2 AND status NOT IN (''voided'',''cancelled'')',v_amount_col,v_date_col,v_table)
+    INTO v_amount,v_date,v_currency USING p_business_id,p_source_id;
   IF v_amount IS NULL OR v_amount<=0 THEN RAISE EXCEPTION 'Posted source transaction was not found or has no positive amount.'; END IF;
   SELECT * INTO v_account FROM public.cash_bank_accounts WHERE business_id=p_business_id AND id=p_account_id AND is_active;
   IF NOT FOUND THEN RAISE EXCEPTION 'Active cash/bank account not found in this business.'; END IF;
+  IF v_currency IS NULL OR v_currency<>v_account.currency THEN RAISE EXCEPTION 'Source transaction currency does not match the selected cash/bank account.'; END IF;
   v_row := public.rpc_record_cash_bank_movement(p_business_id,p_account_id,v_movement_type,v_date,v_amount,
     'Linked source: '||p_source_type||' '||p_source_id,p_source_id::text,'source:'||p_source_type||':'||p_source_id);
   INSERT INTO public.cash_bank_source_links(business_id,source_type,source_id,account_id,movement_id,created_by)
