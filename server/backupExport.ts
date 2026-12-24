@@ -174,7 +174,7 @@ function assertAllParentsPresent(
 }
 
 /**
- * Exports all 52 business-owned tables from migrations 001–018 using deterministic
+ * Exports all business-owned tables from migrations 001–019 using deterministic
  * full pagination on every table (including child tables to prevent PostgREST nested truncation).
  * Validates completeness, metadata, unique IDs, foreign keys, storage manifest, and SHA-256
  * before returning.
@@ -295,6 +295,8 @@ export async function exportLiveBusinessBackup(
     vendorRefundAllocationsRaw,
     expenses,
     dailyExpenseRegisters,
+    cashBankAccounts,
+    cashBankMovements,
   ] = await Promise.all([
     fetch('vendor_payments'),
     fetch('vendor_payment_allocations'),
@@ -302,6 +304,8 @@ export async function exportLiveBusinessBackup(
     fetch('vendor_refund_allocations'),
     fetch('expenses'),
     fetch('daily_expense_registers'),
+    fetch('cash_bank_accounts'),
+    fetch('cash_bank_movements'),
   ]);
 
   const [
@@ -438,6 +442,8 @@ export async function exportLiveBusinessBackup(
     vendorPaymentRefunds,
     expenses,
     dailyExpenseRegisters,
+    cashBankAccounts,
+    cashBankMovements,
     projects,
     projectInvoices,
     projectMilestones,
