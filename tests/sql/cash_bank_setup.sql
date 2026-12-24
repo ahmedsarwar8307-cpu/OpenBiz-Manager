@@ -61,3 +61,17 @@ CREATE TABLE public.expenses (
 CREATE TABLE public.products (id uuid PRIMARY KEY, business_id uuid NOT NULL);
 CREATE TABLE public.parties (id uuid PRIMARY KEY, business_id uuid NOT NULL);
 CREATE TABLE public.invoices (id uuid PRIMARY KEY, business_id uuid NOT NULL, status text NOT NULL DEFAULT 'issued');
+
+CREATE TABLE public.purchase_bills (
+  id uuid PRIMARY KEY, business_id uuid NOT NULL, document_number text NOT NULL, status text NOT NULL,
+  party_id uuid NOT NULL, issue_date date NOT NULL, due_date date, transaction_currency char(3) NOT NULL,
+  grand_total numeric(22,4) NOT NULL
+);
+CREATE TABLE public.vendor_payment_allocations (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), business_id uuid NOT NULL, purchase_bill_id uuid NOT NULL,
+  allocated_amount numeric(22,4) NOT NULL
+);
+CREATE TABLE public.vendor_refund_allocations (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), business_id uuid NOT NULL, vendor_payment_refund_id uuid NOT NULL,
+  purchase_bill_id uuid NOT NULL, refunded_amount numeric(22,4) NOT NULL
+);
