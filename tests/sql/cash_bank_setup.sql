@@ -28,3 +28,10 @@ CREATE OR REPLACE FUNCTION public.set_updated_at()
 RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN NEW.updated_at := now(); RETURN NEW; END;
 $$;
+
+-- Simulate the internal event-trigger helper and ensure migrations never expose it as RPC.
+CREATE OR REPLACE FUNCTION public.rls_auto_enable()
+RETURNS event_trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = 'pg_catalog'
+AS $$ BEGIN NULL; END; $$;
+CREATE EVENT TRIGGER test_rls_auto_enable
+  ON ddl_command_end EXECUTE FUNCTION public.rls_auto_enable();
