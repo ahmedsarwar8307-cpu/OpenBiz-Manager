@@ -317,7 +317,7 @@ CREATE OR REPLACE FUNCTION public.rpc_transfer_inventory_between_warehouses(
   p_quantity numeric,p_transfer_date date,p_reason text,p_unit_cost numeric DEFAULT 0,
   p_client_request_id text DEFAULT NULL
 ) RETURNS SETOF public.inventory_movements LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
-AS $
+AS $transfer$
 DECLARE
   v_group uuid; v_out public.inventory_movements; v_in public.inventory_movements;
   v_balance numeric; v_existing public.inventory_movements;
@@ -374,7 +374,7 @@ BEGIN
   VALUES(p_business_id,auth.uid(),'transfer_inventory','inventory_movements',v_group,
     jsonb_build_object('from_warehouse_id',p_from_warehouse_id,'to_warehouse_id',p_to_warehouse_id,'product_id',p_product_id,'quantity',p_quantity));
   RETURN NEXT v_out; RETURN NEXT v_in;
-END $;
+END $transfer$;
 
 CREATE OR REPLACE FUNCTION public.rpc_void_inventory_movement(
   p_business_id uuid,p_movement_id uuid,p_reason text
@@ -430,7 +430,7 @@ BEGIN
   INSERT INTO public.audit_logs(business_id,actor_user_id,action,entity_type,entity_id,after_json)
   VALUES(p_business_id,auth.uid(),'void_inventory_movement','inventory_movements',v_row.id,jsonb_build_object('reason',btrim(p_reason)));
   RETURN NEXT v_row;
-END $;
+END $transfer$;
 
 CREATE OR REPLACE FUNCTION public.rpc_record_vendor_return(
   p_business_id uuid,p_vendor_id uuid,p_product_id uuid,p_quantity numeric,p_disposition text,
