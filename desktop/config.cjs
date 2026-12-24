@@ -5,7 +5,7 @@ function validateDesktopConfig(input) {
     return { ok: false, error: 'Configuration must be an object.' };
   }
 
-  const supabaseUrl = typeof input.supabaseUrl === 'string' ? input.supabaseUrl.trim().replace(/\\/+$/, '') : '';
+  const supabaseUrl = typeof input.supabaseUrl === 'string' ? input.supabaseUrl.trim().replace(/\/+$/, '') : '';
   const supabaseAnonKey = typeof input.supabaseAnonKey === 'string' ? input.supabaseAnonKey.trim() : '';
 
   if (!supabaseUrl && !supabaseAnonKey) {
