@@ -1,14 +1,5 @@
-import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
-
-const require = createRequire(import.meta.url);
-const { validateDesktopConfig } = require('../desktop/config.cjs') as {
-  validateDesktopConfig: (value: unknown) => {
-    ok: boolean;
-    error?: string;
-    value?: { configured: boolean; supabaseUrl: string; supabaseAnonKey: string };
-  };
-};
+import { validateDesktopConfig } from '../desktop/config.cjs';
 
 const validKey = 'public-anon-key-for-desktop-tests-123456789';
 
