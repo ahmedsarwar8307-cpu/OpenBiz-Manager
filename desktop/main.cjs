@@ -195,14 +195,39 @@ async function createSetupWindow() {
 }
 
 async function runPackagedSmokeTest() {
-  desktopConfig = { configured: true, supabaseUrl: '', supabaseAnonKey: '' };
-  await startLocalServer();
+  // Exercise the real first-run screen and its isolated preload bridge in Demo mode.
+  desktopConfig = { configured: false, supabaseUrl: '', supabaseAnonKey: '' };
+  await createSetupWindow();
+  if (!setupWindow) throw new Error('First-run setup window did not open.');
+  await setupWindow.webContents.executeJavaScript(
+    "document.getElementById('demo-mode').click(); true",
+  );
+
+  const deadline = Date.now() + 20000;
+  while ((!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.getURL() !== appOrigin) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (!mainWindow || mainWindow.isDestroyed() || !appOrigin) {
+    throw new Error('First-run Demo setup did not transition into the main application window.');
+  }
+
+  let readyState = '';
+  while (readyState !== 'complete' && Date.now() < deadline) {
+    readyState = await mainWindow.webContents.executeJavaScript('document.readyState').catch(() => '');
+    if (readyState !== 'complete') await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (readyState !== 'complete') throw new Error('Packaged application window did not finish loading.');
+
+  const title = await mainWindow.webContents.executeJavaScript('document.title');
+  if (!String(title).includes('OpenBiz Manager')) {
+    throw new Error('Packaged Electron window did not load the OpenBiz Manager UI.');
+  }
 
   const healthResponse = await fetch(appOrigin + '/api/health');
   if (!healthResponse.ok) throw new Error('Packaged health endpoint returned HTTP ' + healthResponse.status);
   const health = await healthResponse.json();
-  if (health.ok !== true || health.service !== 'openbiz-manager') {
-    throw new Error('Packaged health endpoint returned an unexpected payload.');
+  if (health.ok !== true || health.service !== 'openbiz-manager' || health.supabaseConfigured !== false) {
+    throw new Error('Packaged health endpoint returned an unexpected Demo-mode payload.');
   }
 
   const pageResponse = await fetch(appOrigin + '/');
@@ -212,9 +237,12 @@ async function runPackagedSmokeTest() {
     throw new Error('Packaged application HTML is missing the expected React entry point.');
   }
 
-  await new Promise((resolve, reject) => httpServer.close((error) => error ? reject(error) : resolve()));
-  httpServer = null;
-  console.log('OPENBIZ_DESKTOP_SMOKE_TEST_PASS: health endpoint and packaged React app served successfully.');
+  if (httpServer) {
+    await new Promise((resolve, reject) => httpServer.close((error) => error ? reject(error) : resolve()));
+    httpServer = null;
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+  console.log('OPENBIZ_DESKTOP_SMOKE_TEST_PASS: first-run setup, isolated preload, Demo transition, local API and packaged React UI.');
   app.quit();
 }
 
