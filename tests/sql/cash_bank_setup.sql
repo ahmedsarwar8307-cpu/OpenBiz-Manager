@@ -35,3 +35,25 @@ RETURNS event_trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = 'pg_ca
 AS $$ BEGIN NULL; END; $$;
 CREATE EVENT TRIGGER test_rls_auto_enable
   ON ddl_command_end EXECUTE FUNCTION public.rls_auto_enable();
+
+-- Minimal source-document fixtures used by migration 020 linking tests.
+CREATE TABLE public.payments (
+  id uuid PRIMARY KEY, business_id uuid NOT NULL, amount numeric(22,4) NOT NULL,
+  payment_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
+);
+CREATE TABLE public.payment_refunds (
+  id uuid PRIMARY KEY, business_id uuid NOT NULL, amount numeric(22,4) NOT NULL,
+  refund_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
+);
+CREATE TABLE public.vendor_payments (
+  id uuid PRIMARY KEY, business_id uuid NOT NULL, amount numeric(22,4) NOT NULL,
+  payment_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
+);
+CREATE TABLE public.vendor_payment_refunds (
+  id uuid PRIMARY KEY, business_id uuid NOT NULL, amount numeric(22,4) NOT NULL,
+  refund_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
+);
+CREATE TABLE public.expenses (
+  id uuid PRIMARY KEY, business_id uuid NOT NULL, total numeric(22,4) NOT NULL,
+  expense_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
+);
