@@ -217,7 +217,7 @@ CREATE OR REPLACE FUNCTION public.rpc_record_customer_order_adjustment(
   p_previous_refunds numeric,p_reason text,p_client_request_id text DEFAULT NULL
 ) RETURNS public.customer_order_adjustments LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
-DECLARE v public.customer_order_adjustments; v_net_paid numeric; v_credit numeric; v_refund numeric; v_receivable numeric;
+DECLARE v public.customer_order_adjustments; v_net_paid numeric; v_credit numeric; v_refund numeric; v_receivable numeric; v_balance record;
 BEGIN
   IF NOT public.auth_has_business_role(p_business_id,ARRAY['owner','admin','manager','accountant']) THEN RAISE EXCEPTION 'Unauthorized to adjust customer orders.'; END IF;
   IF NOT EXISTS(SELECT 1 FROM public.invoices WHERE business_id=p_business_id AND id=p_invoice_id AND status='issued') THEN
@@ -242,6 +242,14 @@ BEGIN
       END IF;
       RETURN v;
     END IF;
+  END IF;
+  PERFORM 1 FROM public.invoices WHERE business_id=p_business_id AND id=p_invoice_id FOR UPDATE;
+  SELECT * INTO v_balance FROM public.v_invoice_balances WHERE business_id=p_business_id AND invoice_id=p_invoice_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Invoice balance record not found.'; END IF;
+  IF p_original_total<>(v_balance.grand_total-v_balance.credit_applied)
+    OR p_customer_payments_received<>v_balance.gross_paid
+    OR p_previous_refunds<>v_balance.refunded_allocated THEN
+    RAISE EXCEPTION 'Customer adjustment baseline does not match the current invoice and allocated payment ledger. Refresh the invoice before retrying.';
   END IF;
   v_net_paid:=p_customer_payments_received-p_previous_refunds;
   v_credit:=p_original_total-p_revised_total;
