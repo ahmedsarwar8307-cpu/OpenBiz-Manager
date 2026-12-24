@@ -64,21 +64,29 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
   const load = useCallback(async () => {
     const sb = getSupabaseClient();
     if (!sb) { setError('Supabase is not configured. Configure Live workspace credentials to use this module.'); return; }
-    const [wh, pr, pa, ac, pb, vr, im, rc] = await Promise.all([
+    const [wh, pr, roles, ac, pb, vr, im, rc] = await Promise.all([
       sb.from('warehouses').select('id,name').eq('business_id', businessId).eq('is_active', true).order('name'),
       sb.from('products').select('id,name').eq('business_id', businessId).order('name').limit(500),
-      sb.from('parties').select('id,display_name,roles').eq('business_id', businessId).contains('roles', ['vendor']).order('display_name').limit(500),
+      sb.from('party_roles').select('party_id').eq('business_id', businessId).eq('role', 'vendor'),
       sb.from('cash_bank_accounts').select('id,name,currency').eq('business_id', businessId).eq('is_active', true).order('name'),
       sb.from('purchase_bills').select('id,document_number,party_id,transaction_currency').eq('business_id', businessId).eq('status', 'issued').order('issue_date', { ascending: false }).limit(500),
       sb.from('vendor_return_cases').select('id,return_number,disposition,quantity,vendor_credit_amount,reason').eq('business_id', businessId).order('created_at', { ascending: false }).limit(100),
       sb.from('inventory_movements').select('id,warehouse_id,product_id,movement_type,quantity,movement_date,status,reason').eq('business_id', businessId).order('created_at', { ascending: false }).limit(100),
       sb.from('cash_bank_reconciliations').select('id,account_id,statement_start,statement_end,status,difference').eq('business_id', businessId).order('created_at', { ascending: false }).limit(50),
     ]);
-    const firstError = [wh.error, pr.error, pa.error, ac.error, pb.error, vr.error, im.error, rc.error].find(Boolean);
+    const vendorIds = (roles.data ?? []).map((role) => String(role.party_id));
+    let vendorRows: Array<{ id: string; display_name: string }> = [];
+    let vendorError: { message: string } | null = null;
+    if (vendorIds.length) {
+      const pa = await sb.from('parties').select('id,display_name').eq('business_id', businessId).in('id', vendorIds).order('display_name').limit(500);
+      vendorRows = (pa.data ?? []) as Array<{ id: string; display_name: string }>;
+      vendorError = pa.error;
+    }
+    const firstError = [wh.error, pr.error, roles.error, vendorError, ac.error, pb.error, vr.error, im.error, rc.error].find(Boolean);
     if (firstError) throw new Error(firstError.message);
     setWarehouses((wh.data ?? []) as NamedRow[]);
     setProducts((pr.data ?? []) as NamedRow[]);
-    setVendors((pa.data ?? []).map((p) => ({ id: String(p.id), name: String(p.display_name) })));
+    setVendors(vendorRows.map((p) => ({ id: String(p.id), name: String(p.display_name) })));
     setAccounts((ac.data ?? []) as AccountRow[]);
     setPurchaseBills((pb.data ?? []) as PurchaseBillRow[]);
     setReturns((vr.data ?? []) as ReturnRow[]);
@@ -88,7 +96,7 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
     setReturnWarehouse((current) => current || String(wh.data?.[0]?.id ?? ''));
     setStockProduct((current) => current || String(pr.data?.[0]?.id ?? ''));
     setReturnProduct((current) => current || String(pr.data?.[0]?.id ?? ''));
-    setVendorId((current) => current || String(pa.data?.[0]?.id ?? ''));
+    setVendorId((current) => current || String(vendorRows[0]?.id ?? ''));
     setReturnPurchaseBill((current) => current || String(pb.data?.[0]?.id ?? ''));
     setSourceAccount((current) => current || String(ac.data?.[0]?.id ?? ''));
     setStatementAccount((current) => current || String(ac.data?.[0]?.id ?? ''));
