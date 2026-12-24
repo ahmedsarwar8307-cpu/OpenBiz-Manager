@@ -48,6 +48,7 @@ ipcMain.handle('openbiz:save-config', async (_event, input) => {
 
   try {
     desktopConfig = result.value;
+    applyRuntimeConfig();
     await writeConfig(desktopConfig);
     setTimeout(async () => {
       try {
@@ -68,13 +69,17 @@ ipcMain.handle('openbiz:save-config', async (_event, input) => {
   }
 });
 
-async function startLocalServer() {
-  if (httpServer) return;
+function applyRuntimeConfig() {
   process.env.NODE_ENV = 'production';
   process.env.OPENBIZ_DESKTOP_MAIN = 'true';
   process.env.OPENBIZ_DIST_DIR = path.join(app.getAppPath(), 'dist');
   process.env.VITE_SUPABASE_URL = desktopConfig.supabaseUrl || '';
   process.env.VITE_SUPABASE_ANON_KEY = desktopConfig.supabaseAnonKey || '';
+}
+
+async function startLocalServer() {
+  if (httpServer) return;
+  applyRuntimeConfig();
 
   const bundlePath = path.join(app.getAppPath(), 'desktop-server.mjs');
   const serverModule = await import(pathToFileURL(bundlePath).href);
