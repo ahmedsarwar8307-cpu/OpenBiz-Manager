@@ -231,7 +231,14 @@ BEGIN
   END IF;
   IF p_client_request_id IS NOT NULL THEN
     SELECT * INTO v FROM public.customer_order_adjustments WHERE business_id=p_business_id AND client_request_id=p_client_request_id;
-    IF FOUND THEN RETURN v; END IF;
+    IF FOUND THEN
+      IF v.invoice_id<>p_invoice_id OR v.adjustment_number<>btrim(p_adjustment_number)
+        OR v.original_total<>p_original_total OR v.revised_total<>p_revised_total
+        OR v.reason<>btrim(p_reason) THEN
+        RAISE EXCEPTION 'Idempotency key was already used for a different customer adjustment.';
+      END IF;
+      RETURN v;
+    END IF;
   END IF;
   v_net_paid:=p_customer_payments_received-p_previous_refunds;
   v_credit:=p_original_total-p_revised_total;
@@ -278,7 +285,14 @@ BEGIN
   IF char_length(btrim(coalesce(p_reason,'')))=0 THEN RAISE EXCEPTION 'Inventory movement reason is required.'; END IF;
   IF p_client_request_id IS NOT NULL THEN
     SELECT * INTO v_row FROM public.inventory_movements WHERE business_id=p_business_id AND client_request_id=p_client_request_id;
-    IF FOUND THEN RETURN v_row; END IF;
+    IF FOUND THEN
+      IF v_row.warehouse_id<>p_warehouse_id OR v_row.product_id<>p_product_id OR v_row.movement_type<>p_movement_type
+        OR v_row.quantity<>p_quantity OR v_row.unit_cost<>p_unit_cost
+        OR v_row.movement_date<>coalesce(p_movement_date,current_date) OR v_row.reason<>btrim(p_reason) THEN
+        RAISE EXCEPTION 'Idempotency key was already used for a different inventory movement.';
+      END IF;
+      RETURN v_row;
+    END IF;
   END IF;
   SELECT * INTO v_warehouse FROM public.warehouses WHERE business_id=p_business_id AND id=p_warehouse_id AND is_active FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Active warehouse not found in this business.'; END IF;
@@ -422,16 +436,23 @@ BEGIN
     SELECT 1 FROM public.purchase_bills pb WHERE pb.business_id=p_business_id AND pb.id=p_purchase_bill_id
       AND pb.party_id=p_vendor_id AND pb.status='issued'
   ) THEN RAISE EXCEPTION 'Accepted vendor return must reference an issued purchase bill for this vendor.'; END IF;
+  IF p_client_request_id IS NOT NULL THEN
+    SELECT * INTO v_row FROM public.vendor_return_cases WHERE business_id=p_business_id AND client_request_id=p_client_request_id;
+    IF FOUND THEN
+      IF v_row.vendor_id<>p_vendor_id OR v_row.product_id<>p_product_id OR v_row.quantity<>p_quantity
+        OR v_row.disposition<>p_disposition OR v_row.vendor_credit_amount<>CASE WHEN p_disposition='refused' THEN 0 ELSE p_vendor_credit_amount END
+        OR v_row.warehouse_id IS DISTINCT FROM p_warehouse_id OR v_row.purchase_bill_id IS DISTINCT FROM p_purchase_bill_id THEN
+        RAISE EXCEPTION 'Idempotency key was already used for a different vendor return.';
+      END IF;
+      RETURN v_row;
+    END IF;
+  END IF;
   IF p_disposition='accepted' THEN
     PERFORM 1 FROM public.purchase_bills WHERE business_id=p_business_id AND id=p_purchase_bill_id FOR UPDATE;
     IF p_vendor_credit_amount > COALESCE((SELECT balance_due FROM public.v_purchase_bill_balances
       WHERE business_id=p_business_id AND purchase_bill_id=p_purchase_bill_id),0) THEN
       RAISE EXCEPTION 'Agreed vendor credit exceeds the remaining purchase-bill payable.';
     END IF;
-  END IF;
-  IF p_client_request_id IS NOT NULL THEN
-    SELECT * INTO v_row FROM public.vendor_return_cases WHERE business_id=p_business_id AND client_request_id=p_client_request_id;
-    IF FOUND THEN RETURN v_row; END IF;
   END IF;
   v_number := 'VRET-'||to_char(coalesce(p_return_date,current_date),'YYYYMMDD')||'-'||substr(gen_random_uuid()::text,1,8);
   IF p_disposition='refused' THEN
@@ -464,7 +485,11 @@ BEGIN
     ELSE RAISE EXCEPTION 'Unsupported cash source type.';
   END CASE;
   SELECT * INTO v_link FROM public.cash_bank_source_links WHERE business_id=p_business_id AND source_type=p_source_type AND source_id=p_source_id;
-  IF FOUND THEN SELECT * INTO v_row FROM public.cash_bank_movements WHERE business_id=p_business_id AND id=v_link.movement_id; RETURN v_row; END IF;
+  IF FOUND THEN
+    IF v_link.account_id<>p_account_id THEN RAISE EXCEPTION 'This source transaction is already linked to a different cash/bank account.'; END IF;
+    SELECT * INTO v_row FROM public.cash_bank_movements WHERE business_id=p_business_id AND id=v_link.movement_id;
+    RETURN v_row;
+  END IF;
   EXECUTE format('SELECT %I::numeric,%I::date,transaction_currency::char(3) FROM public.%I WHERE business_id=$1 AND id=$2 AND status NOT IN (''voided'',''cancelled'')',v_amount_col,v_date_col,v_table)
     INTO v_amount,v_date,v_currency USING p_business_id,p_source_id;
   IF v_amount IS NULL OR v_amount<=0 THEN RAISE EXCEPTION 'Posted source transaction was not found or has no positive amount.'; END IF;
