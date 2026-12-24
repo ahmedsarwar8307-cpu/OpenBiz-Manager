@@ -81,8 +81,8 @@ DROP POLICY IF EXISTS cash_bank_accounts_select ON public.cash_bank_accounts;
 CREATE POLICY cash_bank_accounts_select ON public.cash_bank_accounts FOR SELECT
   USING (public.auth_has_business_access(business_id));
 DROP POLICY IF EXISTS cash_bank_accounts_insert ON public.cash_bank_accounts;
-CREATE POLICY cash_bank_accounts_insert ON public.cash_bank_accounts FOR INSERT
-  WITH CHECK (public.auth_has_business_role(business_id, ARRAY['owner','admin','manager','accountant']));
+-- Account creation is audited through rpc_create_cash_bank_account only.
+CREATE POLICY cash_bank_accounts_insert ON public.cash_bank_accounts FOR INSERT WITH CHECK (FALSE);
 DROP POLICY IF EXISTS cash_bank_accounts_update ON public.cash_bank_accounts;
 -- Account metadata updates are intentionally disabled until a narrow RPC exists;
 -- unrestricted UPDATE could rewrite opening balances or account currency after posting.
