@@ -14,7 +14,8 @@ let setupWindow = null;
 let httpServer = null;
 let appOrigin = '';
 
-if (!app.requestSingleInstanceLock() && !isSmokeTest) {
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock && !isSmokeTest) {
   app.quit();
 }
 
@@ -183,7 +184,7 @@ async function createSetupWindow() {
   });
 
   const setupPath = path.join(__dirname, 'setup.html');
-  attachNavigationGuards(setupWindow, 'file://' + setupPath);
+  attachNavigationGuards(setupWindow, 'file://');
   setupWindow.once('ready-to-show', () => setupWindow && setupWindow.show());
   setupWindow.on('closed', () => { setupWindow = null; });
   await setupWindow.loadFile(setupPath);
@@ -215,6 +216,7 @@ async function runPackagedSmokeTest() {
 
 app.whenReady().then(async () => {
   try {
+    if (!hasSingleInstanceLock && !isSmokeTest) return;
     if (isSmokeTest) {
       await runPackagedSmokeTest();
       return;
