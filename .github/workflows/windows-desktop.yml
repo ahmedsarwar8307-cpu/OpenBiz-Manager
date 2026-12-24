@@ -2,9 +2,13 @@ name: Windows Desktop Verification
 
 on:
   push:
-    branches: [main, desktop/windows-electron]
+    branches: [main]
   pull_request:
     branches: [main]
+
+concurrency:
+  group: windows-desktop-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -74,5 +78,7 @@ jobs:
           path: |
             release/*.exe
             release/*.blockmap
+            playwright-report/**
+            test-results/**
           if-no-files-found: error
           retention-days: 14
