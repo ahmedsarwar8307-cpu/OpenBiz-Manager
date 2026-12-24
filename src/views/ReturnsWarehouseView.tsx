@@ -7,6 +7,7 @@ interface NamedRow { id: string; name: string }
 interface ReturnRow { id: string; return_number: string; disposition: string; quantity: string; vendor_credit_amount: string; reason: string }
 interface StockRow { id: string; warehouse_id: string; product_id: string; movement_type: string; quantity: string; movement_date: string; status: string; reason: string }
 interface AccountRow { id: string; name: string; currency: string }
+interface PurchaseBillRow { id: string; document_number: string; party_id: string; transaction_currency: string }
 interface ReconciliationRow { id: string; account_id: string; statement_start: string; statement_end: string; status: string; difference: string | null }
 
 const inputClass = 'w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950';
@@ -16,6 +17,7 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
   const [products, setProducts] = useState<NamedRow[]>([]);
   const [vendors, setVendors] = useState<NamedRow[]>([]);
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
+  const [purchaseBills, setPurchaseBills] = useState<PurchaseBillRow[]>([]);
   const [returns, setReturns] = useState<ReturnRow[]>([]);
   const [movements, setMovements] = useState<StockRow[]>([]);
   const [reconciliations, setReconciliations] = useState<ReconciliationRow[]>([]);
@@ -35,6 +37,7 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
   const [returnProduct, setReturnProduct] = useState('');
   const [returnDisposition, setReturnDisposition] = useState<'accepted' | 'refused'>('refused');
   const [returnWarehouse, setReturnWarehouse] = useState('');
+  const [returnPurchaseBill, setReturnPurchaseBill] = useState('');
   const [returnQuantity, setReturnQuantity] = useState('1');
   const [vendorCredit, setVendorCredit] = useState('0');
   const [returnReason, setReturnReason] = useState('');
@@ -57,24 +60,27 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
   const [matchMovement, setMatchMovement] = useState('');
 
   const businessId = snapshot.business.id;
+  const purchaseBillsForVendor = purchaseBills.filter((bill) => bill.party_id === vendorId);
   const load = useCallback(async () => {
     const sb = getSupabaseClient();
     if (!sb) { setError('Supabase is not configured. Configure Live workspace credentials to use this module.'); return; }
-    const [wh, pr, pa, ac, vr, im, rc] = await Promise.all([
+    const [wh, pr, pa, ac, pb, vr, im, rc] = await Promise.all([
       sb.from('warehouses').select('id,name').eq('business_id', businessId).eq('is_active', true).order('name'),
       sb.from('products').select('id,name').eq('business_id', businessId).order('name').limit(500),
       sb.from('parties').select('id,display_name,roles').eq('business_id', businessId).contains('roles', ['vendor']).order('display_name').limit(500),
       sb.from('cash_bank_accounts').select('id,name,currency').eq('business_id', businessId).eq('is_active', true).order('name'),
+      sb.from('purchase_bills').select('id,document_number,party_id,transaction_currency').eq('business_id', businessId).eq('status', 'issued').order('issue_date', { ascending: false }).limit(500),
       sb.from('vendor_return_cases').select('id,return_number,disposition,quantity,vendor_credit_amount,reason').eq('business_id', businessId).order('created_at', { ascending: false }).limit(100),
       sb.from('inventory_movements').select('id,warehouse_id,product_id,movement_type,quantity,movement_date,status,reason').eq('business_id', businessId).order('created_at', { ascending: false }).limit(100),
       sb.from('cash_bank_reconciliations').select('id,account_id,statement_start,statement_end,status,difference').eq('business_id', businessId).order('created_at', { ascending: false }).limit(50),
     ]);
-    const firstError = [wh.error, pr.error, pa.error, ac.error, vr.error, im.error, rc.error].find(Boolean);
+    const firstError = [wh.error, pr.error, pa.error, ac.error, pb.error, vr.error, im.error, rc.error].find(Boolean);
     if (firstError) throw new Error(firstError.message);
     setWarehouses((wh.data ?? []) as NamedRow[]);
     setProducts((pr.data ?? []) as NamedRow[]);
     setVendors((pa.data ?? []).map((p) => ({ id: String(p.id), name: String(p.display_name) })));
     setAccounts((ac.data ?? []) as AccountRow[]);
+    setPurchaseBills((pb.data ?? []) as PurchaseBillRow[]);
     setReturns((vr.data ?? []) as ReturnRow[]);
     setMovements((im.data ?? []) as StockRow[]);
     setReconciliations((rc.data ?? []) as ReconciliationRow[]);
@@ -83,6 +89,7 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
     setStockProduct((current) => current || String(pr.data?.[0]?.id ?? ''));
     setReturnProduct((current) => current || String(pr.data?.[0]?.id ?? ''));
     setVendorId((current) => current || String(pa.data?.[0]?.id ?? ''));
+    setReturnPurchaseBill((current) => current || String(pb.data?.[0]?.id ?? ''));
     setSourceAccount((current) => current || String(ac.data?.[0]?.id ?? ''));
     setStatementAccount((current) => current || String(ac.data?.[0]?.id ?? ''));
   }, [businessId]);
@@ -142,14 +149,14 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
         <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <h2 className="text-sm font-semibold">Vendor return decision</h2>
           <p className="mt-1 text-xs text-slate-500">Refused goods go to warehouse and do not change vendor balance. Accepted returns record the agreed vendor credit amount and do not add stock.</p>
-          <form className="mt-3 grid gap-2" onSubmit={(e)=>{e.preventDefault();void runRpc('rpc_record_vendor_return',{p_business_id:businessId,p_vendor_id:vendorId,p_product_id:returnProduct,p_quantity:returnQuantity,p_disposition:returnDisposition,p_vendor_credit_amount:returnDisposition==='accepted'?vendorCredit:'0',p_return_date:new Date().toISOString().slice(0,10),p_reason:returnReason,p_warehouse_id:returnDisposition==='refused'?returnWarehouse:null,p_purchase_bill_id:null,p_client_request_id:crypto.randomUUID()},'Vendor return recorded.');}}>
-            <select className={inputClass} required value={vendorId} onChange={(e)=>setVendorId(e.target.value)}>{vendors.map(v=><option key={v.id} value={v.id}>{v.name}</option>)}</select>
+          <form className="mt-3 grid gap-2" onSubmit={(e)=>{e.preventDefault();void runRpc('rpc_record_vendor_return',{p_business_id:businessId,p_vendor_id:vendorId,p_product_id:returnProduct,p_quantity:returnQuantity,p_disposition:returnDisposition,p_vendor_credit_amount:returnDisposition==='accepted'?vendorCredit:'0',p_return_date:new Date().toISOString().slice(0,10),p_reason:returnReason,p_warehouse_id:returnDisposition==='refused'?returnWarehouse:null,p_purchase_bill_id:returnDisposition==='accepted'?returnPurchaseBill:null,p_client_request_id:crypto.randomUUID()},'Vendor return recorded.');}}>
+            <select className={inputClass} required value={vendorId} onChange={(e)=>{setVendorId(e.target.value);setReturnPurchaseBill('');}}>{vendors.map(v=><option key={v.id} value={v.id}>{v.name}</option>)}</select>
             <select className={inputClass} required value={returnProduct} onChange={(e)=>setReturnProduct(e.target.value)}>{products.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>
             <select className={inputClass} value={returnDisposition} onChange={(e)=>setReturnDisposition(e.target.value as 'accepted'|'refused')}><option value="refused">Vendor refused — receive in warehouse</option><option value="accepted">Vendor accepted — record vendor credit</option></select>
             <input className={inputClass} type="number" min="0.0001" step="0.0001" required value={returnQuantity} onChange={(e)=>setReturnQuantity(e.target.value)} placeholder="Quantity"/>
-            {returnDisposition==='refused' ? <select className={inputClass} required value={returnWarehouse} onChange={(e)=>setReturnWarehouse(e.target.value)}>{warehouses.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select> : <input className={inputClass} type="number" min="0" step="0.01" value={vendorCredit} onChange={(e)=>setVendorCredit(e.target.value)} placeholder="Agreed vendor credit"/>}
+            {returnDisposition==='refused' ? <select className={inputClass} required value={returnWarehouse} onChange={(e)=>setReturnWarehouse(e.target.value)}>{warehouses.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select> : <><select className={inputClass} required value={returnPurchaseBill} onChange={(e)=>setReturnPurchaseBill(e.target.value)}><option value="">Select issued purchase bill</option>{purchaseBillsForVendor.map(b=><option key={b.id} value={b.id}>{b.document_number} · {b.transaction_currency}</option>)}</select><input className={inputClass} type="number" min="0" step="0.01" value={vendorCredit} onChange={(e)=>setVendorCredit(e.target.value)} placeholder="Agreed vendor credit (bill currency)"/></>}
             <input className={inputClass} required value={returnReason} onChange={(e)=>setReturnReason(e.target.value)} placeholder="Reason"/>
-            <button disabled={busy || !vendors.length || !products.length || (returnDisposition==='refused' && !warehouses.length)} className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-50 dark:bg-blue-600">Record vendor decision</button>
+            <button disabled={busy || !vendors.length || !products.length || (returnDisposition==='refused' && !warehouses.length) || (returnDisposition==='accepted' && !purchaseBillsForVendor.length)} className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-50 dark:bg-blue-600">Record vendor decision</button>
           </form>
           <div className="mt-4 space-y-1 text-xs">{returns.slice(0,8).map(r=><div key={r.id} className="flex justify-between rounded-md bg-slate-50 px-3 py-2 dark:bg-slate-800"><span>{r.return_number} · {r.disposition}</span><span>{r.quantity} / {r.vendor_credit_amount}</span></div>)}</div>
         </section>
