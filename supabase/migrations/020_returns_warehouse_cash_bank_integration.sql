@@ -478,8 +478,8 @@ BEGIN
       RETURN v_row;
     END IF;
   END IF;
+  PERFORM 1 FROM public.purchase_bills WHERE business_id=p_business_id AND id=p_purchase_bill_id FOR UPDATE;
   IF p_disposition='accepted' THEN
-    PERFORM 1 FROM public.purchase_bills WHERE business_id=p_business_id AND id=p_purchase_bill_id FOR UPDATE;
     IF p_vendor_credit_amount > COALESCE((SELECT balance_due FROM public.v_purchase_bill_balances
       WHERE business_id=p_business_id AND purchase_bill_id=p_purchase_bill_id),0) THEN
       RAISE EXCEPTION 'Agreed vendor credit exceeds the remaining purchase-bill payable.';
