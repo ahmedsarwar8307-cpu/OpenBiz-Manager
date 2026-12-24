@@ -5834,7 +5834,11 @@ export const demoStore = {
     const state = readState();
     const role = getDemoActorRole(state, businessId);
     if (!['owner', 'admin', 'manager', 'accountant'].includes(role)) throw new Error('Your role cannot transfer cash/bank funds.');
-    if (input.clientRequestId) {\n      const replay = state.cashBankMovements.filter((movement) => movement.businessId === businessId && movement.clientRequestId?.startsWith(input.clientRequestId + ':'));\n      if (replay.length === 2) return replay;\n    }\n    const from = state.cashBankAccounts.find((item) => item.id === input.fromAccountId && item.businessId === businessId && item.isActive);
+    if (input.clientRequestId) {
+      const replay = state.cashBankMovements.filter((movement) => movement.businessId === businessId && movement.clientRequestId?.startsWith(input.clientRequestId + ':'));
+      if (replay.length === 2) return replay;
+    }
+    const from = state.cashBankAccounts.find((item) => item.id === input.fromAccountId && item.businessId === businessId && item.isActive);
     const to = state.cashBankAccounts.find((item) => item.id === input.toAccountId && item.businessId === businessId && item.isActive);
     if (!from || !to) throw new Error('Both accounts must be active in this business.');
     if (from.id === to.id) throw new Error('Choose two different accounts.');
@@ -5851,8 +5855,8 @@ export const demoStore = {
       transferGroupId: groupId, status: 'posted' as const, voidReason: null, voidedAt: null, createdAt: ts,
     };
     const rows: CashBankMovement[] = [
-      { ...common, id: makeId(), accountId: from.id, documentNumber: `CBM-${input.transferDate.replace(/-/g, '')}-${makeId().slice(0, 8).toUpperCase()}`, movementType: 'transfer_out' },
-      { ...common, id: makeId(), accountId: to.id, documentNumber: `CBM-${input.transferDate.replace(/-/g, '')}-${makeId().slice(0, 8).toUpperCase()}`, movementType: 'transfer_in' },
+      { ...common, id: makeId(), accountId: from.id, documentNumber: `CBM-${input.transferDate.replace(/-/g, '')}-${makeId().slice(0, 8).toUpperCase()}`, movementType: 'transfer_out', clientRequestId: input.clientRequestId ? `${input.clientRequestId}:out` : null },
+      { ...common, id: makeId(), accountId: to.id, documentNumber: `CBM-${input.transferDate.replace(/-/g, '')}-${makeId().slice(0, 8).toUpperCase()}`, movementType: 'transfer_in', clientRequestId: input.clientRequestId ? `${input.clientRequestId}:in` : null },
     ];
     state.cashBankMovements.unshift(...rows);
     appendAudit(state, businessId, 'transfer_cash_bank', 'cash_bank_movements', groupId, `Transferred ${from.currency} ${amount.toFixed(2)} from ${from.name} to ${to.name}.`);
