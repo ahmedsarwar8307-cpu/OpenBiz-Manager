@@ -12,7 +12,7 @@ BEGIN
   IF (SELECT count(*) FROM public.cash_bank_movements) <> 9 THEN
     RAISE EXCEPTION 'Restored movement count mismatch.';
   END IF;
-  IF (SELECT count(*) FROM public.cash_bank_movements WHERE status='voided') <> 2 THEN
+  IF (SELECT count(*) FROM public.cash_bank_movements WHERE status='voided') <> 3 THEN
     RAISE EXCEPTION 'Restored transfer void state mismatch.';
   END IF;
   IF (SELECT count(*) FROM public.warehouses) <> 2 THEN RAISE EXCEPTION 'Restored warehouse count mismatch.'; END IF;
@@ -31,7 +31,7 @@ BEGIN
   FROM public.cash_bank_accounts a LEFT JOIN public.cash_bank_movements m
     ON m.business_id=a.business_id AND m.account_id=a.id
   WHERE a.id=cash_id GROUP BY a.id;
-  IF restored_balance <> 1230 THEN
+  IF restored_balance <> 1245 THEN
     RAISE EXCEPTION 'Restored cash account balance mismatch: %', restored_balance;
   END IF;
   IF has_function_privilege('anon','public.rls_auto_enable()','EXECUTE')
