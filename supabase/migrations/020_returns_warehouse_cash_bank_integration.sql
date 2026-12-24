@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS public.vendor_return_cases (
   vendor_credit_amount numeric(22,4) NOT NULL DEFAULT 0 CHECK (vendor_credit_amount >= 0),
   reason text NOT NULL CHECK (char_length(btrim(reason)) BETWEEN 1 AND 500),
   inventory_movement_id uuid,
+  client_request_id text,
   status text NOT NULL DEFAULT 'posted' CHECK (status IN ('posted','voided')),
   created_by uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -93,6 +94,8 @@ CREATE TABLE IF NOT EXISTS public.vendor_return_cases (
 );
 CREATE INDEX IF NOT EXISTS idx_vendor_returns_vendor
   ON public.vendor_return_cases(business_id,vendor_id,return_date DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_vendor_return_request
+  ON public.vendor_return_cases(business_id,client_request_id) WHERE client_request_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS public.cash_bank_source_links (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -225,16 +228,16 @@ BEGIN
   IF p_disposition='refused' AND (p_warehouse_id IS NULL OR p_vendor_credit_amount<>0) THEN RAISE EXCEPTION 'A refused return must go to a warehouse and cannot change the vendor ledger.'; END IF;
   IF p_disposition='accepted' AND p_warehouse_id IS NOT NULL THEN RAISE EXCEPTION 'Accepted vendor returns must not be received into warehouse stock.'; END IF;
   IF p_client_request_id IS NOT NULL THEN
-    SELECT * INTO v_row FROM public.vendor_return_cases WHERE business_id=p_business_id AND return_number=p_client_request_id;
+    SELECT * INTO v_row FROM public.vendor_return_cases WHERE business_id=p_business_id AND client_request_id=p_client_request_id;
     IF FOUND THEN RETURN v_row; END IF;
   END IF;
   v_number := 'VRET-'||to_char(coalesce(p_return_date,current_date),'YYYYMMDD')||'-'||substr(gen_random_uuid()::text,1,8);
   IF p_disposition='refused' THEN
     v_stock := public.rpc_record_inventory_movement(p_business_id,p_warehouse_id,p_product_id,'receipt',p_quantity,p_return_date,'Vendor refused return: '||btrim(p_reason),0,coalesce(p_client_request_id,v_number)||':warehouse');
   END IF;
-  INSERT INTO public.vendor_return_cases(business_id,vendor_id,purchase_bill_id,warehouse_id,product_id,return_number,return_date,quantity,disposition,vendor_credit_amount,reason,inventory_movement_id,created_by)
+  INSERT INTO public.vendor_return_cases(business_id,vendor_id,purchase_bill_id,warehouse_id,product_id,return_number,return_date,quantity,disposition,vendor_credit_amount,reason,inventory_movement_id,client_request_id,created_by)
   VALUES(p_business_id,p_vendor_id,p_purchase_bill_id,p_warehouse_id,p_product_id,v_number,coalesce(p_return_date,current_date),p_quantity,p_disposition,
-    CASE WHEN p_disposition='refused' THEN 0 ELSE p_vendor_credit_amount END,btrim(p_reason),CASE WHEN p_disposition='refused' THEN v_stock.id ELSE NULL END,auth.uid())
+    CASE WHEN p_disposition='refused' THEN 0 ELSE p_vendor_credit_amount END,btrim(p_reason),CASE WHEN p_disposition='refused' THEN v_stock.id ELSE NULL END,p_client_request_id,auth.uid())
   RETURNING * INTO v_row;
   INSERT INTO public.audit_logs(business_id,actor_user_id,action,entity_type,entity_id,after_json)
   VALUES(p_business_id,auth.uid(),'record_vendor_return','vendor_return_cases',v_row.id,
