@@ -113,7 +113,7 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
     setReturnProduct((current) => current || String(pr.data?.[0]?.id ?? ''));
     setVendorId((current) => current || String(vendorRows[0]?.id ?? ''));
     setInvoiceId((current) => current || String(iv.data?.[0]?.id ?? ''));
-    if (!originalTotal || originalTotal === '0') setOriginalTotal(String(iv.data?.[0]?.grand_total ?? '0'));
+    setOriginalTotal(String(iv.data?.[0]?.grand_total ?? '0'));
     setReturnPurchaseBill((current) => current || String(pb.data?.[0]?.id ?? ''));
     setSourceAccount((current) => current || String(ac.data?.[0]?.id ?? ''));
     setStatementAccount((current) => current || String(ac.data?.[0]?.id ?? ''));
