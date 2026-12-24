@@ -77,7 +77,7 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
     if (!sb) { setError('Supabase is not configured. Configure Live workspace credentials to use this module.'); return; }
     const [wh, pr, roles, ac, pb, iv, vr, im, rc] = await Promise.all([
       sb.from('warehouses').select('id,name').eq('business_id', businessId).eq('is_active', true).order('name'),
-      sb.from('products').select('id,name').eq('business_id', businessId).order('name').limit(500),
+      sb.from('products').select('id,name').eq('business_id', businessId).is('deleted_at', null).order('name').limit(500),
       sb.from('party_roles').select('party_id').eq('business_id', businessId).eq('role', 'vendor'),
       sb.from('cash_bank_accounts').select('id,name,currency').eq('business_id', businessId).eq('is_active', true).order('name'),
       sb.from('purchase_bills').select('id,document_number,party_id,transaction_currency').eq('business_id', businessId).eq('status', 'issued').order('issue_date', { ascending: false }).limit(500),
