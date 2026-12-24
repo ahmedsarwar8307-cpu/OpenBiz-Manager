@@ -1,0 +1,68 @@
+DO $$
+DECLARE
+  b uuid := '11111111-1111-4111-8111-111111111111';
+  a public.cash_bank_accounts;
+  w public.warehouses;
+  vref public.vendor_return_cases;
+  vaccept public.vendor_return_cases;
+  linked public.cash_bank_movements;
+  linked_retry public.cash_bank_movements;
+  rec public.cash_bank_reconciliations;
+  stock numeric;
+BEGIN
+  SELECT * INTO a FROM public.cash_bank_accounts WHERE business_id=b AND name='Main Bank';
+  w := public.rpc_create_warehouse(b,'Returns Warehouse','Test fixture',true);
+  PERFORM public.rpc_record_inventory_movement(b,w.id,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,
+    'opening',10,DATE '2026-12-24','Initial test stock',100,'stock-opening-1');
+
+  -- Vendor refusal: physical goods return to warehouse; vendor credit remains zero.
+  vref := public.rpc_record_vendor_return(b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002'::uuid,
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,2,'refused',0,DATE '2026-12-24',
+    'Vendor refused the return',w.id,NULL,'vendor-return-refused-1');
+  IF vref.vendor_credit_amount<>0 OR vref.inventory_movement_id IS NULL OR vref.warehouse_id<>w.id THEN
+    RAISE EXCEPTION 'Refused vendor return did not preserve vendor ledger and receive stock.';
+  END IF;
+  -- Idempotent retry must not create a second return or stock movement.
+  IF (SELECT count(*) FROM public.vendor_return_cases WHERE business_id=b AND client_request_id='vendor-return-refused-1')<>1 THEN
+    RAISE EXCEPTION 'Vendor return idempotency failed.';
+  END IF;
+  SELECT sum(CASE WHEN movement_type IN ('opening','receipt','transfer_in','adjustment_in') THEN quantity ELSE -quantity END)
+    INTO stock FROM public.inventory_movements WHERE business_id=b AND warehouse_id=w.id
+      AND product_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid AND status='posted';
+  IF stock<>12 THEN RAISE EXCEPTION 'Refused return stock receipt mismatch: %',stock; END IF;
+
+  -- Accepted vendor return records credit and must not add warehouse stock.
+  vaccept := public.rpc_record_vendor_return(b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002'::uuid,
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,1,'accepted',350,DATE '2026-12-24',
+    'Vendor accepted the return',NULL,NULL,'vendor-return-accepted-1');
+  IF vaccept.vendor_credit_amount<>350 OR vaccept.inventory_movement_id IS NOT NULL THEN
+    RAISE EXCEPTION 'Accepted vendor return must record vendor credit without warehouse receipt.';
+  END IF;
+
+  -- Source-linking uses the existing payment row exactly once.
+  INSERT INTO public.payments(id,business_id,amount,payment_date)
+  VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0010',b,125,DATE '2026-12-24');
+  linked := public.rpc_link_cash_bank_source(b,'customer_payment',
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0010'::uuid,a.id);
+  linked_retry := public.rpc_link_cash_bank_source(b,'customer_payment',
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0010'::uuid,a.id);
+  IF linked.id<>linked_retry.id OR linked.movement_type<>'customer_receipt' OR linked.amount<>125 THEN
+    RAISE EXCEPTION 'Cash source link did not create/reuse one matching movement.';
+  END IF;
+  IF (SELECT count(*) FROM public.cash_bank_source_links WHERE business_id=b AND source_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0010')<>1 THEN
+    RAISE EXCEPTION 'Duplicate cash source link was created.';
+  END IF;
+
+  -- Reconcile the bank account whose only test transfer was voided.
+  rec := public.rpc_create_cash_bank_reconciliation(b,a.id,DATE '2026-12-24',DATE '2026-12-24',200,200,'Fixture statement');
+  rec := public.rpc_finalize_cash_bank_reconciliation(b,rec.id);
+  IF rec.status<>'reconciled' OR rec.difference<>0 THEN
+    RAISE EXCEPTION 'Cash/bank reconciliation did not finalize at zero difference.';
+  END IF;
+
+  IF has_table_privilege('authenticated','public.inventory_movements','INSERT')
+     OR has_table_privilege('authenticated','public.vendor_return_cases','INSERT')
+     OR has_table_privilege('authenticated','public.cash_bank_source_links','INSERT') THEN
+    RAISE EXCEPTION 'Direct authenticated table writes must remain denied.';
+  END IF;
+END $$;
