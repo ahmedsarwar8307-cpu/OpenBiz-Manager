@@ -449,7 +449,7 @@ CREATE OR REPLACE FUNCTION public.rpc_record_vendor_return(
   p_purchase_bill_id uuid DEFAULT NULL,p_client_request_id text DEFAULT NULL
 ) RETURNS public.vendor_return_cases LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
-DECLARE v_row public.vendor_return_cases; v_stock public.inventory_movements; v_number text;
+DECLARE v_row public.vendor_return_cases; v_stock public.inventory_movements; v_number text; v_unit_cost numeric;
 BEGIN
   IF NOT public.auth_has_business_role(p_business_id,ARRAY['owner','admin','manager','accountant']) THEN RAISE EXCEPTION 'Unauthorized to record vendor returns.'; END IF;
   IF p_disposition NOT IN ('accepted','refused') THEN RAISE EXCEPTION 'Vendor decision must be accepted or refused.'; END IF;
@@ -457,12 +457,14 @@ BEGIN
   IF NOT EXISTS(SELECT 1 FROM public.products WHERE business_id=p_business_id AND id=p_product_id AND deleted_at IS NULL) THEN RAISE EXCEPTION 'Product not found in this business.'; END IF;
   IF p_quantity IS NULL OR p_quantity<=0 OR p_vendor_credit_amount IS NULL OR p_vendor_credit_amount<0 THEN RAISE EXCEPTION 'Return quantity must be positive and credit non-negative.'; END IF;
   IF char_length(btrim(coalesce(p_reason,'')))=0 THEN RAISE EXCEPTION 'Vendor return reason is required.'; END IF;
-  IF p_disposition='refused' AND (p_warehouse_id IS NULL OR p_vendor_credit_amount<>0 OR p_purchase_bill_id IS NOT NULL) THEN RAISE EXCEPTION 'A refused return must go to a warehouse and cannot change the vendor ledger.'; END IF;
+  IF p_disposition='refused' AND (p_warehouse_id IS NULL OR p_vendor_credit_amount<>0 OR p_purchase_bill_id IS NULL) THEN RAISE EXCEPTION 'A refused return must go to a warehouse, link its original purchase bill for cost basis, and cannot change the vendor ledger.'; END IF;
   IF p_disposition='accepted' AND (p_warehouse_id IS NOT NULL OR p_purchase_bill_id IS NULL) THEN RAISE EXCEPTION 'Accepted vendor returns must be linked to a purchase bill and must not be received into warehouse stock.'; END IF;
-  IF p_disposition='accepted' AND NOT EXISTS(
-    SELECT 1 FROM public.purchase_bills pb WHERE pb.business_id=p_business_id AND pb.id=p_purchase_bill_id
-      AND pb.party_id=p_vendor_id AND pb.status='issued'
-  ) THEN RAISE EXCEPTION 'Accepted vendor return must reference an issued purchase bill for this vendor.'; END IF;
+  IF NOT EXISTS(
+    SELECT 1 FROM public.purchase_bills pb JOIN public.purchase_bill_items pbi
+      ON pbi.business_id=pb.business_id AND pbi.purchase_bill_id=pb.id
+    WHERE pb.business_id=p_business_id AND pb.id=p_purchase_bill_id
+      AND pb.party_id=p_vendor_id AND pb.status='issued' AND pbi.product_id=p_product_id
+  ) THEN RAISE EXCEPTION 'Vendor return must reference an issued purchase bill for this vendor containing the returned product.'; END IF;
   IF p_client_request_id IS NOT NULL THEN
     SELECT * INTO v_row FROM public.vendor_return_cases WHERE business_id=p_business_id AND client_request_id=p_client_request_id;
     IF FOUND THEN
@@ -485,7 +487,14 @@ BEGIN
   END IF;
   v_number := 'VRET-'||to_char(coalesce(p_return_date,current_date),'YYYYMMDD')||'-'||substr(gen_random_uuid()::text,1,8);
   IF p_disposition='refused' THEN
-    v_stock := public.rpc_record_inventory_movement(p_business_id,p_warehouse_id,p_product_id,'receipt',p_quantity,p_return_date,'Vendor refused return: '||btrim(p_reason),0,coalesce(p_client_request_id,v_number)||':warehouse');
+    SELECT (sum(pbi.quantity*pbi.unit_cost)/NULLIF(sum(pbi.quantity),0))*pb.exchange_rate
+      INTO v_unit_cost
+    FROM public.purchase_bill_items pbi JOIN public.purchase_bills pb
+      ON pb.business_id=pbi.business_id AND pb.id=pbi.purchase_bill_id
+    WHERE pbi.business_id=p_business_id AND pbi.purchase_bill_id=p_purchase_bill_id AND pbi.product_id=p_product_id
+    GROUP BY pb.exchange_rate;
+    IF v_unit_cost IS NULL OR v_unit_cost<0 THEN RAISE EXCEPTION 'Could not derive a valid base-unit cost from the original purchase bill.'; END IF;
+    v_stock := public.rpc_record_inventory_movement(p_business_id,p_warehouse_id,p_product_id,'receipt',p_quantity,p_return_date,'Vendor refused return: '||btrim(p_reason),v_unit_cost,coalesce(p_client_request_id,v_number)||':warehouse');
   END IF;
   INSERT INTO public.vendor_return_cases(business_id,vendor_id,purchase_bill_id,warehouse_id,product_id,return_number,return_date,quantity,disposition,vendor_credit_amount,reason,inventory_movement_id,client_request_id,created_by)
   VALUES(p_business_id,p_vendor_id,p_purchase_bill_id,p_warehouse_id,p_product_id,v_number,coalesce(p_return_date,current_date),p_quantity,p_disposition,
