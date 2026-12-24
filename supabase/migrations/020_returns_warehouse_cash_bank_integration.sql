@@ -456,7 +456,8 @@ BEGIN
     SELECT * INTO v_row FROM public.vendor_return_cases WHERE business_id=p_business_id AND client_request_id=p_client_request_id;
     IF FOUND THEN
       IF v_row.vendor_id<>p_vendor_id OR v_row.product_id<>p_product_id OR v_row.quantity<>p_quantity
-        OR v_row.disposition<>p_disposition OR v_row.vendor_credit_amount<>CASE WHEN p_disposition='refused' THEN 0 ELSE p_vendor_credit_amount END
+        OR v_row.disposition<>p_disposition OR (p_disposition='refused' AND v_row.vendor_credit_amount<>0)
+        OR (p_disposition='accepted' AND v_row.vendor_credit_amount<>p_vendor_credit_amount)
         OR v_row.warehouse_id IS DISTINCT FROM p_warehouse_id OR v_row.purchase_bill_id IS DISTINCT FROM p_purchase_bill_id THEN
         RAISE EXCEPTION 'Idempotency key was already used for a different vendor return.';
       END IF;
