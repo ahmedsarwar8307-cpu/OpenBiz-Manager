@@ -168,6 +168,47 @@ BEGIN
 END $$;
 
 
+
+-- Apply accepted vendor return credits directly to purchase-bill balances.
+CREATE OR REPLACE VIEW public.v_purchase_bill_balances AS
+WITH alloc_totals AS (
+  SELECT vpa.business_id,vpa.purchase_bill_id,COALESCE(sum(vpa.allocated_amount),0)::numeric(22,4) AS gross_paid
+  FROM public.vendor_payment_allocations vpa GROUP BY vpa.business_id,vpa.purchase_bill_id
+), refund_totals AS (
+  SELECT vra.business_id,vra.purchase_bill_id,COALESCE(sum(vra.refunded_amount),0)::numeric(22,4) AS refunded_allocated
+  FROM public.vendor_refund_allocations vra
+  JOIN public.vendor_payment_refunds vpr ON vpr.id=vra.vendor_payment_refund_id AND vpr.business_id=vra.business_id
+  WHERE vpr.status='recorded' GROUP BY vra.business_id,vra.purchase_bill_id
+), return_totals AS (
+  SELECT business_id,purchase_bill_id,COALESCE(sum(vendor_credit_amount),0)::numeric(22,4) AS vendor_credit_applied
+  FROM public.vendor_return_cases WHERE disposition='accepted' AND status='posted' AND purchase_bill_id IS NOT NULL
+  GROUP BY business_id,purchase_bill_id
+), calc AS (
+  SELECT pb.id AS purchase_bill_id,pb.business_id,pb.document_number,pb.status AS document_status,pb.party_id,
+    pb.issue_date,pb.due_date,pb.transaction_currency,pb.grand_total,
+    COALESCE(at.gross_paid,0)::numeric(22,4) AS gross_paid,
+    COALESCE(rt.refunded_allocated,0)::numeric(22,4) AS refunded_allocated,
+    (COALESCE(at.gross_paid,0)-COALESCE(rt.refunded_allocated,0))::numeric(22,4) AS net_amount_paid,
+    COALESCE(vrt.vendor_credit_applied,0)::numeric(22,4) AS vendor_credit_applied,
+    CASE WHEN pb.status='cancelled' THEN 0::numeric(22,4)
+      ELSE (pb.grand_total-(COALESCE(at.gross_paid,0)-COALESCE(rt.refunded_allocated,0))-COALESCE(vrt.vendor_credit_applied,0))::numeric(22,4)
+    END AS balance_due
+  FROM public.purchase_bills pb
+  LEFT JOIN alloc_totals at ON at.purchase_bill_id=pb.id AND at.business_id=pb.business_id
+  LEFT JOIN refund_totals rt ON rt.purchase_bill_id=pb.id AND rt.business_id=pb.business_id
+  LEFT JOIN return_totals vrt ON vrt.purchase_bill_id=pb.id AND vrt.business_id=pb.business_id
+)
+SELECT purchase_bill_id,business_id,document_number,document_status,party_id,issue_date,due_date,transaction_currency,
+  grand_total,gross_paid,refunded_allocated,net_amount_paid,balance_due,
+  CASE WHEN document_status='cancelled' THEN 'cancelled'
+    WHEN document_status='draft' THEN 'draft'
+    WHEN balance_due<=0 THEN 'paid'
+    WHEN due_date IS NOT NULL AND due_date<CURRENT_DATE THEN 'overdue'
+    WHEN net_amount_paid>0 OR vendor_credit_applied>0 THEN 'partially_paid'
+    ELSE 'unpaid' END AS payment_status,
+  vendor_credit_applied
+FROM calc;
+
 CREATE OR REPLACE FUNCTION public.rpc_record_customer_order_adjustment(
   p_business_id uuid,p_invoice_id uuid,p_adjustment_number text,p_adjustment_date date,
   p_original_total numeric,p_revised_total numeric,p_customer_payments_received numeric,
@@ -272,7 +313,11 @@ BEGIN
   IF p_quantity IS NULL OR p_quantity<=0 OR p_vendor_credit_amount IS NULL OR p_vendor_credit_amount<0 THEN RAISE EXCEPTION 'Return quantity must be positive and credit non-negative.'; END IF;
   IF char_length(btrim(coalesce(p_reason,'')))=0 THEN RAISE EXCEPTION 'Vendor return reason is required.'; END IF;
   IF p_disposition='refused' AND (p_warehouse_id IS NULL OR p_vendor_credit_amount<>0) THEN RAISE EXCEPTION 'A refused return must go to a warehouse and cannot change the vendor ledger.'; END IF;
-  IF p_disposition='accepted' AND p_warehouse_id IS NOT NULL THEN RAISE EXCEPTION 'Accepted vendor returns must not be received into warehouse stock.'; END IF;
+  IF p_disposition='accepted' AND (p_warehouse_id IS NOT NULL OR p_purchase_bill_id IS NULL) THEN RAISE EXCEPTION 'Accepted vendor returns must be linked to a purchase bill and must not be received into warehouse stock.'; END IF;
+  IF p_disposition='accepted' AND NOT EXISTS(
+    SELECT 1 FROM public.purchase_bills pb WHERE pb.business_id=p_business_id AND pb.id=p_purchase_bill_id
+      AND pb.party_id=p_vendor_id AND pb.status='issued'
+  ) THEN RAISE EXCEPTION 'Accepted vendor return must reference an issued purchase bill for this vendor.'; END IF;
   IF p_client_request_id IS NOT NULL THEN
     SELECT * INTO v_row FROM public.vendor_return_cases WHERE business_id=p_business_id AND client_request_id=p_client_request_id;
     IF FOUND THEN RETURN v_row; END IF;
