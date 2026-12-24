@@ -12,8 +12,3 @@ contextBridge.exposeInMainWorld('openbizConfig', {
   supabaseUrl: config.supabaseUrl || '',
   supabaseAnonKey: config.supabaseAnonKey || '',
 });
-
-contextBridge.exposeInMainWorld('openbizSetup', {
-  getConfig: () => ipcRenderer.invoke('openbiz:get-config-async'),
-  saveConfig: (value) => ipcRenderer.invoke('openbiz:save-config', value),
-});
