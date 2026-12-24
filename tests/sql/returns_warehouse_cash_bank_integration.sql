@@ -27,6 +27,23 @@ BEGIN
   VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0020',b,'BILL-TEST-001','issued',
     'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002',DATE '2026-12-24','PKR',1000);
 
+  PERFORM set_config('test.business_role','viewer',true);
+  failed := false;
+  BEGIN
+    PERFORM public.rpc_create_warehouse(b,'Unauthorized Warehouse','Should fail',false);
+  EXCEPTION WHEN OTHERS THEN failed := true;
+  END;
+  IF NOT failed THEN RAISE EXCEPTION 'Viewer role was allowed to create a warehouse.'; END IF;
+  PERFORM set_config('test.business_role','owner',true);
+  PERFORM set_config('test.allowed_business_id','22222222-2222-4222-8222-222222222222',true);
+  failed := false;
+  BEGIN
+    PERFORM public.rpc_create_warehouse(b,'Cross-Tenant Warehouse','Should fail',false);
+  EXCEPTION WHEN OTHERS THEN failed := true;
+  END;
+  IF NOT failed THEN RAISE EXCEPTION 'Cross-tenant warehouse creation was allowed.'; END IF;
+  PERFORM set_config('test.allowed_business_id',b::text,true);
+
   adjustment := public.rpc_record_customer_order_adjustment(b,
     'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0003'::uuid,'ADJ-TEST-001',DATE '2026-12-24',
     1000,700,900,0,'Customer order reduced','customer-adjustment-1');
