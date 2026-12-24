@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS public.customer_order_adjustments (
   adjustment_date date NOT NULL DEFAULT current_date,
   original_total numeric(22,4) NOT NULL CHECK (original_total >= 0),
   revised_total numeric(22,4) NOT NULL CHECK (revised_total >= 0 AND revised_total <= original_total),
+  customer_payments_received numeric(22,4) NOT NULL DEFAULT 0 CHECK (customer_payments_received >= 0),
+  previous_refunds numeric(22,4) NOT NULL DEFAULT 0 CHECK (previous_refunds >= 0 AND previous_refunds <= customer_payments_received),
   customer_credit_amount numeric(22,4) NOT NULL CHECK (customer_credit_amount >= 0),
   cash_refund_due numeric(22,4) NOT NULL CHECK (cash_refund_due >= 0),
   remaining_receivable numeric(22,4) NOT NULL CHECK (remaining_receivable >= 0),
@@ -246,9 +248,9 @@ BEGIN
   v_refund:=greatest(v_net_paid-p_revised_total,0);
   v_receivable:=greatest(p_revised_total-v_net_paid,0);
   INSERT INTO public.customer_order_adjustments(business_id,invoice_id,adjustment_number,adjustment_date,
-    original_total,revised_total,customer_credit_amount,cash_refund_due,remaining_receivable,reason,client_request_id,created_by)
+    original_total,revised_total,customer_payments_received,previous_refunds,customer_credit_amount,cash_refund_due,remaining_receivable,reason,client_request_id,created_by)
   VALUES(p_business_id,p_invoice_id,btrim(p_adjustment_number),coalesce(p_adjustment_date,current_date),
-    p_original_total,p_revised_total,v_credit,v_refund,v_receivable,btrim(p_reason),p_client_request_id,auth.uid())
+    p_original_total,p_revised_total,p_customer_payments_received,p_previous_refunds,v_credit,v_refund,v_receivable,btrim(p_reason),p_client_request_id,auth.uid())
   RETURNING * INTO v;
   INSERT INTO public.audit_logs(business_id,actor_user_id,action,entity_type,entity_id,after_json)
   VALUES(p_business_id,auth.uid(),'record_customer_order_adjustment','customer_order_adjustments',v.id,
