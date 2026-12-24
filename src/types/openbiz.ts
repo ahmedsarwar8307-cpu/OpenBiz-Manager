@@ -1198,6 +1198,7 @@ export interface CashBankMovement {
   description: string;
   referenceNo: string | null;
   transferGroupId: string | null;
+  clientRequestId?: string | null;
   status: CashBankMovementStatus;
   voidReason: string | null;
   voidedAt: string | null;
