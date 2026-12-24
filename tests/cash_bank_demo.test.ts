@@ -35,6 +35,22 @@ describe('Cash & Bank Demo repository integration', () => {
     })).toThrow(/not found/i);
   });
 
+  it('rejects unsupported currencies and invalid calendar dates in Demo mode', () => {
+    const business = demoStore.listBusinesses()[0];
+    expect(() => demoStore.createCashBankAccount(business.id, {
+      name: 'Invalid Currency', accountType: 'cash', currency: 'ZZZ', openingBalance: '0',
+    })).toThrow(/supported currency/i);
+    const account = demoStore.listCashBankAccounts(business.id)[0];
+    expect(() => demoStore.recordCashBankMovement(business.id, {
+      accountId: account.id, movementType: 'deposit', movementDate: '2026-02-30',
+      amount: '10', description: 'Invalid date',
+    })).toThrow(/valid YYYY-MM-DD/i);
+    expect(() => demoStore.transferCashBank(business.id, {
+      fromAccountId: account.id, toAccountId: account.id, transferDate: 'not-a-date',
+      amount: '10', description: 'Invalid transfer date',
+    })).toThrow(/valid YYYY-MM-DD/i);
+  });
+
   it('posts a transfer as equal and opposite linked entries and retries idempotently', () => {
     const business = demoStore.listBusinesses()[0];
     const [from, to] = demoStore.listCashBankAccounts(business.id);
