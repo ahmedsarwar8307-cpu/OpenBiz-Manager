@@ -48,3 +48,18 @@ The owner approved all nine workstreams: Live application/database audit; custom
 ## Verification limitations
 
 The Supabase administrative SQL connection can inspect production schema and data, but cannot prove the behavior of an authenticated user's browser session, the app's end-to-end UI, or real employee-role access. Those checks require a safe authenticated UI test session and isolated test identities/businesses. No credentials should be pasted into chat.
+
+
+## Additional read-only checks completed
+
+- A read-only catalogue check found every `rpc_*` SECURITY DEFINER function in the current public schema has an authentication/business-authorization marker in its function body, and none grants EXECUTE to `anon`. This is a useful static screen, not a substitute for adversarial tests of each RPC's full logic.
+- The `rls_auto_enable()` function is bound to the enabled PostgreSQL `ensure_rls` DDL event trigger. It is not a regular PostgREST-callable RPC despite its default EXECUTE privilege appearing in the advisor output. Review the grant and trigger binding together before hardening it.
+- All three application Storage buckets are private. Four tenant-aware policies exist on `storage.objects` for SELECT, INSERT, UPDATE, and DELETE; their path convention uses the business UUID as the first path segment. This still needs authenticated cross-tenant tests.
+- The current backup export endpoint pages and validates the 52 business-owned relational datasets and emits a Storage **manifest**. It does not include the actual bytes of Storage objects in the JSON bundle. The app allows Demo restore only; Live restore is explicitly delegated to the CLI/runbook scripts. A complete disaster-recovery proof must therefore include PostgreSQL dump/restore and actual Storage object backup/restore, not just JSON checksum verification.
+- Production business currently has one active membership and existing purchase/vendor-payment/expense records. There are no issued invoices or customer payments in the current Live dataset, so realistic customer refund/cancellation end-to-end testing cannot be done using existing production records.
+- Latest baseline GitHub Actions runs for commit `0e4473a` both completed successfully: Linux CI run #41 and Windows Desktop Verification run #31. No new application code has been changed yet; the audit/design documentation is committed only to the workstream branch.
+
+## Cost and environment gates
+
+- Supabase development branches are available through the connected Supabase project, but the quoted branch compute charge is **$0.01344/hour** (approximately $0.32/day while running). Do not create one without explicit cost approval.
+- Vercel Hobby is the connected account's current plan and is restricted to personal/non-commercial use by Vercel's terms. OpenBiz's real business workspace cannot be publicly hosted on Hobby. Vercel Pro is listed at $20/month; no upgrade or paid resource has been authorized.
