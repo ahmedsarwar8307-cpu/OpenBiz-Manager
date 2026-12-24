@@ -53,9 +53,15 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: |
-          createdb -h localhost -U postgres openbiz_restore_test
-          pg_restore -h localhost -U postgres -d openbiz_restore_test --exit-on-error --no-owner /tmp/openbiz-cash-bank.dump
+          PG_CONTAINER="$(docker ps -q --filter ancestor=postgres:16 | head -n1)"
+          test -n "$PG_CONTAINER"
+          docker cp /tmp/openbiz-cash-bank.dump "$PG_CONTAINER:/tmp/openbiz-cash-bank.dump"
+          docker exec "$PG_CONTAINER" createdb -U postgres openbiz_restore_test
+          docker exec "$PG_CONTAINER" pg_restore -U postgres -d openbiz_restore_test --exit-on-error --no-owner /tmp/openbiz-cash-bank.dump
       - name: Verify restored records, balances, grants and event trigger
         env:
           PGPASSWORD: postgres
-        run: psql -h localhost -U postgres -d openbiz_restore_test -v ON_ERROR_STOP=1 -f tests/sql/cash_bank_restore_verify.sql
+        run: |
+          PG_CONTAINER="$(docker ps -q --filter ancestor=postgres:16 | head -n1)"
+          test -n "$PG_CONTAINER"
+          docker exec -i "$PG_CONTAINER" psql -U postgres -d openbiz_restore_test -v ON_ERROR_STOP=1 < tests/sql/cash_bank_restore_verify.sql
