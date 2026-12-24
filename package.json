@@ -17,7 +17,7 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "check": "npm run lint && npm test && npm run build",
-    "desktop:build:server": "npx --yes esbuild@0.25.12 server.ts --bundle --platform=node --format=esm --packages=external --outfile=desktop-server.mjs --define:process.env.NODE_ENV=\\\"production\\\"",
+    "desktop:build:server": "npx --yes esbuild@0.25.12 server.ts --bundle --platform=node --format=esm --packages=external --outfile=desktop-server.mjs",
     "desktop:package": "npm run build && npm run desktop:build:server && npx --yes electron-builder@26.0.12 --win nsis --x64 --publish never"
   },
   "dependencies": {
