@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import Decimal from 'decimal.js';
 import { ArrowLeftRight, Landmark, Plus, RefreshCw, Wallet, X } from 'lucide-react';
 import type { OpenBizRepository } from '../data/repository';
 import { CURRENCIES, formatCurrency } from '../lib/currency';
@@ -107,18 +108,18 @@ export const CashBankView: React.FC<CashBankViewProps> = ({ repo, snapshot }) =>
       setAccounts(accountRows);
       setMovements(allRows);
       setVisibleMovements(latest.items);
-      if (!movementForm.accountId && accountRows.length) {
-        setMovementForm((prev) => ({ ...prev, accountId: accountRows[0].id }));
+      if (accountRows.length) {
+        setMovementForm((prev) => prev.accountId ? prev : ({ ...prev, accountId: accountRows[0].id }));
       }
-      if (!transferForm.fromAccountId && accountRows.length > 1) {
-        setTransferForm((prev) => ({ ...prev, fromAccountId: accountRows[0].id, toAccountId: accountRows[1].id }));
+      if (accountRows.length > 1) {
+        setTransferForm((prev) => prev.fromAccountId ? prev : ({ ...prev, fromAccountId: accountRows[0].id, toAccountId: accountRows[1].id }));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load Cash & Bank records.');
     } finally {
       setLoading(false);
     }
-  }, [repo, businessId, selectedAccount, movementForm.accountId, transferForm.fromAccountId]);
+  }, [repo, businessId, selectedAccount]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -137,10 +138,10 @@ export const CashBankView: React.FC<CashBankViewProps> = ({ repo, snapshot }) =>
   }, [accounts, movements]);
 
   const totalsByCurrency = useMemo(() => {
-    const totals = new Map<string, number>();
+    const totals = new Map<string, Decimal>();
     for (const account of accounts) {
-      const balance = Number(balances.get(account.id) ?? 0);
-      totals.set(account.currency, (totals.get(account.currency) ?? 0) + balance);
+      const balance = new Decimal(balances.get(account.id) ?? '0');
+      totals.set(account.currency, (totals.get(account.currency) ?? new Decimal(0)).plus(balance));
     }
     return [...totals.entries()];
   }, [accounts, balances]);
@@ -213,9 +214,9 @@ export const CashBankView: React.FC<CashBankViewProps> = ({ repo, snapshot }) =>
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={() => void load()} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-medium"><RefreshCw size={14}/> Refresh</button>
           {canWrite ? <>
+            <button type="button" onClick={() => setEntryMode('account')} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-medium"><Plus size={14}/> New account</button>
             <button type="button" onClick={() => setEntryMode('movement')} className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white dark:bg-blue-600"><Plus size={14}/> Record movement</button>
             <button type="button" onClick={() => setEntryMode('transfer')} disabled={accounts.length < 2} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-medium disabled:opacity-40"><ArrowLeftRight size={14}/> Transfer</button>
-            <button type="button" onClick={() => setEntryMode('movement')} className="hidden">Add</button>
           </> : null}
         </div>
       </div>
