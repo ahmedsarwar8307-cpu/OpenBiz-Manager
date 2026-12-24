@@ -27,3 +27,7 @@ coverage/
 .vitest/
 playwright-report/
 test-results/
+
+# Electron build output
+desktop-server.mjs
+release/
