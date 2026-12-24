@@ -60,7 +60,11 @@ CREATE TABLE public.expenses (
 
 CREATE TABLE public.products (id uuid PRIMARY KEY, business_id uuid NOT NULL);
 CREATE TABLE public.parties (id uuid PRIMARY KEY, business_id uuid NOT NULL);
-CREATE TABLE public.invoices (id uuid PRIMARY KEY, business_id uuid NOT NULL, status text NOT NULL DEFAULT 'issued');
+CREATE TABLE public.invoices (id uuid PRIMARY KEY, business_id uuid NOT NULL, status text NOT NULL DEFAULT 'issued', party_id uuid, transaction_currency char(3) NOT NULL DEFAULT 'PKR', exchange_rate numeric(22,8) NOT NULL DEFAULT 1, grand_total numeric(22,4) NOT NULL DEFAULT 1000);
+CREATE VIEW public.v_invoice_balances AS
+SELECT i.id AS invoice_id,i.business_id,i.grand_total,0::numeric(22,4) AS credit_applied,
+  900::numeric(22,4) AS gross_paid,0::numeric(22,4) AS refunded_allocated
+FROM public.invoices i;
 
 CREATE TABLE public.purchase_bills (
   id uuid PRIMARY KEY, business_id uuid NOT NULL, document_number text NOT NULL, status text NOT NULL,
