@@ -50,9 +50,14 @@ A proper account ledger must distinguish account movements from party balances. 
 - Clearly label tests that cannot be run without an authenticated real-user session or a separate database.
 - Never claim that a backup has been restored until an actual restore drill has completed.
 
-## Hosting decision gate
+## Hosting decision gate — verified 2026-12-24
 
-The current server is Express-based. A static frontend host alone is insufficient unless API routes are adapted. Vercel Hobby terms must be checked for commercial suitability before using it for Steiner's live business operations. A free alternative must be checked for commercial terms, function/runtime limits, persistent file handling, cold starts, and Supabase connectivity. Do not publish a production business application until these checks pass.
+- **Vercel Hobby:** not selected for the commercial Steiner Design Interior deployment. Do not use it unless current plan terms are re-verified as permitting this business use.
+- **Netlify Free:** Netlify's official web-app FAQ explicitly says the Free plan has no commercial-use restriction. It is $0 with a hard 300-credit monthly allowance; when the allowance is exhausted, projects pause. No auto-recharge/add-on credit purchase is available on Free. This is a lawful candidate for a small commercial deployment, but not an uptime guarantee.
+- **Netlify Functions:** official Express deployment guidance supports Express through Functions + `serverless-http`. Standard synchronous functions have a 60-second execution limit and 6 MB buffered request/response payload (binary requests are effectively smaller); streamed responses can be up to 20 MB. These constraints are material because OpenBiz has PDF and full-backup endpoints.
+- **Netlify Server:** official docs describe running an existing Node.js server app with Express and no adapter; the Free plan currently lists one instance, 1 GB memory and up to 30-minute requests. However, Netlify Server is explicitly marked Early Access and may change. It must not be treated as a production-safe default without a staging test.
+- **Current decision:** Netlify Free is the only candidate verified so far for commercial use at $0, but public deployment is **not ready**. The app needs a tested API/server adapter, production environment-secret setup, large backup/PDF route verification, security smoke tests, and a usage-budget alert/runbook. No Netlify account is connected and no site has been created or published.
+- The existing Supabase project remains the single centralized database. Do not provision per-customer databases, use local filesystem persistence, or expose the service-role key.
 
 ## Outstanding verification (not yet claimed as passed)
 
