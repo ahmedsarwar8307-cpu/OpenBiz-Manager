@@ -41,3 +41,18 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d openbiz_test -v ON_ERROR_STOP=1 -f tests/sql/cash_bank_migration_smoke.sql
+
+      - name: Dump the tested database
+        env:
+          PGPASSWORD: postgres
+        run: pg_dump -h localhost -U postgres -d openbiz_test -Fc -f /tmp/openbiz-cash-bank.dump
+      - name: Restore into a separate database
+        env:
+          PGPASSWORD: postgres
+        run: |
+          createdb -h localhost -U postgres openbiz_restore_test
+          pg_restore -h localhost -U postgres -d openbiz_restore_test --exit-on-error --no-owner --no-privileges /tmp/openbiz-cash-bank.dump
+      - name: Verify restored records, balances, grants and event trigger
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d openbiz_restore_test -v ON_ERROR_STOP=1 -f tests/sql/cash_bank_restore_verify.sql
