@@ -9,7 +9,24 @@ DECLARE
   linked_retry public.cash_bank_movements;
   rec public.cash_bank_reconciliations;
   stock numeric;
+  adjustment public.customer_order_adjustments;
 BEGIN
+  INSERT INTO public.products(id,business_id) VALUES
+    ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001',b);
+  INSERT INTO public.parties(id,business_id) VALUES
+    ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002',b);
+  INSERT INTO public.invoices(id,business_id,status) VALUES
+    ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0003',b,'issued');
+
+  adjustment := public.rpc_record_customer_order_adjustment(b,
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0003'::uuid,'ADJ-TEST-001',DATE '2026-12-24',
+    1000,700,900,0,'Customer order reduced','customer-adjustment-1');
+  IF adjustment.customer_credit_amount<>300 OR adjustment.cash_refund_due<>200 OR adjustment.remaining_receivable<>0 THEN
+    RAISE EXCEPTION 'Customer order adjustment calculation is incorrect.';
+  END IF;
+  IF (SELECT count(*) FROM public.customer_order_adjustments WHERE business_id=b AND client_request_id='customer-adjustment-1')<>1 THEN
+    RAISE EXCEPTION 'Customer adjustment idempotency failed.';
+  END IF;
   SELECT * INTO a FROM public.cash_bank_accounts WHERE business_id=b AND name='Main Bank';
   w := public.rpc_create_warehouse(b,'Returns Warehouse','Test fixture',true);
   PERFORM public.rpc_record_inventory_movement(b,w.id,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,
