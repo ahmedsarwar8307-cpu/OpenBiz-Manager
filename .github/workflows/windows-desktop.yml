@@ -32,6 +32,9 @@ jobs:
       - name: Install locked dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Repair npm optional Rolldown binding on Windows
+        run: npm install --no-save --package-lock=false --no-audit --no-fund @rolldown/binding-win32-x64-msvc@1.5.1
+
       - name: TypeScript and ESLint
         run: npm run lint
 
