@@ -110,14 +110,15 @@ function attachNavigationGuards(window, allowedUrl) {
     return { action: 'deny' };
   });
   window.webContents.on('will-navigate', (event, url) => {
-    let allowed = false;
-    try {
-      allowed = allowLocalFile
-        ? new URL(url).href === allowedFileUrl
-        : new URL(url).origin === allowedOrigin;
-    } catch {
-      allowed = false;
-    }
+    const allowed = (() => {
+      try {
+        return allowLocalFile
+          ? new URL(url).href === allowedFileUrl
+          : new URL(url).origin === allowedOrigin;
+      } catch {
+        return false;
+      }
+    })();
     if (!allowed) {
       event.preventDefault();
       if (/^https:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
