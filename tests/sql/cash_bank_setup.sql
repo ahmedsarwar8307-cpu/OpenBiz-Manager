@@ -81,6 +81,10 @@ CREATE TABLE public.vendor_payment_allocations (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), business_id uuid NOT NULL, purchase_bill_id uuid NOT NULL,
   allocated_amount numeric(22,4) NOT NULL
 );
+CREATE TABLE public.purchase_bill_items (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), business_id uuid NOT NULL, purchase_bill_id uuid NOT NULL,
+  product_id uuid NOT NULL, quantity numeric(22,4) NOT NULL, unit_cost numeric(22,4) NOT NULL
+);
 CREATE TABLE public.vendor_refund_allocations (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), business_id uuid NOT NULL, vendor_payment_refund_id uuid NOT NULL,
   purchase_bill_id uuid NOT NULL, refunded_amount numeric(22,4) NOT NULL
