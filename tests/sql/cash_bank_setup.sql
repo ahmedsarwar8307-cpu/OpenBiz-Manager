@@ -42,16 +42,16 @@ CREATE TABLE public.payments (
   payment_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
 );
 CREATE TABLE public.payment_refunds (
-  id uuid PRIMARY KEY, business_id uuid NOT NULL, amount numeric(22,4) NOT NULL, transaction_currency char(3) NOT NULL DEFAULT 'PKR',
-  refund_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
+  id uuid PRIMARY KEY, business_id uuid NOT NULL, original_payment_id uuid NOT NULL,
+  amount numeric(22,4) NOT NULL, refund_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
 );
 CREATE TABLE public.vendor_payments (
   id uuid PRIMARY KEY, business_id uuid NOT NULL, amount numeric(22,4) NOT NULL, transaction_currency char(3) NOT NULL DEFAULT 'PKR',
   payment_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
 );
 CREATE TABLE public.vendor_payment_refunds (
-  id uuid PRIMARY KEY, business_id uuid NOT NULL, amount numeric(22,4) NOT NULL, transaction_currency char(3) NOT NULL DEFAULT 'PKR',
-  refund_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
+  id uuid PRIMARY KEY, business_id uuid NOT NULL, original_vendor_payment_id uuid NOT NULL,
+  amount numeric(22,4) NOT NULL, refund_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
 );
 CREATE TABLE public.expenses (
   id uuid PRIMARY KEY, business_id uuid NOT NULL, total numeric(22,4) NOT NULL, transaction_currency char(3) NOT NULL DEFAULT 'PKR',
