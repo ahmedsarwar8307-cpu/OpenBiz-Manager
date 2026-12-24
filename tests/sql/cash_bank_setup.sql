@@ -21,14 +21,14 @@ CREATE TABLE public.audit_logs (
 );
 
 CREATE OR REPLACE FUNCTION public.auth_has_business_access(p_business_id uuid)
-RETURNS boolean LANGUAGE sql STABLE AS $
+RETURNS boolean LANGUAGE sql STABLE AS $test_role$
   SELECT p_business_id::text = coalesce(current_setting('test.allowed_business_id',true),p_business_id::text)
-$;
+$test_role$;
 CREATE OR REPLACE FUNCTION public.auth_has_business_role(p_business_id uuid, p_roles text[])
-RETURNS boolean LANGUAGE sql STABLE AS $
+RETURNS boolean LANGUAGE sql STABLE AS $test_role$
   SELECT p_business_id::text = coalesce(current_setting('test.allowed_business_id',true),p_business_id::text)
     AND coalesce(current_setting('test.business_role',true),'owner') = ANY(p_roles)
-$;
+$test_role$;
 CREATE OR REPLACE FUNCTION public.set_updated_at()
 RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN NEW.updated_at := now(); RETURN NEW; END;
