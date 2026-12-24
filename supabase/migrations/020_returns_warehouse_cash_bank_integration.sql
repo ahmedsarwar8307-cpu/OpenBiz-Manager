@@ -506,6 +506,39 @@ BEGIN
   RETURN v_row;
 END $$;
 
+CREATE OR REPLACE FUNCTION public.rpc_void_vendor_return_case(
+  p_business_id uuid,p_return_id uuid,p_reason text
+) RETURNS public.vendor_return_cases LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $vendor_void$
+DECLARE v_row public.vendor_return_cases;
+BEGIN
+  IF NOT public.auth_has_business_role(p_business_id,ARRAY['owner','admin','manager','accountant']) THEN
+    RAISE EXCEPTION 'Unauthorized to reverse vendor returns.';
+  END IF;
+  IF char_length(btrim(coalesce(p_reason,'')))=0 THEN RAISE EXCEPTION 'Vendor return reversal reason is required.'; END IF;
+  SELECT * INTO v_row FROM public.vendor_return_cases
+    WHERE business_id=p_business_id AND id=p_return_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Vendor return record not found.'; END IF;
+  IF v_row.status='voided' THEN RETURN v_row; END IF;
+  IF v_row.disposition='accepted' AND v_row.purchase_bill_id IS NOT NULL THEN
+    PERFORM 1 FROM public.purchase_bills
+      WHERE business_id=p_business_id AND id=v_row.purchase_bill_id FOR UPDATE;
+  END IF;
+  IF v_row.inventory_movement_id IS NOT NULL THEN
+    PERFORM * FROM public.rpc_void_inventory_movement(p_business_id,v_row.inventory_movement_id,
+      'Vendor return reversed: '||btrim(p_reason));
+  END IF;
+  UPDATE public.vendor_return_cases SET status='voided'
+    WHERE business_id=p_business_id AND id=v_row.id RETURNING * INTO v_row;
+  INSERT INTO public.audit_logs(business_id,actor_user_id,action,entity_type,entity_id,after_json)
+  VALUES(p_business_id,auth.uid(),'void_vendor_return','vendor_return_cases',v_row.id,
+    jsonb_build_object('reason',btrim(p_reason),'disposition',v_row.disposition,'purchase_bill_id',v_row.purchase_bill_id));
+  RETURN v_row;
+END $vendor_void$;
+
+REVOKE ALL ON FUNCTION public.rpc_void_vendor_return_case(uuid,uuid,text) FROM PUBLIC,anon;
+GRANT EXECUTE ON FUNCTION public.rpc_void_vendor_return_case(uuid,uuid,text) TO authenticated;
+
 CREATE OR REPLACE FUNCTION public.rpc_link_cash_bank_source(
   p_business_id uuid,p_source_type text,p_source_id uuid,p_account_id uuid
 ) RETURNS public.cash_bank_movements LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
