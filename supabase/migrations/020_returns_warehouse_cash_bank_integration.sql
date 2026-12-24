@@ -173,7 +173,7 @@ CREATE OR REPLACE FUNCTION public.rpc_record_customer_order_adjustment(
   p_original_total numeric,p_revised_total numeric,p_customer_payments_received numeric,
   p_previous_refunds numeric,p_reason text,p_client_request_id text DEFAULT NULL
 ) RETURNS public.customer_order_adjustments LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
-AS $
+AS $$
 DECLARE v public.customer_order_adjustments; v_net_paid numeric; v_credit numeric; v_refund numeric; v_receivable numeric;
 BEGIN
   IF NOT public.auth_has_business_role(p_business_id,ARRAY['owner','admin','manager','accountant']) THEN RAISE EXCEPTION 'Unauthorized to adjust customer orders.'; END IF;
@@ -205,7 +205,7 @@ BEGIN
   VALUES(p_business_id,auth.uid(),'record_customer_order_adjustment','customer_order_adjustments',v.id,
     jsonb_build_object('invoice_id',p_invoice_id,'revised_total',p_revised_total,'customer_credit',v_credit,'cash_refund_due',v_refund));
   RETURN v;
-END $;
+END $$;
 
 CREATE OR REPLACE FUNCTION public.rpc_create_warehouse(p_business_id uuid,p_name text,p_location text DEFAULT NULL,p_is_default boolean DEFAULT false)
 RETURNS public.warehouses LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
