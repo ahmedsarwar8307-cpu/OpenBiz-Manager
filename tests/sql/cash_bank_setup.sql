@@ -38,23 +38,23 @@ CREATE EVENT TRIGGER test_rls_auto_enable
 
 -- Minimal source-document fixtures used by migration 020 linking tests.
 CREATE TABLE public.payments (
-  id uuid PRIMARY KEY, business_id uuid NOT NULL, amount numeric(22,4) NOT NULL,
+  id uuid PRIMARY KEY, business_id uuid NOT NULL, amount numeric(22,4) NOT NULL, transaction_currency char(3) NOT NULL DEFAULT 'PKR',
   payment_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
 );
 CREATE TABLE public.payment_refunds (
-  id uuid PRIMARY KEY, business_id uuid NOT NULL, amount numeric(22,4) NOT NULL,
+  id uuid PRIMARY KEY, business_id uuid NOT NULL, amount numeric(22,4) NOT NULL, transaction_currency char(3) NOT NULL DEFAULT 'PKR',
   refund_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
 );
 CREATE TABLE public.vendor_payments (
-  id uuid PRIMARY KEY, business_id uuid NOT NULL, amount numeric(22,4) NOT NULL,
+  id uuid PRIMARY KEY, business_id uuid NOT NULL, amount numeric(22,4) NOT NULL, transaction_currency char(3) NOT NULL DEFAULT 'PKR',
   payment_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
 );
 CREATE TABLE public.vendor_payment_refunds (
-  id uuid PRIMARY KEY, business_id uuid NOT NULL, amount numeric(22,4) NOT NULL,
+  id uuid PRIMARY KEY, business_id uuid NOT NULL, amount numeric(22,4) NOT NULL, transaction_currency char(3) NOT NULL DEFAULT 'PKR',
   refund_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
 );
 CREATE TABLE public.expenses (
-  id uuid PRIMARY KEY, business_id uuid NOT NULL, total numeric(22,4) NOT NULL,
+  id uuid PRIMARY KEY, business_id uuid NOT NULL, total numeric(22,4) NOT NULL, transaction_currency char(3) NOT NULL DEFAULT 'PKR',
   expense_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
 );
 
