@@ -5,7 +5,7 @@ on:
     branches: [main]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   evaluate-workbox-override:
@@ -37,6 +37,19 @@ jobs:
           npm run lint
           npm test
           npm run build
+      - name: Commit dependency manifests after successful regression checks
+        env:
+          PR_BRANCH: ${{ github.head_ref }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json
+          if git diff --cached --quiet; then
+            echo "Dependency manifests already match the audited state."
+          else
+            git commit -m "Fix Workbox transitive dependency vulnerabilities"
+            git push origin "HEAD:$PR_BRANCH"
+          fi
       - name: Upload candidate dependency manifests
         uses: actions/upload-artifact@v4
         with:
