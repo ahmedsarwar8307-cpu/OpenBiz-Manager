@@ -72,6 +72,7 @@ BEGIN
 
   -- Reconcile the bank account whose only test transfer was voided.
   rec := public.rpc_create_cash_bank_reconciliation(b,a.id,DATE '2026-12-24',DATE '2026-12-24',200,325,'Fixture statement');
+  PERFORM public.rpc_match_cash_bank_reconciliation(b,rec.id,linked.id);
   rec := public.rpc_finalize_cash_bank_reconciliation(b,rec.id);
   IF rec.status<>'reconciled' OR rec.difference<>0 THEN
     RAISE EXCEPTION 'Cash/bank reconciliation did not finalize at zero difference.';
