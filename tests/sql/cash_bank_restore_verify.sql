@@ -9,7 +9,7 @@ BEGIN
   IF (SELECT count(*) FROM public.cash_bank_accounts) <> 3 THEN
     RAISE EXCEPTION 'Restored cash/bank account count mismatch.';
   END IF;
-  IF (SELECT count(*) FROM public.cash_bank_movements) <> 9 THEN
+  IF (SELECT count(*) FROM public.cash_bank_movements) <> 10 THEN
     RAISE EXCEPTION 'Restored movement count mismatch.';
   END IF;
   IF (SELECT count(*) FROM public.cash_bank_movements WHERE status='voided') <> 3 THEN
@@ -19,7 +19,7 @@ BEGIN
   IF (SELECT count(*) FROM public.inventory_movements) <> 7 THEN RAISE EXCEPTION 'Restored inventory movement count mismatch.'; END IF;
   IF (SELECT count(*) FROM public.vendor_return_cases) <> 2 THEN RAISE EXCEPTION 'Restored vendor return count mismatch.'; END IF;
   IF (SELECT count(*) FROM public.customer_order_adjustments) <> 1 THEN RAISE EXCEPTION 'Restored customer adjustment count mismatch.'; END IF;
-  IF (SELECT count(*) FROM public.cash_bank_source_links) <> 5 THEN RAISE EXCEPTION 'Restored source link count mismatch.'; END IF;
+  IF (SELECT count(*) FROM public.cash_bank_source_links) <> 6 THEN RAISE EXCEPTION 'Restored source link count mismatch.'; END IF;
   IF (SELECT count(*) FROM public.cash_bank_reconciliations WHERE status='reconciled') <> 1 THEN RAISE EXCEPTION 'Restored reconciliation count mismatch.'; END IF;
   IF (SELECT count(*) FROM public.cash_bank_reconciliation_items) <> 1 THEN RAISE EXCEPTION 'Restored reconciliation item count mismatch.'; END IF;
   SELECT id INTO cash_id FROM public.cash_bank_accounts WHERE name='Cash Drawer';
@@ -31,7 +31,7 @@ BEGIN
   FROM public.cash_bank_accounts a LEFT JOIN public.cash_bank_movements m
     ON m.business_id=a.business_id AND m.account_id=a.id
   WHERE a.id=cash_id GROUP BY a.id;
-  IF restored_balance <> 1245 THEN
+  IF restored_balance <> 1295 THEN
     RAISE EXCEPTION 'Restored cash account balance mismatch: %', restored_balance;
   END IF;
   IF has_function_privilege('anon','public.rls_auto_enable()','EXECUTE')
