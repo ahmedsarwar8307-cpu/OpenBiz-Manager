@@ -26,4 +26,4 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
       - name: Build Netlify Server and static site
-        run: npx --yes netlify-cli@27.17.0 build
+        run: npx --yes netlify-cli@27.17.0 build --offline
