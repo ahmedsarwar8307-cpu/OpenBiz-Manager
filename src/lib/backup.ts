@@ -75,6 +75,12 @@ export const ALL_V1_BACKUP_DATASETS = [
  * Live-mode exports also include customFields directly from public.custom_fields.
  */
 export const ALL_LIVE_BACKUP_DATASETS = [...ALL_V1_BACKUP_DATASETS, 'customFields'] as const;
+/** Pre-migration-019 dataset contracts remain restorable by newer app versions. */
+const LEGACY_V1_BACKUP_DATASETS = ALL_V1_BACKUP_DATASETS.filter(
+  (key) => key !== 'cashBankAccounts' && key !== 'cashBankMovements',
+);
+const LEGACY_LIVE_BACKUP_DATASETS = [...LEGACY_V1_BACKUP_DATASETS, 'customFields'];
+
 
 /**
  * Datasets where rows may legitimately omit a single `id` column in legacy Demo backups
