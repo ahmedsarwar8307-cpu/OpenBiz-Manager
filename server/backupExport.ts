@@ -545,7 +545,7 @@ export async function exportLiveBusinessBackup(
       consistencyMode: 'sequential_paginated_read',
       businessId,
       exportedAt,
-      tableCount: 52,
+      tableCount: 54,
       childRecordCounts,
     },
     verification: {
