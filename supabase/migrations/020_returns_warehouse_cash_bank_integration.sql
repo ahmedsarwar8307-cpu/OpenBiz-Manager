@@ -453,7 +453,7 @@ DECLARE v_row public.vendor_return_cases; v_stock public.inventory_movements; v_
 BEGIN
   IF NOT public.auth_has_business_role(p_business_id,ARRAY['owner','admin','manager','accountant']) THEN RAISE EXCEPTION 'Unauthorized to record vendor returns.'; END IF;
   IF p_disposition NOT IN ('accepted','refused') THEN RAISE EXCEPTION 'Vendor decision must be accepted or refused.'; END IF;
-  IF NOT EXISTS(SELECT 1 FROM public.parties WHERE business_id=p_business_id AND id=p_vendor_id) THEN RAISE EXCEPTION 'Vendor not found in this business.'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.parties p JOIN public.party_roles pr ON pr.business_id=p.business_id AND pr.party_id=p.id AND pr.role='vendor' WHERE p.business_id=p_business_id AND p.id=p_vendor_id AND p.deleted_at IS NULL) THEN RAISE EXCEPTION 'Vendor not found or lacks the vendor role in this business.'; END IF;
   IF NOT EXISTS(SELECT 1 FROM public.products WHERE business_id=p_business_id AND id=p_product_id) THEN RAISE EXCEPTION 'Product not found in this business.'; END IF;
   IF p_quantity IS NULL OR p_quantity<=0 OR p_vendor_credit_amount IS NULL OR p_vendor_credit_amount<0 THEN RAISE EXCEPTION 'Return quantity must be positive and credit non-negative.'; END IF;
   IF char_length(btrim(coalesce(p_reason,'')))=0 THEN RAISE EXCEPTION 'Vendor return reason is required.'; END IF;
