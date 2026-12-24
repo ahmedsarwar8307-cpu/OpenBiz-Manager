@@ -33,6 +33,10 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d openbiz_test -v ON_ERROR_STOP=1 -f supabase/migrations/019_cash_bank_ledger.sql
+      - name: Apply security hardening migration and revoke client access to internal event trigger
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d openbiz_test -v ON_ERROR_STOP=1 -f supabase/migrations/20261224105322_revoke_public_rls_auto_enable.sql
       - name: Exercise account, movement, transfer, void, idempotency, tenant and currency rules
         env:
           PGPASSWORD: postgres
