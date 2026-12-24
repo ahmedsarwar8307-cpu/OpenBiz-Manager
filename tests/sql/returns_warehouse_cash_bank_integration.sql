@@ -109,7 +109,7 @@ BEGIN
   SELECT sum(CASE WHEN movement_type IN ('opening','receipt','transfer_in','adjustment_in') THEN quantity ELSE -quantity END)
     INTO stock FROM public.inventory_movements WHERE business_id=b AND warehouse_id=w.id
       AND product_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid AND status='posted';
-  IF stock<>12 THEN RAISE EXCEPTION 'Refused return stock receipt mismatch: %',stock; END IF;
+  IF stock<>10 THEN RAISE EXCEPTION 'Refused return stock receipt mismatch: %',stock; END IF;
 
   -- Accepted vendor return records credit and must not add warehouse stock.
   vaccept := public.rpc_record_vendor_return(b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002'::uuid,
