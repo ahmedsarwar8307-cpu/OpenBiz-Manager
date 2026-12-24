@@ -33,7 +33,7 @@ describe('cash/bank migration safety contract', () => {
       expect(migration).toContain(`FUNCTION public.${fn}`);
     }
     expect(migration.match(/auth_has_business_role\(p_business_id/gi)?.length).toBeGreaterThanOrEqual(4);
-    expect(migration.match(/client_request_id IN \\(v_req\\|\\|':out',v_req\\|\\|':in'\\)/gi)?.length).toBeGreaterThanOrEqual(2);
+    expect(migration.split("client_request_id IN (v_req||':out',v_req||':in')").length - 1).toBeGreaterThanOrEqual(2);
     expect(migration).toMatch(/Transfers require matching currencies/i);
     expect(migration).toMatch(/UPDATE public\.cash_bank_movements SET status='voided'/i);
     expect(migration).toMatch(/transfer_group_id=v_group/i);
