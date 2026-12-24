@@ -179,7 +179,7 @@ async function createSetupWindow() {
     parent: mainWindow || undefined,
     modal: Boolean(mainWindow),
     webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
+      preload: path.join(__dirname, 'setup-preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
