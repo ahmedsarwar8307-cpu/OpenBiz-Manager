@@ -292,7 +292,7 @@ BEGIN
   IF NOT public.auth_has_business_role(p_business_id,ARRAY['owner','admin','manager','accountant']) THEN RAISE EXCEPTION 'Unauthorized to record inventory movements.'; END IF;
   IF p_movement_type NOT IN ('opening','receipt','issue','adjustment_in','adjustment_out') THEN RAISE EXCEPTION 'Invalid inventory movement type. Transfers must use the paired warehouse transfer operation.'; END IF;
   IF p_quantity IS NULL OR p_quantity<=0 OR p_unit_cost IS NULL OR p_unit_cost<0 THEN RAISE EXCEPTION 'Quantity must be positive and unit cost non-negative.'; END IF;
-  IF NOT EXISTS(SELECT 1 FROM public.products WHERE business_id=p_business_id AND id=p_product_id) THEN RAISE EXCEPTION 'Product not found in this business.'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.products WHERE business_id=p_business_id AND id=p_product_id AND deleted_at IS NULL) THEN RAISE EXCEPTION 'Product not found in this business.'; END IF;
   IF char_length(btrim(coalesce(p_reason,'')))=0 THEN RAISE EXCEPTION 'Inventory movement reason is required.'; END IF;
   IF p_client_request_id IS NOT NULL THEN
     SELECT * INTO v_row FROM public.inventory_movements WHERE business_id=p_business_id AND client_request_id=p_client_request_id;
