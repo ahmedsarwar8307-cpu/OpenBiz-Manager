@@ -2,6 +2,7 @@ DO $$
 DECLARE
   b uuid := '11111111-1111-4111-8111-111111111111';
   a public.cash_bank_accounts;
+  a_cash public.cash_bank_accounts;
   w public.warehouses;
   vref public.vendor_return_cases;
   vaccept public.vendor_return_cases;
@@ -10,6 +11,7 @@ DECLARE
   rec public.cash_bank_reconciliations;
   stock numeric;
   adjustment public.customer_order_adjustments;
+  failed boolean := false;
 BEGIN
   INSERT INTO public.products(id,business_id) VALUES
     ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001',b);
@@ -31,6 +33,7 @@ BEGIN
     RAISE EXCEPTION 'Customer adjustment idempotency failed.';
   END IF;
   SELECT * INTO a FROM public.cash_bank_accounts WHERE business_id=b AND name='Main Bank';
+  SELECT * INTO a_cash FROM public.cash_bank_accounts WHERE business_id=b AND name='Cash Drawer';
   w := public.rpc_create_warehouse(b,'Returns Warehouse','Test fixture',true);
   PERFORM public.rpc_record_inventory_movement(b,w.id,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,
     'opening',10,DATE '2026-12-24','Initial test stock',100,'stock-opening-1');
