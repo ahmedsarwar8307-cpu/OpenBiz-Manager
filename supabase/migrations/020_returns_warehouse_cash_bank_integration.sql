@@ -318,6 +318,13 @@ BEGIN
     SELECT 1 FROM public.purchase_bills pb WHERE pb.business_id=p_business_id AND pb.id=p_purchase_bill_id
       AND pb.party_id=p_vendor_id AND pb.status='issued'
   ) THEN RAISE EXCEPTION 'Accepted vendor return must reference an issued purchase bill for this vendor.'; END IF;
+  IF p_disposition='accepted' THEN
+    PERFORM 1 FROM public.purchase_bills WHERE business_id=p_business_id AND id=p_purchase_bill_id FOR UPDATE;
+    IF p_vendor_credit_amount > COALESCE((SELECT balance_due FROM public.v_purchase_bill_balances
+      WHERE business_id=p_business_id AND purchase_bill_id=p_purchase_bill_id),0) THEN
+      RAISE EXCEPTION 'Agreed vendor credit exceeds the remaining purchase-bill payable.';
+    END IF;
+  END IF;
   IF p_client_request_id IS NOT NULL THEN
     SELECT * INTO v_row FROM public.vendor_return_cases WHERE business_id=p_business_id AND client_request_id=p_client_request_id;
     IF FOUND THEN RETURN v_row; END IF;
