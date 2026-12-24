@@ -7631,6 +7631,8 @@ export const demoStore = {
       vendorPaymentRefunds: state.vendorPaymentRefunds.filter((vr) => vr.businessId === businessId),
       expenses: state.expenses.filter((e) => e.businessId === businessId),
       dailyExpenseRegisters: (state.dailyExpenseRegisters ?? []).filter((r) => r.businessId === businessId),
+      cashBankAccounts: (state.cashBankAccounts ?? []).filter((a) => a.businessId === businessId),
+      cashBankMovements: (state.cashBankMovements ?? []).filter((m) => m.businessId === businessId),
       projects: state.projects.filter((p) => p.businessId === businessId),
       projectInvoices: state.projectInvoices.filter((pi) => pi.businessId === businessId),
       projectMilestones: state.projectMilestones.filter((pm) => pm.businessId === businessId),
@@ -7826,6 +7828,14 @@ export const demoStore = {
     nextState.dailyExpenseRegisters = [
       ...keepOther(nextState.dailyExpenseRegisters ?? []),
       ...arr<DailyExpenseRegister>('dailyExpenseRegisters'),
+    ];
+    nextState.cashBankAccounts = [
+      ...keepOther(nextState.cashBankAccounts ?? []),
+      ...arr<CashBankAccount>('cashBankAccounts'),
+    ];
+    nextState.cashBankMovements = [
+      ...keepOther(nextState.cashBankMovements ?? []),
+      ...arr<CashBankMovement>('cashBankMovements'),
     ];
     nextState.projects = [...keepOther(nextState.projects), ...arr<Project>('projects')];
     nextState.projectInvoices = [...keepOther(nextState.projectInvoices), ...arr<ProjectInvoiceLink>('projectInvoices')];
