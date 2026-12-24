@@ -5785,7 +5785,7 @@ export const demoStore = {
       throw new Error('An account with this name already exists.');
     }
     const currency = input.currency.trim().toUpperCase();
-    if (!CURRENCIES.some((item) => item.code === currency)) throw new Error('Choose a supported currency.');
+    if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Choose a valid three-letter currency code.');
     const opening = new Decimal(input.openingBalance || '0');
     if (!opening.isFinite() || opening.isNegative()) throw new Error('Opening balance cannot be negative.');
     const account: CashBankAccount = {
@@ -5805,7 +5805,7 @@ export const demoStore = {
     const role = getDemoActorRole(state, businessId);
     if (!['owner', 'admin', 'manager', 'accountant'].includes(role)) throw new Error('Your role cannot record cash/bank movements.');
     if (input.clientRequestId) {
-      const replay = state.cashBankMovements.find((movement) => movement.businessId === businessId && movement.id === input.clientRequestId);
+      const replay = state.cashBankMovements.find((movement) => movement.businessId === businessId && movement.clientRequestId === input.clientRequestId);
       if (replay) return replay;
     }
     const account = state.cashBankAccounts.find((item) => item.id === input.accountId && item.businessId === businessId && item.isActive);
@@ -5821,7 +5821,7 @@ export const demoStore = {
       documentNumber: `CBM-${input.movementDate.replace(/-/g, '')}-${makeId().slice(0, 8).toUpperCase()}`,
       movementType: input.movementType, movementDate: input.movementDate,
       amount: amount.toFixed(2), currency: account.currency, description,
-      referenceNo: input.referenceNo?.trim() || null, transferGroupId: null,
+      referenceNo: input.referenceNo?.trim() || null, transferGroupId: null, clientRequestId: input.clientRequestId ?? null,
       status: 'posted', voidReason: null, voidedAt: null, createdAt: ts,
     };
     state.cashBankMovements.unshift(movement);
@@ -5834,7 +5834,7 @@ export const demoStore = {
     const state = readState();
     const role = getDemoActorRole(state, businessId);
     if (!['owner', 'admin', 'manager', 'accountant'].includes(role)) throw new Error('Your role cannot transfer cash/bank funds.');
-    const from = state.cashBankAccounts.find((item) => item.id === input.fromAccountId && item.businessId === businessId && item.isActive);
+    if (input.clientRequestId) {\n      const replay = state.cashBankMovements.filter((movement) => movement.businessId === businessId && movement.clientRequestId?.startsWith(input.clientRequestId + ':'));\n      if (replay.length === 2) return replay;\n    }\n    const from = state.cashBankAccounts.find((item) => item.id === input.fromAccountId && item.businessId === businessId && item.isActive);
     const to = state.cashBankAccounts.find((item) => item.id === input.toAccountId && item.businessId === businessId && item.isActive);
     if (!from || !to) throw new Error('Both accounts must be active in this business.');
     if (from.id === to.id) throw new Error('Choose two different accounts.');
