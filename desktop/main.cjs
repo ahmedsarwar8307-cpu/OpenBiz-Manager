@@ -199,6 +199,8 @@ async function runPackagedSmokeTest() {
   desktopConfig = { configured: false, supabaseUrl: '', supabaseAnonKey: '' };
   await createSetupWindow();
   if (!setupWindow) throw new Error('First-run setup window did not open.');
+  const setupBridgeType = await setupWindow.webContents.executeJavaScript('typeof window.openbizSetup?.saveConfig');
+  if (setupBridgeType !== 'function') throw new Error('Setup-only IPC bridge was not exposed to the setup screen.');
   await setupWindow.webContents.executeJavaScript(
     "document.getElementById('demo-mode').click(); true",
   );
@@ -221,6 +223,17 @@ async function runPackagedSmokeTest() {
   const title = await mainWindow.webContents.executeJavaScript('document.title');
   if (!String(title).includes('OpenBiz Manager')) {
     throw new Error('Packaged Electron window did not load the OpenBiz Manager UI.');
+  }
+  const rendererSecurity = await mainWindow.webContents.executeJavaScript(
+    "({ hasConfig: Boolean(window.openbizConfig), setupBridge: typeof window.openbizSetup, requireType: typeof require, processType: typeof process })",
+  );
+  if (!rendererSecurity.hasConfig || rendererSecurity.setupBridge !== 'undefined' ||
+      rendererSecurity.requireType !== 'undefined' || rendererSecurity.processType !== 'undefined') {
+    throw new Error('Renderer isolation or preload least-privilege checks failed.');
+  }
+  const localAddress = httpServer.address();
+  if (!localAddress || typeof localAddress === 'string' || localAddress.address !== '127.0.0.1') {
+    throw new Error('The local API server is not bound exclusively to IPv4 loopback.');
   }
 
   const healthResponse = await fetch(appOrigin + '/api/health');
