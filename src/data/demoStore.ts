@@ -53,6 +53,11 @@ import {
   type BackupStorageManifestEntry,
   type BackupValidationResult,
   type Business,
+  type CashBankAccount,
+  type CashBankAccountInput,
+  type CashBankMovement,
+  type CashBankMovementInput,
+  type CashBankTransferInput,
   type BusinessInvitationRecord,
   type BusinessMemberRecord,
   type BusinessModule,
@@ -183,6 +188,8 @@ interface DemoDatabaseState {
   vendorPaymentRefunds: VendorPaymentRefund[];
   expenses: Expense[];
   dailyExpenseRegisters: DailyExpenseRegister[];
+  cashBankAccounts: CashBankAccount[];
+  cashBankMovements: CashBankMovement[];
   projects: Project[];
   projectInvoices: ProjectInvoiceLink[];
   projectMilestones: ProjectMilestone[];
@@ -1773,6 +1780,12 @@ export function createSeedDemoState(): DemoDatabaseState {
     },
   ];
 
+  const cashBankAccounts: CashBankAccount[] = [
+    { id: makeId(), businessId: biz1Id, name: 'Cash on Hand', accountType: 'cash', bankName: null, accountNumberMasked: null, currency: 'PKR', openingBalance: '25000.00', isActive: true, createdAt: ts },
+    { id: makeId(), businessId: biz1Id, name: 'Main Bank Account', accountType: 'bank', bankName: 'Demo Bank', accountNumberMasked: '•••• 4821', currency: 'PKR', openingBalance: '150000.00', isActive: true, createdAt: ts },
+    { id: makeId(), businessId: biz2Id, name: 'Operating Checking', accountType: 'bank', bankName: 'Harbor Bank', accountNumberMasked: '•••• 9012', currency: 'USD', openingBalance: '12000.00', isActive: true, createdAt: ts },
+  ];
+
   const rolePermissions: RolePermissionRule[] = [
     ...buildDefaultRolePermissions(biz1Id),
     ...buildDefaultRolePermissions(biz2Id),
@@ -1803,6 +1816,8 @@ export function createSeedDemoState(): DemoDatabaseState {
     vendorPaymentRefunds: [],
     expenses,
     dailyExpenseRegisters: [],
+    cashBankAccounts,
+    cashBankMovements: [],
     projects,
     projectInvoices,
     projectMilestones,
@@ -2052,6 +2067,8 @@ export function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState 
     }));
   }
   if (!Array.isArray(raw.dailyExpenseRegisters)) raw.dailyExpenseRegisters = [];
+  if (!Array.isArray(raw.cashBankAccounts)) raw.cashBankAccounts = [];
+  if (!Array.isArray(raw.cashBankMovements)) raw.cashBankMovements = [];
   if (!Array.isArray(raw.projects)) {
     raw.projects = [];
   } else {
@@ -5739,6 +5756,132 @@ export const demoStore = {
     appendAudit(state, businessId, 'create_expense_category', 'expense_categories', cat.id, `Added expense category ${clean}`);
     writeState(state);
     return cat;
+  },
+
+  listCashBankAccounts(businessId: string): CashBankAccount[] {
+    return readState().cashBankAccounts
+      .filter((account) => account.businessId === businessId)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  },
+
+  queryCashBankMovements(businessId: string, params: { accountId?: string; page?: number; pageSize?: number } = {}): PaginatedResult<CashBankMovement> {
+    let list = readState().cashBankMovements.filter((movement) => movement.businessId === businessId);
+    if (params.accountId && params.accountId !== 'all') list = list.filter((movement) => movement.accountId === params.accountId);
+    list.sort((a, b) => b.movementDate.localeCompare(a.movementDate) || b.createdAt.localeCompare(a.createdAt));
+    const pageSize = params.pageSize ?? 50;
+    const total = list.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const page = Math.min(Math.max(1, params.page ?? 1), totalPages);
+    return { items: list.slice((page - 1) * pageSize, page * pageSize), total, page, pageSize, totalPages };
+  },
+
+  createCashBankAccount(businessId: string, input: CashBankAccountInput): CashBankAccount {
+    const state = readState();
+    const role = getDemoActorRole(state, businessId);
+    if (!['owner', 'admin', 'manager', 'accountant'].includes(role)) throw new Error('Your role cannot manage cash/bank accounts.');
+    const name = input.name.trim();
+    if (!name) throw new Error('Account name is required.');
+    if (state.cashBankAccounts.some((account) => account.businessId === businessId && account.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error('An account with this name already exists.');
+    }
+    const currency = input.currency.trim().toUpperCase();
+    if (!CURRENCIES.some((item) => item.code === currency)) throw new Error('Choose a supported currency.');
+    const opening = new Decimal(input.openingBalance || '0');
+    if (!opening.isFinite() || opening.isNegative()) throw new Error('Opening balance cannot be negative.');
+    const account: CashBankAccount = {
+      id: makeId(), businessId, name, accountType: input.accountType,
+      bankName: input.bankName?.trim() || null,
+      accountNumberMasked: input.accountNumberMasked?.trim() || null,
+      currency, openingBalance: opening.toFixed(2), isActive: true, createdAt: nowIso(),
+    };
+    state.cashBankAccounts.push(account);
+    appendAudit(state, businessId, 'create_cash_bank_account', 'cash_bank_accounts', account.id, `Created ${account.name} (${currency}).`);
+    writeState(state);
+    return account;
+  },
+
+  recordCashBankMovement(businessId: string, input: CashBankMovementInput): CashBankMovement {
+    const state = readState();
+    const role = getDemoActorRole(state, businessId);
+    if (!['owner', 'admin', 'manager', 'accountant'].includes(role)) throw new Error('Your role cannot record cash/bank movements.');
+    if (input.clientRequestId) {
+      const replay = state.cashBankMovements.find((movement) => movement.businessId === businessId && movement.id === input.clientRequestId);
+      if (replay) return replay;
+    }
+    const account = state.cashBankAccounts.find((item) => item.id === input.accountId && item.businessId === businessId && item.isActive);
+    if (!account) throw new Error('Active account not found in this business.');
+    if (input.movementType === 'transfer_in' || input.movementType === 'transfer_out') throw new Error('Use the transfer action for account transfers.');
+    const amount = new Decimal(input.amount);
+    if (!amount.isFinite() || amount.lte(0)) throw new Error('Amount must be greater than zero.');
+    const description = input.description.trim();
+    if (!description) throw new Error('Description is required.');
+    const ts = nowIso();
+    const movement: CashBankMovement = {
+      id: makeId(), businessId, accountId: account.id,
+      documentNumber: `CBM-${input.movementDate.replace(/-/g, '')}-${makeId().slice(0, 8).toUpperCase()}`,
+      movementType: input.movementType, movementDate: input.movementDate,
+      amount: amount.toFixed(2), currency: account.currency, description,
+      referenceNo: input.referenceNo?.trim() || null, transferGroupId: null,
+      status: 'posted', voidReason: null, voidedAt: null, createdAt: ts,
+    };
+    state.cashBankMovements.unshift(movement);
+    appendAudit(state, businessId, 'record_cash_bank_movement', 'cash_bank_movements', movement.id, `Recorded ${movement.movementType} ${movement.currency} ${movement.amount}.`);
+    writeState(state);
+    return movement;
+  },
+
+  transferCashBank(businessId: string, input: CashBankTransferInput): CashBankMovement[] {
+    const state = readState();
+    const role = getDemoActorRole(state, businessId);
+    if (!['owner', 'admin', 'manager', 'accountant'].includes(role)) throw new Error('Your role cannot transfer cash/bank funds.');
+    const from = state.cashBankAccounts.find((item) => item.id === input.fromAccountId && item.businessId === businessId && item.isActive);
+    const to = state.cashBankAccounts.find((item) => item.id === input.toAccountId && item.businessId === businessId && item.isActive);
+    if (!from || !to) throw new Error('Both accounts must be active in this business.');
+    if (from.id === to.id) throw new Error('Choose two different accounts.');
+    if (from.currency !== to.currency) throw new Error('Transfers require matching currencies.');
+    const amount = new Decimal(input.amount);
+    if (!amount.isFinite() || amount.lte(0)) throw new Error('Transfer amount must be greater than zero.');
+    const description = input.description.trim();
+    if (!description) throw new Error('Transfer description is required.');
+    const groupId = makeId();
+    const ts = nowIso();
+    const common = {
+      businessId, movementDate: input.transferDate, amount: amount.toFixed(2),
+      currency: from.currency, description, referenceNo: input.referenceNo?.trim() || null,
+      transferGroupId: groupId, status: 'posted' as const, voidReason: null, voidedAt: null, createdAt: ts,
+    };
+    const rows: CashBankMovement[] = [
+      { ...common, id: makeId(), accountId: from.id, documentNumber: `CBM-${input.transferDate.replace(/-/g, '')}-${makeId().slice(0, 8).toUpperCase()}`, movementType: 'transfer_out' },
+      { ...common, id: makeId(), accountId: to.id, documentNumber: `CBM-${input.transferDate.replace(/-/g, '')}-${makeId().slice(0, 8).toUpperCase()}`, movementType: 'transfer_in' },
+    ];
+    state.cashBankMovements.unshift(...rows);
+    appendAudit(state, businessId, 'transfer_cash_bank', 'cash_bank_movements', groupId, `Transferred ${from.currency} ${amount.toFixed(2)} from ${from.name} to ${to.name}.`);
+    writeState(state);
+    return rows;
+  },
+
+  voidCashBankMovement(businessId: string, movementId: string, reason: string): CashBankMovement[] {
+    const state = readState();
+    const role = getDemoActorRole(state, businessId);
+    if (!['owner', 'admin', 'manager', 'accountant'].includes(role)) throw new Error('Your role cannot void cash/bank movements.');
+    const cleanReason = reason.trim();
+    if (!cleanReason) throw new Error('Void reason is required.');
+    const target = state.cashBankMovements.find((movement) => movement.id === movementId && movement.businessId === businessId);
+    if (!target) throw new Error('Movement not found.');
+    if (target.status === 'voided') throw new Error('Movement is already voided.');
+    const groupId = target.transferGroupId;
+    const ts = nowIso();
+    const affected = state.cashBankMovements.filter((movement) =>
+      movement.businessId === businessId && (groupId ? movement.transferGroupId === groupId : movement.id === movementId),
+    );
+    affected.forEach((movement) => {
+      movement.status = 'voided';
+      movement.voidReason = cleanReason;
+      movement.voidedAt = ts;
+    });
+    appendAudit(state, businessId, 'void_cash_bank_movement', 'cash_bank_movements', movementId, `Voided movement: ${cleanReason}`);
+    writeState(state);
+    return affected;
   },
 
   queryExpenses(businessId: string, params: ExpenseQueryParams = {}): PaginatedResult<Expense> {
