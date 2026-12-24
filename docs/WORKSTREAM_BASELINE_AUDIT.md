@@ -3,7 +3,7 @@
 **Audit date:** 2026-12-24  
 **Target branch:** `workstreams/live-audit-returns-cashbank-web`  
 **Production project:** OpenBiz Manager (Supabase project ref `dhrssqtmeeisybppummr`)  
-**Production changes made during this baseline audit:** None. All Supabase SQL checks were read-only.
+**Production change during implementation:** one narrowly scoped ACL hardening migration was applied; no business data or application schema was changed.
 
 ## Scope approved
 
@@ -14,21 +14,21 @@ The owner approved all nine workstreams: Live application/database audit; custom
 - Repository `main` latest audit baseline: `0e4473a0fafbf700d516410153f65a736db129b6`.
 - Windows desktop implementation is merged; the repository documents previous Linux/Windows CI with 133 Vitest tests, 7 Playwright tests and a Windows installer smoke test. This is a previous baseline, not a substitute for re-running tests after new code changes.
 - Supabase project status: `ACTIVE_HEALTHY`; PostgreSQL 17.12; region `ap-south-1`.
-- Supabase migration history: 20 entries — migrations 001–018 and corrective migrations `20261223130829`, `20261223142616`.
+- Supabase migration history: 21 entries — migrations 001–018, corrective migrations `20261223130829`, `20261223142616`, and security ACL migration `20261224105322`.
 - Public schema: 54 base tables. All 54 have RLS enabled; 53 have FORCE ROW LEVEL SECURITY. The `currencies` reference table has RLS enabled but not forced; review whether this is intentional.
 - Storage buckets `business-assets`, `document-pdfs`, and `expense-receipts` are private.
 - Existing financial entities include customer payments/refunds/allocations, credit notes, vendor payments/refunds/allocations, purchase bills, expenses and audit logs.
-- No physical inventory/warehouse ledger or dedicated cash/bank account ledger is present in the public schema.
+- A dedicated cash/bank account and movement ledger is now present from migration 019. Physical inventory/warehouse and returns ledgers remain absent from production.
 - Existing business records include purchase/payment/expense activity; do not use those records as test fixtures or modify them during verification.
 - Supabase health checks returned no warning-level health issues; critical security findings returned none.
-- Supabase security/performance checks do return warnings. Security warnings include public-schema SECURITY DEFINER functions executable by authenticated users; inspected examples include explicit business-role/module checks, but every callable function still needs an individual authorization review. The event-trigger helper `rls_auto_enable()` is SECURITY DEFINER and reports EXECUTE for anon/authenticated; because it returns `event_trigger`, it is not an ordinary PostgREST RPC. Review and revoke unnecessary execute grants as a hardening change after verifying event-trigger ownership and behavior.
+- Supabase security/performance checks do return warnings. Security warnings include public-schema SECURITY DEFINER functions executable by authenticated users; inspected examples include explicit business-role/module checks, but every callable function still needs an individual authorization review. The event-trigger helper `rls_auto_enable()` was confirmed attached to the PostgreSQL DDL event trigger. Production migration `20261224105322_revoke_public_rls_auto_enable` revoked EXECUTE from PUBLIC, anon and authenticated while preserving the event-trigger binding. Verified afterward: anon/authenticated cannot execute it; postgres can. Remaining authenticated SECURITY DEFINER functions are app helpers/RPCs and require individual authorization review; no blanket revokes were applied.
 - Performance warnings include nine RLS policies that re-evaluate auth/current_setting expressions per row, and several foreign-key indexes reported as missing. Index warnings must be assessed against real query patterns before adding indexes; do not drop indexes based only on "unused" reports.
 - Vercel account is on Hobby. The authenticated account currently has two unrelated Statecraft Monitor projects and no OpenBiz project. No custom domains are configured.
 - Vercel's current terms restrict Hobby usage to personal/non-commercial use. OpenBiz is intended for a real business, so production commercial use must not be deployed on Hobby. A compliant paid plan or a different hosting provider is required. Vercel's Express documentation supports Express apps as a Vercel Function, but this repository's current server bootstrap, static serving, PDF and backup routes must be adapted and tested before deployment.
 
 ## Important safety boundaries
 
-1. No production write was made during this baseline audit.
+1. The only production change to date is the ACL hardening migration above; no business records were changed and migration 019 Cash & Bank remains unapplied.
 2. Do not run test transactions against the real business records.
 3. Do not expose service-role or secret keys in browser or desktop bundles.
 4. Backups must be verified before production schema migrations; an application JSON export is not a complete PostgreSQL/storage disaster-recovery backup.
@@ -42,7 +42,7 @@ The owner approved all nine workstreams: Live application/database audit; custom
 3. Design a unified stock movement ledger and return workflows that keep customer refunds, vendor settlement and warehouse receipt independent.
 4. Design the Cash & Bank ledger as a separate account/transaction layer linked to existing financial events without double counting.
 5. Audit all existing financial flows and test calculation invariants and immutable-history behavior.
-6. Prepare a commercially suitable hosting path; Netlify Server API-only mode is now implemented and tested, but Early Access, credit limits and real staging behavior remain release gates. Do not create a public production deployment until plan compliance, security, environment configuration and release checks are confirmed.
+6. Prepare a commercially suitable hosting path; Netlify Server API-only mode is implemented and tested, but Early Access, credit limits, account setup and real staging behavior remain release gates. Do not create a public production deployment until plan compliance, security, environment configuration and release checks are confirmed.
 7. Re-run CI, Playwright, installer packaging, and authenticated Live UI tests; document all limitations.
 
 ## Verification limitations
@@ -53,11 +53,11 @@ The Supabase administrative SQL connection can inspect production schema and dat
 ## Additional read-only checks completed
 
 - A read-only catalogue check found every `rpc_*` SECURITY DEFINER function in the current public schema has an authentication/business-authorization marker in its function body, and none grants EXECUTE to `anon`. This is a useful static screen, not a substitute for adversarial tests of each RPC's full logic.
-- The `rls_auto_enable()` function is bound to the enabled PostgreSQL `ensure_rls` DDL event trigger. It is not a regular PostgREST-callable RPC despite its default EXECUTE privilege appearing in the advisor output. Review the grant and trigger binding together before hardening it.
+- The `rls_auto_enable()` function remains bound to the enabled PostgreSQL `ensure_rls` DDL event trigger. Production grant hardening has been applied and verified: `anon` and `authenticated` cannot execute the function; the event trigger remains attached.
 - All three application Storage buckets are private. Four tenant-aware policies exist on `storage.objects` for SELECT, INSERT, UPDATE, and DELETE; their path convention uses the business UUID as the first path segment. This still needs authenticated cross-tenant tests.
 - The current backup export endpoint pages and validates the 52 business-owned relational datasets and emits a Storage **manifest**. It does not include the actual bytes of Storage objects in the JSON bundle. The app allows Demo restore only; Live restore is explicitly delegated to the CLI/runbook scripts. A complete disaster-recovery proof must therefore include PostgreSQL dump/restore and actual Storage object backup/restore, not just JSON checksum verification.
 - Production business currently has one active membership and existing purchase/vendor-payment/expense records. There are no issued invoices or customer payments in the current Live dataset, so realistic customer refund/cancellation end-to-end testing cannot be done using existing production records.
-- The initial baseline commit `0e4473a` was superseded by implementation work on `workstreams/live-audit-returns-cashbank-web`. The branch now includes migration `019_cash_bank_ledger.sql`, Demo and Live repository adapters, Cash & Bank UI, retry-safe idempotency, a Netlify Server API-only entrypoint, and focused tests. Latest code head verified by the successful Linux, SQL and Windows workflows: `572fd35`. A subsequent documentation-only PR-body update records the same results. Linux CI, SQL migration integration, and Windows desktop verification all passed, including packaged-app launch smoke test. These changes remain in draft PR #6 and are not merged or applied to production.
+- The initial baseline commit `0e4473a` was superseded by implementation work on `workstreams/live-audit-returns-cashbank-web`. The branch now includes migration `019_cash_bank_ledger.sql`, Demo and Live repository adapters, Cash & Bank UI, retry-safe idempotency, a Netlify Server API-only entrypoint, and focused tests. Latest head at this documentation update: `a64880e`. Linux CI and SQL migration integration passed after the security ACL migration was added; Windows Desktop Verification is still running for the latest commit. Previous head `572fd35` had successful Windows installer and launch smoke test, but it is not the latest code. These changes remain in draft PR #6 and are not merged or applied to production.
 
 ## Cost and environment gates
 
