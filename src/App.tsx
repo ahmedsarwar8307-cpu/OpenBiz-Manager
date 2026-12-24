@@ -386,6 +386,8 @@ export const App: React.FC = () => {
             }}
           />
         );
+      case 'cash_bank':
+        return <CashBankView key={bizKey} repo={repo} snapshot={snapshot} />;
       case 'payments':
         return (
           <PaymentsView
