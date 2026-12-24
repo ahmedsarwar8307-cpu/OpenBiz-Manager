@@ -225,7 +225,7 @@ BEGIN
     RAISE EXCEPTION 'Transfer description is required.';
   END IF;
   IF v_req IS NOT NULL AND EXISTS (
-    SELECT 1 FROM public.cash_bank_movements WHERE business_id=p_business_id AND client_request_id=v_req
+    SELECT 1 FROM public.cash_bank_movements WHERE business_id=p_business_id AND client_request_id IN (v_req||':out',v_req||':in')
   ) THEN
     RETURN QUERY SELECT * FROM public.cash_bank_movements
       WHERE business_id=p_business_id AND transfer_group_id=(
