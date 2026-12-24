@@ -234,7 +234,8 @@ BEGIN
     IF FOUND THEN
       IF v.invoice_id<>p_invoice_id OR v.adjustment_number<>btrim(p_adjustment_number)
         OR v.original_total<>p_original_total OR v.revised_total<>p_revised_total
-        OR v.reason<>btrim(p_reason) THEN
+        OR v.customer_payments_received<>p_customer_payments_received OR v.previous_refunds<>p_previous_refunds
+        OR v.adjustment_date<>coalesce(p_adjustment_date,current_date) OR v.reason<>btrim(p_reason) THEN
         RAISE EXCEPTION 'Idempotency key was already used for a different customer adjustment.';
       END IF;
       RETURN v;
@@ -458,7 +459,8 @@ BEGIN
       IF v_row.vendor_id<>p_vendor_id OR v_row.product_id<>p_product_id OR v_row.quantity<>p_quantity
         OR v_row.disposition<>p_disposition OR (p_disposition='refused' AND v_row.vendor_credit_amount<>0)
         OR (p_disposition='accepted' AND v_row.vendor_credit_amount<>p_vendor_credit_amount)
-        OR v_row.warehouse_id IS DISTINCT FROM p_warehouse_id OR v_row.purchase_bill_id IS DISTINCT FROM p_purchase_bill_id THEN
+        OR v_row.warehouse_id IS DISTINCT FROM p_warehouse_id OR v_row.purchase_bill_id IS DISTINCT FROM p_purchase_bill_id
+        OR v_row.return_date<>coalesce(p_return_date,current_date) OR v_row.reason<>btrim(p_reason) THEN
         RAISE EXCEPTION 'Idempotency key was already used for a different vendor return.';
       END IF;
       RETURN v_row;
