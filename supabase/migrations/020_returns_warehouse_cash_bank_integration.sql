@@ -266,6 +266,31 @@ BEGIN
   RETURN v;
 END $$;
 
+CREATE OR REPLACE FUNCTION public.rpc_void_customer_order_adjustment(
+  p_business_id uuid,p_adjustment_id uuid,p_reason text
+) RETURNS public.customer_order_adjustments LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $adjust_void$
+DECLARE v_row public.customer_order_adjustments;
+BEGIN
+  IF NOT public.auth_has_business_role(p_business_id,ARRAY['owner','admin','manager','accountant']) THEN
+    RAISE EXCEPTION 'Unauthorized to reverse customer order adjustments.';
+  END IF;
+  IF char_length(btrim(coalesce(p_reason,'')))=0 THEN RAISE EXCEPTION 'Adjustment reversal reason is required.'; END IF;
+  SELECT * INTO v_row FROM public.customer_order_adjustments
+    WHERE business_id=p_business_id AND id=p_adjustment_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Customer adjustment not found.'; END IF;
+  IF v_row.status='voided' THEN RETURN v_row; END IF;
+  UPDATE public.customer_order_adjustments SET status='voided'
+    WHERE business_id=p_business_id AND id=v_row.id RETURNING * INTO v_row;
+  INSERT INTO public.audit_logs(business_id,actor_user_id,action,entity_type,entity_id,after_json)
+  VALUES(p_business_id,auth.uid(),'void_customer_order_adjustment','customer_order_adjustments',v_row.id,
+    jsonb_build_object('reason',btrim(p_reason),'invoice_id',v_row.invoice_id));
+  RETURN v_row;
+END $adjust_void$;
+
+REVOKE ALL ON FUNCTION public.rpc_void_customer_order_adjustment(uuid,uuid,text) FROM PUBLIC,anon;
+GRANT EXECUTE ON FUNCTION public.rpc_void_customer_order_adjustment(uuid,uuid,text) TO authenticated;
+
 CREATE OR REPLACE FUNCTION public.rpc_create_warehouse(p_business_id uuid,p_name text,p_location text DEFAULT NULL,p_is_default boolean DEFAULT false)
 RETURNS public.warehouses LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
