@@ -39,6 +39,20 @@ BEGIN
   w := public.rpc_create_warehouse(b,'Returns Warehouse','Test fixture',true);
   PERFORM public.rpc_record_inventory_movement(b,w.id,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,
     'opening',10,DATE '2026-12-24','Initial test stock',100,'stock-opening-1');
+  failed := false;
+  BEGIN
+    PERFORM public.rpc_record_inventory_movement(b,w.id,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,
+      'opening',11,DATE '2026-12-24','Initial test stock',100,'stock-opening-1');
+  EXCEPTION WHEN OTHERS THEN failed := true;
+  END;
+  IF NOT failed THEN RAISE EXCEPTION 'Changed inventory movement retry payload was accepted.'; END IF;
+  failed := false;
+  BEGIN
+    PERFORM public.rpc_record_inventory_movement(b,w.id,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,
+      'transfer_in',1,DATE '2026-12-24','Orphan transfer',100,'orphan-transfer');
+  EXCEPTION WHEN OTHERS THEN failed := true;
+  END;
+  IF NOT failed THEN RAISE EXCEPTION 'Unpaired transfer movement was accepted.'; END IF;
   w2 := public.rpc_create_warehouse(b,'Secondary Warehouse','Transfer test',false);
   PERFORM * FROM public.rpc_transfer_inventory_between_warehouses(b,w.id,w2.id,
     'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,3,DATE '2026-12-24','Test warehouse transfer',100,'stock-transfer-1');
