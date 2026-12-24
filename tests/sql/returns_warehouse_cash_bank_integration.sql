@@ -63,6 +63,10 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN failed := true;
   END;
   IF NOT failed THEN RAISE EXCEPTION 'Customer adjustment accepted client-supplied payment totals that differ from the ledger.'; END IF;
+  PERFORM public.rpc_void_customer_order_adjustment(b,adjustment.id,'Test customer adjustment reversal');
+  IF (SELECT status FROM public.customer_order_adjustments WHERE id=adjustment.id)<>'voided' THEN
+    RAISE EXCEPTION 'Customer adjustment reversal did not mark the adjustment voided.';
+  END IF;
   SELECT * INTO a FROM public.cash_bank_accounts WHERE business_id=b AND name='Main Bank';
   SELECT * INTO a_cash FROM public.cash_bank_accounts WHERE business_id=b AND name='Cash Drawer';
   w := public.rpc_create_warehouse(b,'Returns Warehouse','Test fixture',true);
