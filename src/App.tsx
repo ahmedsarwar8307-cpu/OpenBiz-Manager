@@ -8,6 +8,7 @@ import { getSupabaseClient } from './lib/supabase';
 import type { Business, BusinessWorkspaceSnapshot, Invoice, NavigationIntent, WorkspaceMode } from './types/openbiz';
 import { AuthEntryView } from './views/AuthEntryView';
 import { DashboardView } from './views/DashboardView';
+import { CashBankView } from './views/CashBankView';
 import { DocumentsView } from './views/DocumentsView';
 import { ExpensesView } from './views/ExpensesView';
 import { InvoicesView } from './views/InvoicesView';
