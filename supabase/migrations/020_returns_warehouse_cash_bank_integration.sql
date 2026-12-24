@@ -344,6 +344,17 @@ BEGIN
   SELECT * INTO v_existing FROM public.inventory_movements
     WHERE business_id=p_business_id AND client_request_id=p_client_request_id||':out';
   IF FOUND THEN
+    SELECT * INTO v_in FROM public.inventory_movements
+      WHERE business_id=p_business_id AND transfer_group_id=v_existing.transfer_group_id
+        AND movement_type='transfer_in' AND status='posted';
+    IF v_existing.warehouse_id<>p_from_warehouse_id OR v_existing.product_id<>p_product_id
+      OR v_existing.quantity<>p_quantity OR v_existing.unit_cost<>p_unit_cost
+      OR v_existing.movement_date<>coalesce(p_transfer_date,current_date)
+      OR v_existing.reason<>btrim(p_reason) OR NOT FOUND
+      OR v_in.warehouse_id<>p_to_warehouse_id OR v_in.product_id<>p_product_id
+      OR v_in.quantity<>p_quantity THEN
+      RAISE EXCEPTION 'Idempotency key was already used for a different warehouse transfer.';
+    END IF;
     RETURN QUERY SELECT * FROM public.inventory_movements
       WHERE business_id=p_business_id AND transfer_group_id=v_existing.transfer_group_id ORDER BY movement_type;
     RETURN;
