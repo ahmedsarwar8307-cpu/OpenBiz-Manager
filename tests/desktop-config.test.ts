@@ -58,6 +58,22 @@ describe('Electron desktop Supabase setup validation', () => {
     expect(validateDesktopConfig({ supabaseUrl: 'https://example.supabase.co', supabaseAnonKey: 'short' }).ok).toBe(false);
   });
 
+  it('rejects a Supabase secret key prefix', () => {
+    expect(validateDesktopConfig({
+      supabaseUrl: 'https://example.supabase.co',
+      supabaseAnonKey: 'sb_secret_123456789012345678901234',
+    }).ok).toBe(false);
+  });
+
+  it('rejects legacy service-role JWTs by inspecting the role claim', () => {
+    const payload = Buffer.from(JSON.stringify({ role: 'service_role' })).toString('base64url');
+    const serviceRoleJwt = `eyJhbGciOiJub25lIn0.${payload}.signature-placeholder`;
+    expect(validateDesktopConfig({
+      supabaseUrl: 'https://example.supabase.co',
+      supabaseAnonKey: serviceRoleJwt,
+    }).ok).toBe(false);
+  });
+
   it('rejects null, arrays, and non-object values', () => {
     expect(validateDesktopConfig(null).ok).toBe(false);
     expect(validateDesktopConfig([]).ok).toBe(false);
