@@ -33,6 +33,12 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
   const [stockQuantity, setStockQuantity] = useState('1');
   const [stockCost, setStockCost] = useState('0');
   const [stockReason, setStockReason] = useState('');
+  const [transferFrom, setTransferFrom] = useState('');
+  const [transferTo, setTransferTo] = useState('');
+  const [transferProduct, setTransferProduct] = useState('');
+  const [transferQuantity, setTransferQuantity] = useState('1');
+  const [transferCost, setTransferCost] = useState('0');
+  const [transferReason, setTransferReason] = useState('');
   const [vendorId, setVendorId] = useState('');
   const [returnProduct, setReturnProduct] = useState('');
   const [returnDisposition, setReturnDisposition] = useState<'accepted' | 'refused'>('refused');
@@ -93,8 +99,11 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
     setMovements((im.data ?? []) as StockRow[]);
     setReconciliations((rc.data ?? []) as ReconciliationRow[]);
     setStockWarehouse((current) => current || String(wh.data?.[0]?.id ?? ''));
+    setTransferFrom((current) => current || String(wh.data?.[0]?.id ?? ''));
+    setTransferTo((current) => current || String(wh.data?.[1]?.id ?? ''));
     setReturnWarehouse((current) => current || String(wh.data?.[0]?.id ?? ''));
     setStockProduct((current) => current || String(pr.data?.[0]?.id ?? ''));
+    setTransferProduct((current) => current || String(pr.data?.[0]?.id ?? ''));
     setReturnProduct((current) => current || String(pr.data?.[0]?.id ?? ''));
     setVendorId((current) => current || String(vendorRows[0]?.id ?? ''));
     setReturnPurchaseBill((current) => current || String(pb.data?.[0]?.id ?? ''));
@@ -151,6 +160,21 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
             <div className="grid grid-cols-2 gap-2"><input className={inputClass} required type="number" min="0.0001" step="0.0001" value={stockQuantity} onChange={(e)=>setStockQuantity(e.target.value)} placeholder="Quantity"/><input className={inputClass} type="number" min="0" step="0.0001" value={stockCost} onChange={(e)=>setStockCost(e.target.value)} placeholder="Unit cost"/></div>
             <input className={inputClass} required value={stockReason} onChange={(e)=>setStockReason(e.target.value)} placeholder="Reason / reference"/>
             <button disabled={busy || !warehouses.length || !products.length} className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-50 dark:bg-blue-600">Post movement</button>
+          </form>
+        </section>
+
+        <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="text-sm font-semibold">Transfer between warehouses</h2>
+          <p className="mt-1 text-xs text-slate-500">Transfers are recorded as a matched pair. Reversing one side reverses both, unless destination stock has already been consumed.</p>
+          <form className="mt-3 grid gap-2" onSubmit={(e)=>{e.preventDefault();void runRpc('rpc_transfer_inventory_between_warehouses',{p_business_id:businessId,p_from_warehouse_id:transferFrom,p_to_warehouse_id:transferTo,p_product_id:transferProduct,p_quantity:transferQuantity,p_transfer_date:new Date().toISOString().slice(0,10),p_reason:transferReason,p_unit_cost:transferCost,p_client_request_id:crypto.randomUUID()},'Warehouse transfer posted.');}}>
+            <div className="grid grid-cols-2 gap-2">
+              <select className={inputClass} required value={transferFrom} onChange={(e)=>setTransferFrom(e.target.value)}>{warehouses.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select>
+              <select className={inputClass} required value={transferTo} onChange={(e)=>setTransferTo(e.target.value)}>{warehouses.filter(w=>w.id!==transferFrom).map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select>
+            </div>
+            <select className={inputClass} required value={transferProduct} onChange={(e)=>setTransferProduct(e.target.value)}>{products.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>
+            <div className="grid grid-cols-2 gap-2"><input className={inputClass} required type="number" min="0.0001" step="0.0001" value={transferQuantity} onChange={(e)=>setTransferQuantity(e.target.value)} placeholder="Quantity"/><input className={inputClass} type="number" min="0" step="0.0001" value={transferCost} onChange={(e)=>setTransferCost(e.target.value)} placeholder="Unit cost"/></div>
+            <input className={inputClass} required value={transferReason} onChange={(e)=>setTransferReason(e.target.value)} placeholder="Transfer reason / reference"/>
+            <button disabled={busy || warehouses.length<2 || !products.length || transferFrom===transferTo} className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-50 dark:bg-blue-600">Transfer stock</button>
           </form>
         </section>
 
