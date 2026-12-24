@@ -19,6 +19,8 @@ BEGIN
     ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001',b);
   INSERT INTO public.parties(id,business_id) VALUES
     ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002',b);
+  INSERT INTO public.party_roles(business_id,party_id,role)
+  VALUES(b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002'::uuid,'vendor');
   INSERT INTO public.invoices(id,business_id,status) VALUES
     ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0003',b,'issued');
   INSERT INTO public.purchase_bills(id,business_id,document_number,status,party_id,issue_date,transaction_currency,grand_total)
