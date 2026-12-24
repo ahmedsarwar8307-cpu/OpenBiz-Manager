@@ -1167,6 +1167,72 @@ export interface VendorPaymentRefundInput {
   refundAllocations: VendorRefundAllocationInput[];
 }
 
+export type CashBankAccountType = 'cash' | 'bank' | 'mobile_wallet' | 'other';
+export type CashBankMovementType =
+  | 'customer_receipt' | 'customer_refund' | 'vendor_payment' | 'vendor_refund'
+  | 'expense' | 'deposit' | 'withdrawal' | 'adjustment' | 'transfer_in' | 'transfer_out';
+export type CashBankMovementStatus = 'posted' | 'voided';
+
+export interface CashBankAccount {
+  id: string;
+  businessId: string;
+  name: string;
+  accountType: CashBankAccountType;
+  bankName: string | null;
+  accountNumberMasked: string | null;
+  currency: string;
+  openingBalance: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface CashBankMovement {
+  id: string;
+  businessId: string;
+  accountId: string;
+  documentNumber: string;
+  movementType: CashBankMovementType;
+  movementDate: string;
+  amount: string;
+  currency: string;
+  description: string;
+  referenceNo: string | null;
+  transferGroupId: string | null;
+  status: CashBankMovementStatus;
+  voidReason: string | null;
+  voidedAt: string | null;
+  createdAt: string;
+}
+
+export interface CashBankAccountInput {
+  name: string;
+  accountType: CashBankAccountType;
+  currency: string;
+  openingBalance: string;
+  bankName?: string | null;
+  accountNumberMasked?: string | null;
+}
+
+export interface CashBankMovementInput {
+  accountId: string;
+  movementType: Exclude<CashBankMovementType, 'transfer_in' | 'transfer_out'>;
+  movementDate: string;
+  amount: string;
+  description: string;
+  referenceNo?: string | null;
+  clientRequestId?: string | null;
+}
+
+export interface CashBankTransferInput {
+  fromAccountId: string;
+  toAccountId: string;
+  transferDate: string;
+  amount: string;
+  description: string;
+  referenceNo?: string | null;
+  clientRequestId?: string | null;
+}
+
 export interface ExpenseCategory {
   id: string;
   businessId: string;
