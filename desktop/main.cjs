@@ -218,10 +218,18 @@ async function runPackagedSmokeTest() {
   );
 
   const deadline = Date.now() + 20000;
-  while ((!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.getURL() !== appOrigin) && Date.now() < deadline) {
+  const isMainWindowAtLocalOrigin = () => {
+    if (!mainWindow || mainWindow.isDestroyed() || !appOrigin) return false;
+    try {
+      return new URL(mainWindow.webContents.getURL()).origin === appOrigin;
+    } catch {
+      return false;
+    }
+  };
+  while (!isMainWindowAtLocalOrigin() && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  if (!mainWindow || mainWindow.isDestroyed() || !appOrigin) {
+  if (!isMainWindowAtLocalOrigin()) {
     throw new Error('First-run Demo setup did not transition into the main application window.');
   }
 
