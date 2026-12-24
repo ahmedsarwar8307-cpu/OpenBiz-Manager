@@ -11,8 +11,12 @@ declare global {
 }
 
 const desktopConfig = typeof window !== 'undefined' ? window.openbizConfig : undefined;
-const supabaseUrl = desktopConfig?.supabaseUrl?.trim() || import.meta.env.VITE_SUPABASE_URL?.trim() || '';
-const supabaseAnonKey = desktopConfig?.supabaseAnonKey?.trim() || import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() || '';
+const supabaseUrl = desktopConfig
+  ? desktopConfig.supabaseUrl?.trim() || ''
+  : import.meta.env.VITE_SUPABASE_URL?.trim() || '';
+const supabaseAnonKey = desktopConfig
+  ? desktopConfig.supabaseAnonKey?.trim() || ''
+  : import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() || '';
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
