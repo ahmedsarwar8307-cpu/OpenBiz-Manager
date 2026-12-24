@@ -148,6 +148,12 @@ BEGIN
   END IF;
   failed := false;
   BEGIN
+    PERFORM * FROM public.rpc_void_cash_bank_movement(b,linked.id,'Manual source-linked void');
+  EXCEPTION WHEN OTHERS THEN failed := true;
+  END;
+  IF NOT failed THEN RAISE EXCEPTION 'Cash movement linked to an active source was manually voided.'; END IF;
+  failed := false;
+  BEGIN
     PERFORM public.rpc_link_cash_bank_source(b,'customer_payment',
       'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0010'::uuid,a_cash.id);
   EXCEPTION WHEN OTHERS THEN failed := true;
