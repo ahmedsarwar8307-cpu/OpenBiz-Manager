@@ -546,7 +546,12 @@ export async function createServer() {
     }
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  if (process.env.OPENBIZ_API_ONLY === 'true') {
+    // Netlify Server serves the Vite build from its CDN. The Express app owns API routes only.
+    app.use('/api', (_req: Request, res: Response) => {
+      res.status(404).json({ error: 'API route not found.' });
+    });
+  } else if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
@@ -567,7 +572,7 @@ export async function createServer() {
   return app;
 }
 
-if (process.env.VITEST !== 'true' && process.env.OPENBIZ_DESKTOP_MAIN !== 'true') {
+if (process.env.VITEST !== 'true' && process.env.OPENBIZ_DESKTOP_MAIN !== 'true' && process.env.OPENBIZ_NETLIFY_SERVER !== 'true') {
   createServer()
     .then((app) => {
       app.listen(PORT, '0.0.0.0', () => {

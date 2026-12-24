@@ -7,8 +7,8 @@ import type {
 
 export const BACKUP_FORMAT_VERSION = 'openbiz-backup-v1' as const;
 export const BACKUP_APP_VERSION = '1.0.0';
-export const BACKUP_SCHEMA_VERSION = '018_daily_expense_registers';
-export const BACKUP_MIGRATION_COUNT = 18;
+export const BACKUP_SCHEMA_VERSION = '019_cash_bank_ledger';
+export const BACKUP_MIGRATION_COUNT = 19;
 
 export const ALLOWED_STORAGE_BUCKETS = new Set<BackupStorageManifestEntry['bucket']>([
   'business-assets',
@@ -55,7 +55,7 @@ export const CORE_REQUIRED_BACKUP_DATASETS = [
 ] as const;
 
 /**
- * Full V1 dataset list covering all 52 business-owned tables from migrations 001–018
+ * Full V1 dataset list covering all business-owned tables from migrations 001–019
  * (with child tables either nested on their parent or exported flatly).
  */
 export const ALL_V1_BACKUP_DATASETS = [
@@ -67,12 +67,20 @@ export const ALL_V1_BACKUP_DATASETS = [
   'documentVersions',
   'savedFilters',
   'notifications',
+  'cashBankAccounts',
+  'cashBankMovements',
 ] as const;
 
 /**
  * Live-mode exports also include customFields directly from public.custom_fields.
  */
 export const ALL_LIVE_BACKUP_DATASETS = [...ALL_V1_BACKUP_DATASETS, 'customFields'] as const;
+/** Pre-migration-019 dataset contracts remain restorable by newer app versions. */
+const LEGACY_V1_BACKUP_DATASETS = ALL_V1_BACKUP_DATASETS.filter(
+  (key) => key !== 'cashBankAccounts' && key !== 'cashBankMovements',
+);
+const LEGACY_LIVE_BACKUP_DATASETS = [...LEGACY_V1_BACKUP_DATASETS, 'customFields'];
+
 
 /**
  * Datasets where rows may legitimately omit a single `id` column in legacy Demo backups
@@ -321,10 +329,13 @@ export async function validateBackupBundle(
 
   // 2. Required datasets check
   const hasMetadata = isPlainObject(metadata);
+  const bundleMigrationCount = hasMetadata && typeof metadata.migrationCount === 'number'
+    ? metadata.migrationCount
+    : 0;
   const requiredList: readonly string[] = hasMetadata
     ? mode === 'live'
-      ? ALL_LIVE_BACKUP_DATASETS
-      : ALL_V1_BACKUP_DATASETS
+      ? bundleMigrationCount >= 19 ? ALL_LIVE_BACKUP_DATASETS : LEGACY_LIVE_BACKUP_DATASETS
+      : bundleMigrationCount >= 19 ? ALL_V1_BACKUP_DATASETS : LEGACY_V1_BACKUP_DATASETS
     : CORE_REQUIRED_BACKUP_DATASETS;
 
   for (const key of requiredList) {
@@ -473,6 +484,11 @@ export async function validateBackupBundle(
   for (const row of getRows('invoices')) {
     const rid = pickString(row, 'id', 'id') ?? '?';
     checkFk('invoices', rid, 'partyId', 'parties', pickString(row, 'partyId', 'party_id'));
+  }
+
+  for (const row of getRows('cashBankMovements')) {
+    const rid = pickString(row, 'id', 'id') ?? '?';
+    checkFk('cashBankMovements', rid, 'accountId', 'cashBankAccounts', pickString(row, 'accountId', 'account_id'), true);
   }
 
   for (const row of getRows('purchaseBills')) {

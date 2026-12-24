@@ -8,6 +8,8 @@ import { getSupabaseClient } from './lib/supabase';
 import type { Business, BusinessWorkspaceSnapshot, Invoice, NavigationIntent, WorkspaceMode } from './types/openbiz';
 import { AuthEntryView } from './views/AuthEntryView';
 import { DashboardView } from './views/DashboardView';
+import { CashBankView } from './views/CashBankView';
+import { ReturnsWarehouseView } from './views/ReturnsWarehouseView';
 import { DocumentsView } from './views/DocumentsView';
 import { ExpensesView } from './views/ExpensesView';
 import { InvoicesView } from './views/InvoicesView';
@@ -385,6 +387,10 @@ export const App: React.FC = () => {
             }}
           />
         );
+      case 'cash_bank':
+        return <CashBankView key={bizKey} repo={repo} snapshot={snapshot} />;
+      case 'returns_warehouse':
+        return <ReturnsWarehouseView key={bizKey} mode={mode} snapshot={snapshot} />;
       case 'payments':
         return (
           <PaymentsView

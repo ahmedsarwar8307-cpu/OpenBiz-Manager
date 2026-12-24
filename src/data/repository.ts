@@ -19,6 +19,11 @@ import type {
   BackupRestoreResult,
   BackupValidationResult,
   Business,
+  CashBankAccount,
+  CashBankAccountInput,
+  CashBankMovement,
+  CashBankMovementInput,
+  CashBankTransferInput,
   BusinessInvitationRecord,
   BusinessMemberRecord,
   BusinessSettings,
@@ -1008,6 +1013,17 @@ export function createRepository(mode: WorkspaceMode) {
       listExpenseCategories: async (businessId: string) => demoStore.listExpenseCategories(businessId),
       createExpenseCategory: async (businessId: string, name: string, description?: string) =>
         demoStore.createExpenseCategory(businessId, name, description),
+      listCashBankAccounts: async (businessId: string) => demoStore.listCashBankAccounts(businessId),
+      queryCashBankMovements: async (businessId: string, params?: { accountId?: string; page?: number; pageSize?: number }) =>
+        demoStore.queryCashBankMovements(businessId, params),
+      createCashBankAccount: async (businessId: string, input: CashBankAccountInput) =>
+        demoStore.createCashBankAccount(businessId, input),
+      recordCashBankMovement: async (businessId: string, input: CashBankMovementInput) =>
+        demoStore.recordCashBankMovement(businessId, input),
+      transferCashBank: async (businessId: string, input: CashBankTransferInput) =>
+        demoStore.transferCashBank(businessId, input),
+      voidCashBankMovement: async (businessId: string, movementId: string, reason: string) =>
+        demoStore.voidCashBankMovement(businessId, movementId, reason),
       queryExpenses: async (businessId: string, params: ExpenseQueryParams) =>
         demoStore.queryExpenses(businessId, params),
       recordExpense: async (businessId: string, input: ExpenseInput) => demoStore.recordExpense(businessId, input),
@@ -3550,6 +3566,133 @@ export function createRepository(mode: WorkspaceMode) {
         description: data.description,
         isActive: Boolean(data.is_active),
       };
+    },
+
+    async listCashBankAccounts(businessId: string): Promise<CashBankAccount[]> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.from('cash_bank_accounts').select('*')
+        .eq('business_id', businessId).order('name', { ascending: true });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((row) => ({
+        id: String(row.id), businessId: String(row.business_id), name: String(row.name),
+        accountType: row.account_type as CashBankAccount['accountType'],
+        bankName: row.bank_name ? String(row.bank_name) : null,
+        accountNumberMasked: row.account_number_masked ? String(row.account_number_masked) : null,
+        currency: String(row.currency).trim(), openingBalance: String(row.opening_balance),
+        isActive: Boolean(row.is_active), createdAt: String(row.created_at),
+      }));
+    },
+
+    async queryCashBankMovements(
+      businessId: string,
+      params: { accountId?: string; page?: number; pageSize?: number } = {},
+    ): Promise<PaginatedResult<CashBankMovement>> {
+      const sb = requireSupabase();
+      const page = params.page ?? 1;
+      const pageSize = params.pageSize ?? 50;
+      const from = (page - 1) * pageSize;
+      const to = from + pageSize - 1;
+      let query = sb.from('cash_bank_movements').select('*', { count: 'exact' }).eq('business_id', businessId);
+      if (params.accountId && params.accountId !== 'all') query = query.eq('account_id', params.accountId);
+      const { data, error, count } = await query.order('movement_date', { ascending: false })
+        .order('created_at', { ascending: false }).range(from, to);
+      if (error) throw new Error(error.message);
+      const items: CashBankMovement[] = (data ?? []).map((row) => ({
+        id: String(row.id), businessId: String(row.business_id), accountId: String(row.account_id),
+        documentNumber: String(row.document_number),
+        movementType: row.movement_type as CashBankMovement['movementType'],
+        movementDate: String(row.movement_date), amount: String(row.amount),
+        currency: String(row.currency).trim(), description: String(row.description),
+        referenceNo: row.reference_no ? String(row.reference_no) : null,
+        transferGroupId: row.transfer_group_id ? String(row.transfer_group_id) : null,
+        clientRequestId: row.client_request_id ? String(row.client_request_id) : null,
+        status: row.status as CashBankMovement['status'],
+        voidReason: row.void_reason ? String(row.void_reason) : null,
+        voidedAt: row.voided_at ? String(row.voided_at) : null,
+        createdAt: String(row.created_at),
+      }));
+      const total = count ?? items.length;
+      return { items, total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
+    },
+
+    async createCashBankAccount(businessId: string, input: CashBankAccountInput): Promise<CashBankAccount> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_create_cash_bank_account', {
+        p_business_id: businessId, p_name: input.name, p_account_type: input.accountType,
+        p_currency: input.currency, p_opening_balance: input.openingBalance,
+        p_bank_name: input.bankName ?? null, p_account_number_masked: input.accountNumberMasked ?? null,
+      });
+      if (error) throw new Error(error.message);
+      const row = data as Record<string, unknown>;
+      return {
+        id: String(row.id), businessId: String(row.business_id), name: String(row.name),
+        accountType: row.account_type as CashBankAccount['accountType'],
+        bankName: row.bank_name ? String(row.bank_name) : null,
+        accountNumberMasked: row.account_number_masked ? String(row.account_number_masked) : null,
+        currency: String(row.currency).trim(), openingBalance: String(row.opening_balance),
+        isActive: Boolean(row.is_active), createdAt: String(row.created_at),
+      };
+    },
+
+    async recordCashBankMovement(businessId: string, input: CashBankMovementInput): Promise<CashBankMovement> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_record_cash_bank_movement', {
+        p_business_id: businessId, p_account_id: input.accountId,
+        p_movement_type: input.movementType, p_movement_date: input.movementDate,
+        p_amount: input.amount, p_description: input.description,
+        p_reference_no: input.referenceNo ?? null, p_client_request_id: input.clientRequestId ?? null,
+      });
+      if (error) throw new Error(error.message);
+      const row = data as Record<string, unknown>;
+      return {
+        id: String(row.id), businessId: String(row.business_id), accountId: String(row.account_id),
+        documentNumber: String(row.document_number), movementType: row.movement_type as CashBankMovement['movementType'],
+        movementDate: String(row.movement_date), amount: String(row.amount), currency: String(row.currency).trim(),
+        description: String(row.description), referenceNo: row.reference_no ? String(row.reference_no) : null,
+        transferGroupId: row.transfer_group_id ? String(row.transfer_group_id) : null,
+        clientRequestId: row.client_request_id ? String(row.client_request_id) : null,
+        status: row.status as CashBankMovement['status'], voidReason: row.void_reason ? String(row.void_reason) : null,
+        voidedAt: row.voided_at ? String(row.voided_at) : null, createdAt: String(row.created_at),
+      };
+    },
+
+    async transferCashBank(businessId: string, input: CashBankTransferInput): Promise<CashBankMovement[]> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_transfer_cash_bank', {
+        p_business_id: businessId, p_from_account_id: input.fromAccountId,
+        p_to_account_id: input.toAccountId, p_transfer_date: input.transferDate,
+        p_amount: input.amount, p_description: input.description,
+        p_reference_no: input.referenceNo ?? null, p_client_request_id: input.clientRequestId ?? null,
+      });
+      if (error) throw new Error(error.message);
+      return ((data ?? []) as Record<string, unknown>[]).map((row) => ({
+        id: String(row.id), businessId: String(row.business_id), accountId: String(row.account_id),
+        documentNumber: String(row.document_number), movementType: row.movement_type as CashBankMovement['movementType'],
+        movementDate: String(row.movement_date), amount: String(row.amount), currency: String(row.currency).trim(),
+        description: String(row.description), referenceNo: row.reference_no ? String(row.reference_no) : null,
+        transferGroupId: row.transfer_group_id ? String(row.transfer_group_id) : null,
+        clientRequestId: row.client_request_id ? String(row.client_request_id) : null,
+        status: row.status as CashBankMovement['status'], voidReason: row.void_reason ? String(row.void_reason) : null,
+        voidedAt: row.voided_at ? String(row.voided_at) : null, createdAt: String(row.created_at),
+      }));
+    },
+
+    async voidCashBankMovement(businessId: string, movementId: string, reason: string): Promise<CashBankMovement[]> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_void_cash_bank_movement', {
+        p_business_id: businessId, p_movement_id: movementId, p_reason: reason,
+      });
+      if (error) throw new Error(error.message);
+      return ((data ?? []) as Record<string, unknown>[]).map((row) => ({
+        id: String(row.id), businessId: String(row.business_id), accountId: String(row.account_id),
+        documentNumber: String(row.document_number), movementType: row.movement_type as CashBankMovement['movementType'],
+        movementDate: String(row.movement_date), amount: String(row.amount), currency: String(row.currency).trim(),
+        description: String(row.description), referenceNo: row.reference_no ? String(row.reference_no) : null,
+        transferGroupId: row.transfer_group_id ? String(row.transfer_group_id) : null,
+        clientRequestId: row.client_request_id ? String(row.client_request_id) : null,
+        status: row.status as CashBankMovement['status'], voidReason: row.void_reason ? String(row.void_reason) : null,
+        voidedAt: row.voided_at ? String(row.voided_at) : null, createdAt: String(row.created_at),
+      }));
     },
 
     async queryExpenses(businessId: string, params: ExpenseQueryParams = {}): Promise<PaginatedResult<Expense>> {
