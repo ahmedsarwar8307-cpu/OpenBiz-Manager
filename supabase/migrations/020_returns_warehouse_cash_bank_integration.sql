@@ -501,8 +501,20 @@ BEGIN
     WHEN 'expense' THEN v_table:='expenses'; v_amount_col:='total'; v_date_col:='expense_date'; v_movement_type:='expense';
     ELSE RAISE EXCEPTION 'Unsupported cash source type.';
   END CASE;
-  EXECUTE format('SELECT %I::numeric,%I::date,transaction_currency::char(3) FROM public.%I WHERE business_id=$1 AND id=$2 AND status=''recorded''',v_amount_col,v_date_col,v_table)
-    INTO v_amount,v_date,v_currency USING p_business_id,p_source_id;
+  IF p_source_type='customer_refund' THEN
+    SELECT pr.amount,pr.refund_date,p.transaction_currency INTO v_amount,v_date,v_currency
+    FROM public.payment_refunds pr
+    JOIN public.payments p ON p.id=pr.original_payment_id AND p.business_id=pr.business_id
+    WHERE pr.business_id=p_business_id AND pr.id=p_source_id AND pr.status='recorded';
+  ELSIF p_source_type='vendor_refund' THEN
+    SELECT vr.amount,vr.refund_date,vp.transaction_currency INTO v_amount,v_date,v_currency
+    FROM public.vendor_payment_refunds vr
+    JOIN public.vendor_payments vp ON vp.id=vr.original_vendor_payment_id AND vp.business_id=vr.business_id
+    WHERE vr.business_id=p_business_id AND vr.id=p_source_id AND vr.status='recorded';
+  ELSE
+    EXECUTE format('SELECT %I::numeric,%I::date,transaction_currency::char(3) FROM public.%I WHERE business_id=$1 AND id=$2 AND status=''recorded''',v_amount_col,v_date_col,v_table)
+      INTO v_amount,v_date,v_currency USING p_business_id,p_source_id;
+  END IF;
   IF v_amount IS NULL OR v_amount<=0 THEN RAISE EXCEPTION 'Recorded source transaction was not found or has no positive amount.'; END IF;
   SELECT * INTO v_link FROM public.cash_bank_source_links WHERE business_id=p_business_id AND source_type=p_source_type AND source_id=p_source_id;
   IF FOUND THEN
