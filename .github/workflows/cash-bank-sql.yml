@@ -37,11 +37,19 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d openbiz_test -v ON_ERROR_STOP=1 -f supabase/migrations/20261224105322_revoke_public_rls_auto_enable.sql
+      - name: Apply migration 020 for returns, warehouse, source links and reconciliation
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d openbiz_test -v ON_ERROR_STOP=1 -f supabase/migrations/020_returns_warehouse_cash_bank_integration.sql
       - name: Exercise account, movement, transfer, void, idempotency, tenant and currency rules
         env:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d openbiz_test -v ON_ERROR_STOP=1 -f tests/sql/cash_bank_migration_smoke.sql
 
+      - name: Exercise returns, warehouse stock, source linking and reconciliation
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d openbiz_test -v ON_ERROR_STOP=1 -f tests/sql/returns_warehouse_cash_bank_integration.sql
       - name: Dump the tested database
         env:
           PGPASSWORD: postgres
