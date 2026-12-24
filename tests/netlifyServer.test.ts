@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+process.env.VITEST = 'true';
 process.env.NODE_ENV = 'production';
 process.env.OPENBIZ_API_ONLY = 'true';
 process.env.OPENBIZ_NETLIFY_SERVER = 'true';
