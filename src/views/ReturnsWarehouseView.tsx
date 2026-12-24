@@ -10,7 +10,6 @@ interface AccountRow { id: string; name: string; currency: string }
 interface ReconciliationRow { id: string; account_id: string; statement_start: string; statement_end: string; status: string; difference: string | null }
 
 const inputClass = 'w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950';
-const labelClass = 'block space-y-1 text-xs text-slate-600 dark:text-slate-300';
 
 export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
   const [warehouses, setWarehouses] = useState<NamedRow[]>([]);
@@ -64,7 +63,7 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
     const [wh, pr, pa, ac, vr, im, rc] = await Promise.all([
       sb.from('warehouses').select('id,name').eq('business_id', businessId).eq('is_active', true).order('name'),
       sb.from('products').select('id,name').eq('business_id', businessId).order('name').limit(500),
-      sb.from('parties').select('id,display_name').eq('business_id', businessId).order('display_name').limit(500),
+      sb.from('parties').select('id,display_name,roles').eq('business_id', businessId).contains('roles', ['vendor']).order('display_name').limit(500),
       sb.from('cash_bank_accounts').select('id,name,currency').eq('business_id', businessId).eq('is_active', true).order('name'),
       sb.from('vendor_return_cases').select('id,return_number,disposition,quantity,vendor_credit_amount,reason').eq('business_id', businessId).order('created_at', { ascending: false }).limit(100),
       sb.from('inventory_movements').select('id,warehouse_id,product_id,movement_type,quantity,movement_date,status,reason').eq('business_id', businessId).order('created_at', { ascending: false }).limit(100),
@@ -142,7 +141,7 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
 
         <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <h2 className="text-sm font-semibold">Vendor return decision</h2>
-          <p className="mt-1 text-xs text-slate-500">Refused goods go to warehouse and do not change vendor balance. Accepted returns record vendor credit and do not add stock.</p>
+          <p className="mt-1 text-xs text-slate-500">Refused goods go to warehouse and do not change vendor balance. Accepted returns record the agreed vendor credit amount and do not add stock.</p>
           <form className="mt-3 grid gap-2" onSubmit={(e)=>{e.preventDefault();void runRpc('rpc_record_vendor_return',{p_business_id:businessId,p_vendor_id:vendorId,p_product_id:returnProduct,p_quantity:returnQuantity,p_disposition:returnDisposition,p_vendor_credit_amount:returnDisposition==='accepted'?vendorCredit:'0',p_return_date:new Date().toISOString().slice(0,10),p_reason:returnReason,p_warehouse_id:returnDisposition==='refused'?returnWarehouse:null,p_purchase_bill_id:null,p_client_request_id:crypto.randomUUID()},'Vendor return recorded.');}}>
             <select className={inputClass} required value={vendorId} onChange={(e)=>setVendorId(e.target.value)}>{vendors.map(v=><option key={v.id} value={v.id}>{v.name}</option>)}</select>
             <select className={inputClass} required value={returnProduct} onChange={(e)=>setReturnProduct(e.target.value)}>{products.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>
