@@ -5818,6 +5818,7 @@ export const demoStore = {
       const replay = state.cashBankMovements.find((movement) => movement.businessId === businessId && movement.clientRequestId === input.clientRequestId);
       if (replay) return replay;
     }
+    assertValidIsoDate(input.movementDate, 'Movement date');
     const account = state.cashBankAccounts.find((item) => item.id === input.accountId && item.businessId === businessId && item.isActive);
     if (!account) throw new Error('Active account not found in this business.');
     const amount = new Decimal(input.amount);
