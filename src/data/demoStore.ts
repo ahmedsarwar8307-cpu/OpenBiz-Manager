@@ -1,4 +1,4 @@
-import { roundToStorageString, getEffectiveDecimalPlaces } from '../lib/currency';
+import { CURRENCIES, roundToStorageString, getEffectiveDecimalPlaces } from '../lib/currency';
 import {
   computeMilestonePlannedAmount,
   deriveProjectActivityTimeline,
@@ -219,6 +219,12 @@ function makeId(): string {
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+function assertValidIsoDate(value: string, label: string): void {
+  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(value) || new Date(`${value}T00:00:00.000Z`).toISOString().slice(0, 10) !== value) {
+    throw new Error(`${label} must be a valid YYYY-MM-DD date.`);
+  }
 }
 
 function buildDefaultModulesForBusiness(businessId: string, createdAt: string): BusinessModule[] {
@@ -5785,7 +5791,7 @@ export const demoStore = {
       throw new Error('An account with this name already exists.');
     }
     const currency = input.currency.trim().toUpperCase();
-    if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Choose a valid three-letter currency code.');
+    if (!CURRENCIES.some((item) => item.code === currency)) throw new Error('Choose a supported currency.');
     const opening = new Decimal(input.openingBalance || '0');
     if (!opening.isFinite() || opening.isNegative()) throw new Error('Opening balance cannot be negative.');
     const account: CashBankAccount = {
@@ -5837,6 +5843,7 @@ export const demoStore = {
       const replay = state.cashBankMovements.filter((movement) => movement.businessId === businessId && movement.clientRequestId?.startsWith(input.clientRequestId + ':'));
       if (replay.length === 2) return replay;
     }
+    assertValidIsoDate(input.transferDate, 'Transfer date');
     const from = state.cashBankAccounts.find((item) => item.id === input.fromAccountId && item.businessId === businessId && item.isActive);
     const to = state.cashBankAccounts.find((item) => item.id === input.toAccountId && item.businessId === businessId && item.isActive);
     if (!from || !to) throw new Error('Both accounts must be active in this business.');
