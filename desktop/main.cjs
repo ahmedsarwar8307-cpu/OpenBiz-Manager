@@ -138,10 +138,10 @@ async function createMainWindow() {
   }
 
   mainWindow = new BrowserWindow({
-    width: 1440,
-    height: 940,
-    minWidth: 1024,
-    minHeight: 700,
+    width: 1280,
+    height: 720,
+    minWidth: 1000,
+    minHeight: 620,
     show: false,
     backgroundColor: '#f8fafc',
     autoHideMenuBar: false,
@@ -168,10 +168,10 @@ async function createSetupWindow() {
   }
 
   setupWindow = new BrowserWindow({
-    width: 660,
-    height: 800,
-    minWidth: 560,
-    minHeight: 680,
+    width: 640,
+    height: 720,
+    minWidth: 540,
+    minHeight: 620,
     resizable: true,
     show: false,
     backgroundColor: '#f4f6f9',
