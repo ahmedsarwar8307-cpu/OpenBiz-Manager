@@ -53,12 +53,16 @@ ipcMain.handle('openbiz:save-config', async (_event, input) => {
     await writeConfig(desktopConfig);
     setTimeout(async () => {
       try {
-        if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close();
-        setupWindow = null;
         if (mainWindow && !mainWindow.isDestroyed()) {
+          if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close();
+          setupWindow = null;
           mainWindow.reload();
         } else {
+          // Open the main window before closing first-run setup; otherwise
+          // window-all-closed could quit the app during this transition.
           await createMainWindow();
+          if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close();
+          setupWindow = null;
         }
       } catch (error) {
         dialog.showErrorBox('OpenBiz Manager', error instanceof Error ? error.message : String(error));
