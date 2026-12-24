@@ -373,6 +373,7 @@ BEGIN
       AND m.movement_date BETWEEN v.statement_start AND v.statement_end
       AND NOT EXISTS(SELECT 1 FROM public.cash_bank_reconciliation_items i WHERE i.business_id=p_business_id AND i.reconciliation_id=v.id AND i.movement_id=m.id);
   IF v_unmatched>0 THEN RAISE EXCEPTION 'Cannot finalize: % posted movements remain unmatched.',v_unmatched; END IF;
+  IF v_balance<>v.statement_closing_balance THEN RAISE EXCEPTION 'Cannot finalize: statement and ledger balances differ by %.',v.statement_closing_balance-v_balance; END IF;
   UPDATE public.cash_bank_reconciliations SET ledger_closing_balance=v_balance,difference=statement_closing_balance-v_balance,
     status='reconciled',reconciled_by=auth.uid(),reconciled_at=now()
     WHERE business_id=p_business_id AND id=v.id RETURNING * INTO v;
