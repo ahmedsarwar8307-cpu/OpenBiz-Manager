@@ -51,7 +51,7 @@ jobs:
           PGPASSWORD: postgres
         run: |
           createdb -h localhost -U postgres openbiz_restore_test
-          pg_restore -h localhost -U postgres -d openbiz_restore_test --exit-on-error --no-owner --no-privileges /tmp/openbiz-cash-bank.dump
+          pg_restore -h localhost -U postgres -d openbiz_restore_test --exit-on-error --no-owner /tmp/openbiz-cash-bank.dump
       - name: Verify restored records, balances, grants and event trigger
         env:
           PGPASSWORD: postgres
