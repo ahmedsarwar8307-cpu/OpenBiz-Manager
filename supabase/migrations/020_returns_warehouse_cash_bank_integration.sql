@@ -298,6 +298,110 @@ BEGIN
   RETURN v_row;
 END $$;
 
+CREATE OR REPLACE FUNCTION public.rpc_transfer_inventory_between_warehouses(
+  p_business_id uuid,p_from_warehouse_id uuid,p_to_warehouse_id uuid,p_product_id uuid,
+  p_quantity numeric,p_transfer_date date,p_reason text,p_unit_cost numeric DEFAULT 0,
+  p_client_request_id text DEFAULT NULL
+) RETURNS SETOF public.inventory_movements LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $
+DECLARE
+  v_group uuid; v_out public.inventory_movements; v_in public.inventory_movements;
+  v_balance numeric; v_existing public.inventory_movements;
+BEGIN
+  IF NOT public.auth_has_business_role(p_business_id,ARRAY['owner','admin','manager','accountant']) THEN
+    RAISE EXCEPTION 'Unauthorized to transfer inventory.';
+  END IF;
+  IF p_from_warehouse_id=p_to_warehouse_id THEN RAISE EXCEPTION 'Choose two different warehouses.'; END IF;
+  IF p_quantity IS NULL OR p_quantity<=0 OR p_unit_cost IS NULL OR p_unit_cost<0 THEN
+    RAISE EXCEPTION 'Transfer quantity must be positive and unit cost non-negative.';
+  END IF;
+  IF char_length(btrim(coalesce(p_reason,'')))=0 OR char_length(btrim(coalesce(p_client_request_id,'')))=0 THEN
+    RAISE EXCEPTION 'Transfer reason and idempotency key are required.';
+  END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.products WHERE business_id=p_business_id AND id=p_product_id) THEN
+    RAISE EXCEPTION 'Product not found in this business.';
+  END IF;
+  PERFORM 1 FROM public.warehouses
+    WHERE business_id=p_business_id AND id IN (p_from_warehouse_id,p_to_warehouse_id) AND is_active
+    ORDER BY id FOR UPDATE;
+  IF (SELECT count(*) FROM public.warehouses WHERE business_id=p_business_id AND id IN (p_from_warehouse_id,p_to_warehouse_id) AND is_active)<>2 THEN
+    RAISE EXCEPTION 'Both active warehouses must belong to this business.';
+  END IF;
+  SELECT * INTO v_existing FROM public.inventory_movements
+    WHERE business_id=p_business_id AND client_request_id=p_client_request_id||':out';
+  IF FOUND THEN
+    RETURN QUERY SELECT * FROM public.inventory_movements
+      WHERE business_id=p_business_id AND transfer_group_id=v_existing.transfer_group_id ORDER BY movement_type;
+    RETURN;
+  END IF;
+  SELECT coalesce(sum(CASE WHEN movement_type IN ('opening','receipt','transfer_in','adjustment_in') THEN quantity ELSE -quantity END),0)
+    INTO v_balance FROM public.inventory_movements
+    WHERE business_id=p_business_id AND warehouse_id=p_from_warehouse_id AND product_id=p_product_id AND status='posted';
+  IF v_balance<p_quantity THEN RAISE EXCEPTION 'Insufficient source stock. Available: %, requested: %.',v_balance,p_quantity; END IF;
+  v_group:=gen_random_uuid();
+  INSERT INTO public.inventory_movements(business_id,warehouse_id,product_id,movement_type,quantity,unit_cost,movement_date,transfer_group_id,client_request_id,reason,created_by)
+  VALUES(p_business_id,p_from_warehouse_id,p_product_id,'transfer_out',p_quantity,coalesce(p_unit_cost,0),coalesce(p_transfer_date,current_date),v_group,p_client_request_id||':out',btrim(p_reason),auth.uid())
+  RETURNING * INTO v_out;
+  INSERT INTO public.inventory_movements(business_id,warehouse_id,product_id,movement_type,quantity,unit_cost,movement_date,transfer_group_id,client_request_id,reason,created_by)
+  VALUES(p_business_id,p_to_warehouse_id,p_product_id,'transfer_in',p_quantity,coalesce(p_unit_cost,0),coalesce(p_transfer_date,current_date),v_group,p_client_request_id||':in',btrim(p_reason),auth.uid())
+  RETURNING * INTO v_in;
+  INSERT INTO public.audit_logs(business_id,actor_user_id,action,entity_type,entity_id,after_json)
+  VALUES(p_business_id,auth.uid(),'transfer_inventory','inventory_movements',v_group,
+    jsonb_build_object('from_warehouse_id',p_from_warehouse_id,'to_warehouse_id',p_to_warehouse_id,'product_id',p_product_id,'quantity',p_quantity));
+  RETURN NEXT v_out; RETURN NEXT v_in;
+END $;
+
+CREATE OR REPLACE FUNCTION public.rpc_void_inventory_movement(
+  p_business_id uuid,p_movement_id uuid,p_reason text
+) RETURNS SETOF public.inventory_movements LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $
+DECLARE v_row public.inventory_movements; v_pair public.inventory_movements; v_balance numeric;
+BEGIN
+  IF NOT public.auth_has_business_role(p_business_id,ARRAY['owner','admin','manager','accountant']) THEN
+    RAISE EXCEPTION 'Unauthorized to reverse inventory movements.';
+  END IF;
+  IF char_length(btrim(coalesce(p_reason,'')))=0 THEN RAISE EXCEPTION 'Reversal reason is required.'; END IF;
+  SELECT * INTO v_row FROM public.inventory_movements
+    WHERE business_id=p_business_id AND id=p_movement_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Inventory movement not found.'; END IF;
+  IF v_row.status='voided' THEN RETURN NEXT v_row; RETURN; END IF;
+  IF v_row.transfer_group_id IS NOT NULL THEN
+    SELECT * INTO v_pair FROM public.inventory_movements
+      WHERE business_id=p_business_id AND transfer_group_id=v_row.transfer_group_id
+        AND id<>v_row.id AND status='posted' FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Transfer pair is incomplete; manual review is required.'; END IF;
+    IF v_row.movement_type='transfer_out' THEN
+      SELECT coalesce(sum(CASE WHEN movement_type IN ('opening','receipt','transfer_in','adjustment_in') THEN quantity ELSE -quantity END),0)
+        INTO v_balance FROM public.inventory_movements
+        WHERE business_id=p_business_id AND warehouse_id=v_pair.warehouse_id AND product_id=v_pair.product_id AND status='posted';
+    ELSE
+      SELECT coalesce(sum(CASE WHEN movement_type IN ('opening','receipt','transfer_in','adjustment_in') THEN quantity ELSE -quantity END),0)
+        INTO v_balance FROM public.inventory_movements
+        WHERE business_id=p_business_id AND warehouse_id=v_row.warehouse_id AND product_id=v_row.product_id AND status='posted';
+    END IF;
+    IF v_balance<v_row.quantity THEN RAISE EXCEPTION 'Cannot reverse transfer: destination stock has already been consumed.'; END IF;
+    UPDATE public.inventory_movements SET status='voided',void_reason=btrim(p_reason),voided_at=now()
+      WHERE business_id=p_business_id AND transfer_group_id=v_row.transfer_group_id AND status='posted';
+    INSERT INTO public.audit_logs(business_id,actor_user_id,action,entity_type,entity_id,after_json)
+    VALUES(p_business_id,auth.uid(),'void_inventory_transfer','inventory_movements',v_row.transfer_group_id,
+      jsonb_build_object('reason',btrim(p_reason)));
+    RETURN QUERY SELECT * FROM public.inventory_movements
+      WHERE business_id=p_business_id AND transfer_group_id=v_row.transfer_group_id ORDER BY movement_type;
+    RETURN;
+  END IF;
+  IF v_row.movement_type IN ('opening','receipt','adjustment_in') THEN
+    SELECT coalesce(sum(CASE WHEN movement_type IN ('opening','receipt','transfer_in','adjustment_in') THEN quantity ELSE -quantity END),0)
+      INTO v_balance FROM public.inventory_movements
+      WHERE business_id=p_business_id AND warehouse_id=v_row.warehouse_id AND product_id=v_row.product_id AND status='posted';
+    IF v_balance<v_row.quantity THEN RAISE EXCEPTION 'Cannot reverse: the received stock has already been consumed.'; END IF;
+  END IF;
+  UPDATE public.inventory_movements SET status='voided',void_reason=btrim(p_reason),voided_at=now()
+    WHERE business_id=p_business_id AND id=v_row.id RETURNING * INTO v_row;
+  INSERT INTO public.audit_logs(business_id,actor_user_id,action,entity_type,entity_id,after_json)
+  VALUES(p_business_id,auth.uid(),'void_inventory_movement','inventory_movements',v_row.id,jsonb_build_object('reason',btrim(p_reason)));
+  RETURN NEXT v_row;
+END $;
+
 CREATE OR REPLACE FUNCTION public.rpc_record_vendor_return(
   p_business_id uuid,p_vendor_id uuid,p_product_id uuid,p_quantity numeric,p_disposition text,
   p_vendor_credit_amount numeric,p_return_date date,p_reason text,p_warehouse_id uuid DEFAULT NULL,
@@ -439,6 +543,10 @@ END $$;
 REVOKE ALL ON FUNCTION public.rpc_record_customer_order_adjustment(uuid,uuid,text,date,numeric,numeric,numeric,numeric,text,text) FROM PUBLIC,anon;
 REVOKE ALL ON FUNCTION public.rpc_create_warehouse(uuid,text,text,boolean) FROM PUBLIC,anon;
 REVOKE ALL ON FUNCTION public.rpc_record_inventory_movement(uuid,uuid,uuid,text,numeric,date,text,numeric,text) FROM PUBLIC,anon;
+REVOKE ALL ON FUNCTION public.rpc_transfer_inventory_between_warehouses(uuid,uuid,uuid,uuid,numeric,date,text,numeric,text) FROM PUBLIC,anon;
+REVOKE ALL ON FUNCTION public.rpc_void_inventory_movement(uuid,uuid,text) FROM PUBLIC,anon;
+GRANT EXECUTE ON FUNCTION public.rpc_transfer_inventory_between_warehouses(uuid,uuid,uuid,uuid,numeric,date,text,numeric,text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_void_inventory_movement(uuid,uuid,text) TO authenticated;
 REVOKE ALL ON FUNCTION public.rpc_record_vendor_return(uuid,uuid,uuid,numeric,text,numeric,date,text,uuid,uuid,text) FROM PUBLIC,anon;
 REVOKE ALL ON FUNCTION public.rpc_link_cash_bank_source(uuid,text,uuid,uuid) FROM PUBLIC,anon;
 REVOKE ALL ON FUNCTION public.rpc_create_cash_bank_reconciliation(uuid,uuid,date,date,numeric,numeric,text) FROM PUBLIC,anon;
