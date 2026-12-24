@@ -55,7 +55,7 @@ export const CORE_REQUIRED_BACKUP_DATASETS = [
 ] as const;
 
 /**
- * Full V1 dataset list covering all 52 business-owned tables from migrations 001–018
+ * Full V1 dataset list covering all business-owned tables from migrations 001–019
  * (with child tables either nested on their parent or exported flatly).
  */
 export const ALL_V1_BACKUP_DATASETS = [
@@ -323,10 +323,13 @@ export async function validateBackupBundle(
 
   // 2. Required datasets check
   const hasMetadata = isPlainObject(metadata);
+  const bundleMigrationCount = hasMetadata && typeof metadata.migrationCount === 'number'
+    ? metadata.migrationCount
+    : 0;
   const requiredList: readonly string[] = hasMetadata
     ? mode === 'live'
-      ? ALL_LIVE_BACKUP_DATASETS
-      : ALL_V1_BACKUP_DATASETS
+      ? bundleMigrationCount >= 19 ? ALL_LIVE_BACKUP_DATASETS : LEGACY_LIVE_BACKUP_DATASETS
+      : bundleMigrationCount >= 19 ? ALL_V1_BACKUP_DATASETS : LEGACY_V1_BACKUP_DATASETS
     : CORE_REQUIRED_BACKUP_DATASETS;
 
   for (const key of requiredList) {
