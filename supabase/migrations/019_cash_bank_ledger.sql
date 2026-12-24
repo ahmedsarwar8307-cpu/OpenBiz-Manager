@@ -101,6 +101,10 @@ CREATE POLICY cash_bank_movements_update ON public.cash_bank_movements FOR UPDAT
 DROP POLICY IF EXISTS cash_bank_movements_delete ON public.cash_bank_movements;
 CREATE POLICY cash_bank_movements_delete ON public.cash_bank_movements FOR DELETE USING (FALSE);
 
+-- PostgREST may read these tables, but all writes are routed through audited RPCs.
+REVOKE ALL ON TABLE public.cash_bank_accounts, public.cash_bank_movements FROM PUBLIC, anon;
+GRANT SELECT ON TABLE public.cash_bank_accounts, public.cash_bank_movements TO authenticated;
+
 CREATE OR REPLACE FUNCTION public.rpc_create_cash_bank_account(
   p_business_id UUID,
   p_name TEXT,
