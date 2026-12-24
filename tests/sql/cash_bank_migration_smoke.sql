@@ -77,4 +77,11 @@ BEGIN
   IF NOT has_table_privilege('authenticated','public.cash_bank_movements','SELECT') THEN
     RAISE EXCEPTION 'Authenticated role lacks movement SELECT privilege.';
   END IF;
+  IF has_function_privilege('anon','public.rls_auto_enable()','EXECUTE')
+     OR has_function_privilege('authenticated','public.rls_auto_enable()','EXECUTE') THEN
+    RAISE EXCEPTION 'Internal RLS event-trigger function is exposed to API roles.';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_event_trigger WHERE evtfoid='public.rls_auto_enable()'::regprocedure) THEN
+    RAISE EXCEPTION 'Internal RLS event trigger was detached during hardening.';
+  END IF;
 END $$;
