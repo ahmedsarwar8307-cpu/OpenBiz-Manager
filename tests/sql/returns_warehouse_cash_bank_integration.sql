@@ -4,6 +4,8 @@ DECLARE
   a public.cash_bank_accounts;
   a_cash public.cash_bank_accounts;
   w public.warehouses;
+  w2 public.warehouses;
+  transfer_out public.inventory_movements;
   vref public.vendor_return_cases;
   vaccept public.vendor_return_cases;
   linked public.cash_bank_movements;
@@ -37,6 +39,28 @@ BEGIN
   w := public.rpc_create_warehouse(b,'Returns Warehouse','Test fixture',true);
   PERFORM public.rpc_record_inventory_movement(b,w.id,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,
     'opening',10,DATE '2026-12-24','Initial test stock',100,'stock-opening-1');
+  w2 := public.rpc_create_warehouse(b,'Secondary Warehouse','Transfer test',false);
+  PERFORM * FROM public.rpc_transfer_inventory_between_warehouses(b,w.id,w2.id,
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,3,DATE '2026-12-24','Test warehouse transfer',100,'stock-transfer-1');
+  PERFORM * FROM public.rpc_transfer_inventory_between_warehouses(b,w.id,w2.id,
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,3,DATE '2026-12-24','Test warehouse transfer',100,'stock-transfer-1');
+  SELECT * INTO transfer_out FROM public.inventory_movements
+    WHERE business_id=b AND client_request_id='stock-transfer-1:out';
+  IF (SELECT count(*) FROM public.inventory_movements WHERE business_id=b AND transfer_group_id=transfer_out.transfer_group_id)<>2 THEN
+    RAISE EXCEPTION 'Warehouse transfer did not create exactly two linked movements.';
+  END IF;
+  PERFORM * FROM public.rpc_void_inventory_movement(b,transfer_out.id,'Reverse test transfer');
+  IF (SELECT count(*) FROM public.inventory_movements WHERE business_id=b AND transfer_group_id=transfer_out.transfer_group_id AND status='voided')<>2 THEN
+    RAISE EXCEPTION 'Voiding one transfer side did not reverse both sides.';
+  END IF;
+  SELECT coalesce(sum(CASE WHEN movement_type IN ('opening','receipt','transfer_in','adjustment_in') THEN quantity ELSE -quantity END),0)
+    INTO stock FROM public.inventory_movements WHERE business_id=b AND warehouse_id=w.id
+      AND product_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid AND status='posted';
+  IF stock<>10 THEN RAISE EXCEPTION 'Source stock was not restored after transfer reversal.'; END IF;
+  SELECT coalesce(sum(CASE WHEN movement_type IN ('opening','receipt','transfer_in','adjustment_in') THEN quantity ELSE -quantity END),0)
+    INTO stock FROM public.inventory_movements WHERE business_id=b AND warehouse_id=w2.id
+      AND product_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid AND status='posted';
+  IF stock<>0 THEN RAISE EXCEPTION 'Destination stock was not restored after transfer reversal.'; END IF;
 
   -- Vendor refusal: physical goods return to warehouse; vendor credit remains zero.
   vref := public.rpc_record_vendor_return(b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002'::uuid,
