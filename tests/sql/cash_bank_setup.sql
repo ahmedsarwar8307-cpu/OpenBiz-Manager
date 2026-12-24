@@ -74,7 +74,7 @@ FROM public.invoices i;
 
 CREATE TABLE public.purchase_bills (
   id uuid PRIMARY KEY, business_id uuid NOT NULL, document_number text NOT NULL, status text NOT NULL,
-  party_id uuid NOT NULL, issue_date date NOT NULL, due_date date, transaction_currency char(3) NOT NULL,
+  party_id uuid NOT NULL, issue_date date NOT NULL, due_date date, transaction_currency char(3) NOT NULL, exchange_rate numeric(22,8) NOT NULL DEFAULT 1,
   grand_total numeric(22,4) NOT NULL
 );
 CREATE TABLE public.vendor_payment_allocations (
