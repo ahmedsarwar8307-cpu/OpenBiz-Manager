@@ -131,6 +131,9 @@ export function calculateCustomerOrderAdjustment(
 export function resolveVendorReturnDisposition(
   input: VendorReturnDispositionInput,
 ): VendorReturnDisposition {
+  if (input.decision !== 'accepted' && input.decision !== 'refused') {
+    throw new Error('Vendor return decision must be accepted or refused.');
+  }
   const quantity = money(input.returnedQuantity, 'Returned quantity');
   const agreedCredit = money(input.agreedVendorCredit, 'Agreed vendor credit');
   if (quantity.isZero()) throw new Error('Returned quantity must be greater than zero.');
@@ -181,9 +184,15 @@ export function calculateCashAccountBalance(input: CashAccountBalanceInput): str
     if (movement.currency !== input.currency) {
       throw new Error('Cash movement currency does not match the account currency.');
     }
+    if (!Object.prototype.hasOwnProperty.call(SIGN, movement.type)) {
+      throw new Error('Cash movement type is invalid.');
+    }
+    if (movement.status !== undefined && movement.status !== 'posted' && movement.status !== 'voided') {
+      throw new Error('Cash movement status must be posted or voided.');
+    }
     const amount = money(movement.amount, 'Cash movement amount');
     if (amount.isZero()) throw new Error('Cash movement amount must be greater than zero.');
-    if ((movement.status ?? 'posted') === 'voided') continue;
+    if (movement.status === 'voided') continue;
     balance = balance.plus(amount.times(SIGN[movement.type]));
   }
   return fixed(balance);

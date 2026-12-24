@@ -53,6 +53,14 @@ describe('customer and vendor returns remain independent', () => {
     });
   });
 
+  it('rejects unknown vendor decisions at runtime', () => {
+    expect(() => resolveVendorReturnDisposition({
+      decision: 'pending' as never,
+      returnedQuantity: '1',
+      agreedVendorCredit: '100',
+    })).toThrow(/decision must be accepted or refused/i);
+  });
+
   it('rejects invalid reductions and refunds greater than received payments', () => {
     expect(() => calculateCustomerOrderAdjustment({
       originalInvoiceTotal: '100',
@@ -95,6 +103,18 @@ describe('cash and bank account ledger calculations', () => {
       accountId: 'bank-1', currency: 'PKR', openingBalance: '0',
       movements: [{ ...base, id: 'm3', currency: 'USD' }],
     })).toThrow(/currency/i);
+  });
+
+  it('rejects unknown movement types and statuses at runtime', () => {
+    const base = { id: 'm1', accountId: 'bank-1', currency: 'PKR', amount: '10' };
+    expect(() => calculateCashAccountBalance({
+      accountId: 'bank-1', currency: 'PKR', openingBalance: '0',
+      movements: [{ ...base, type: 'unexpected' as never }],
+    })).toThrow(/movement type is invalid/i);
+    expect(() => calculateCashAccountBalance({
+      accountId: 'bank-1', currency: 'PKR', openingBalance: '0',
+      movements: [{ ...base, type: 'expense' as const, status: 'pending' as never }],
+    })).toThrow(/status must be posted or voided/i);
   });
 
   it('creates equal and opposite transfer movements', () => {
