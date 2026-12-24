@@ -4,8 +4,10 @@ export interface DesktopSupabaseConfig {
   supabaseAnonKey: string;
 }
 
-export type DesktopConfigValidation =
-  | { ok: true; value: DesktopSupabaseConfig }
-  | { ok: false; error: string };
+export interface DesktopConfigValidation {
+  ok: boolean;
+  error?: string;
+  value?: DesktopSupabaseConfig;
+}
 
 export function validateDesktopConfig(input: unknown): DesktopConfigValidation;
