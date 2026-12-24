@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Decimal from 'decimal.js';
 import { ArrowLeftRight, Landmark, Plus, RefreshCw, Wallet, X } from 'lucide-react';
 import type { OpenBizRepository } from '../data/repository';
 import { CURRENCIES, formatCurrency } from '../lib/currency';
-import { calculateCashAccountBalance, type CashAccountMovement } from '../lib/returnsAndCashBank';
+import { calculateCashAccountBalance, resolveIdempotencyKey, type CashAccountMovement, type PendingIdempotencyKey } from '../lib/returnsAndCashBank';
 import type {
   BusinessWorkspaceSnapshot,
   CashBankAccount,
@@ -89,6 +89,8 @@ export const CashBankView: React.FC<CashBankViewProps> = ({ repo, snapshot }) =>
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const pendingMovementRequest = useRef<PendingIdempotencyKey | null>(null);
+  const pendingTransferRequest = useRef<PendingIdempotencyKey | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -164,7 +166,11 @@ export const CashBankView: React.FC<CashBankViewProps> = ({ repo, snapshot }) =>
     event.preventDefault();
     setBusy(true); setError(null); setNotice(null);
     try {
-      await repo.recordCashBankMovement(businessId, { ...movementForm, clientRequestId: requestId() });
+      const payload = { ...movementForm };
+      const pending = resolveIdempotencyKey(payload, pendingMovementRequest.current, requestId);
+      pendingMovementRequest.current = pending;
+      await repo.recordCashBankMovement(businessId, { ...payload, clientRequestId: pending.key });
+      pendingMovementRequest.current = null;
       setEntryMode(null);
       setMovementForm((prev) => ({ ...prev, amount: '', description: '', referenceNo: '' }));
       setNotice('Movement recorded.');
@@ -178,7 +184,11 @@ export const CashBankView: React.FC<CashBankViewProps> = ({ repo, snapshot }) =>
     event.preventDefault();
     setBusy(true); setError(null); setNotice(null);
     try {
-      await repo.transferCashBank(businessId, { ...transferForm, clientRequestId: requestId() });
+      const payload = { ...transferForm };
+      const pending = resolveIdempotencyKey(payload, pendingTransferRequest.current, requestId);
+      pendingTransferRequest.current = pending;
+      await repo.transferCashBank(businessId, { ...payload, clientRequestId: pending.key });
+      pendingTransferRequest.current = null;
       setEntryMode(null);
       setTransferForm((prev) => ({ ...prev, amount: '', referenceNo: '' }));
       setNotice('Transfer recorded as two linked movements.');
