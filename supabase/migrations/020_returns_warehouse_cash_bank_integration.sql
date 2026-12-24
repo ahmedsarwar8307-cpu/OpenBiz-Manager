@@ -279,7 +279,7 @@ AS $$
 DECLARE v_warehouse public.warehouses; v_row public.inventory_movements; v_balance numeric; v_sign integer;
 BEGIN
   IF NOT public.auth_has_business_role(p_business_id,ARRAY['owner','admin','manager','accountant']) THEN RAISE EXCEPTION 'Unauthorized to record inventory movements.'; END IF;
-  IF p_movement_type NOT IN ('opening','receipt','issue','transfer_in','transfer_out','adjustment_in','adjustment_out') THEN RAISE EXCEPTION 'Invalid inventory movement type.'; END IF;
+  IF p_movement_type NOT IN ('opening','receipt','issue','adjustment_in','adjustment_out') THEN RAISE EXCEPTION 'Invalid inventory movement type. Transfers must use the paired warehouse transfer operation.'; END IF;
   IF p_quantity IS NULL OR p_quantity<=0 OR p_unit_cost IS NULL OR p_unit_cost<0 THEN RAISE EXCEPTION 'Quantity must be positive and unit cost non-negative.'; END IF;
   IF NOT EXISTS(SELECT 1 FROM public.products WHERE business_id=p_business_id AND id=p_product_id) THEN RAISE EXCEPTION 'Product not found in this business.'; END IF;
   IF char_length(btrim(coalesce(p_reason,'')))=0 THEN RAISE EXCEPTION 'Inventory movement reason is required.'; END IF;
@@ -391,6 +391,10 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'Inventory movement not found.'; END IF;
   IF v_row.status='voided' THEN RETURN NEXT v_row; RETURN; END IF;
   IF v_row.transfer_group_id IS NOT NULL THEN
+    PERFORM 1 FROM public.warehouses
+      WHERE business_id=p_business_id AND id IN (v_row.warehouse_id,
+        (SELECT warehouse_id FROM public.inventory_movements WHERE business_id=p_business_id AND transfer_group_id=v_row.transfer_group_id AND id<>v_row.id))
+      ORDER BY id FOR UPDATE;
     SELECT * INTO v_pair FROM public.inventory_movements
       WHERE business_id=p_business_id AND transfer_group_id=v_row.transfer_group_id
         AND id<>v_row.id AND status='posted' FOR UPDATE;
@@ -414,6 +418,7 @@ BEGIN
       WHERE business_id=p_business_id AND transfer_group_id=v_row.transfer_group_id ORDER BY movement_type;
     RETURN;
   END IF;
+  PERFORM 1 FROM public.warehouses WHERE business_id=p_business_id AND id=v_row.warehouse_id FOR UPDATE;
   IF v_row.movement_type IN ('opening','receipt','adjustment_in') THEN
     SELECT coalesce(sum(CASE WHEN movement_type IN ('opening','receipt','transfer_in','adjustment_in') THEN quantity ELSE -quantity END),0)
       INTO v_balance FROM public.inventory_movements
