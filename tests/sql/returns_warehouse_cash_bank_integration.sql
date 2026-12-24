@@ -17,6 +17,9 @@ BEGIN
     ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002',b);
   INSERT INTO public.invoices(id,business_id,status) VALUES
     ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0003',b,'issued');
+  INSERT INTO public.purchase_bills(id,business_id,document_number,status,party_id,issue_date,transaction_currency,grand_total)
+  VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0020',b,'BILL-TEST-001','issued',
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002',DATE '2026-12-24','PKR',1000);
 
   adjustment := public.rpc_record_customer_order_adjustment(b,
     'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0003'::uuid,'ADJ-TEST-001',DATE '2026-12-24',
@@ -51,9 +54,12 @@ BEGIN
   -- Accepted vendor return records credit and must not add warehouse stock.
   vaccept := public.rpc_record_vendor_return(b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002'::uuid,
     'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,1,'accepted',350,DATE '2026-12-24',
-    'Vendor accepted the return',NULL,NULL,'vendor-return-accepted-1');
+    'Vendor accepted the return',NULL,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0020'::uuid,'vendor-return-accepted-1');
   IF vaccept.vendor_credit_amount<>350 OR vaccept.inventory_movement_id IS NOT NULL THEN
     RAISE EXCEPTION 'Accepted vendor return must record vendor credit without warehouse receipt.';
+  END IF;
+  IF (SELECT balance_due FROM public.v_purchase_bill_balances WHERE purchase_bill_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0020')<>650 THEN
+    RAISE EXCEPTION 'Accepted vendor credit was not applied to the purchase-bill payable.';
   END IF;
 
   -- Source-linking uses the existing payment row exactly once.
