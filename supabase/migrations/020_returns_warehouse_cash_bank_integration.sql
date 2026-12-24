@@ -172,7 +172,7 @@ CREATE OR REPLACE FUNCTION public.rpc_record_customer_order_adjustment(
   p_business_id uuid,p_invoice_id uuid,p_adjustment_number text,p_adjustment_date date,
   p_original_total numeric,p_revised_total numeric,p_customer_payments_received numeric,
   p_previous_refunds numeric,p_reason text,p_client_request_id text DEFAULT NULL
-) RETURNS public.customer_order_adjustments LANGUAGE plpgsql SECURITY DEFINER SET search_path=''
+) RETURNS public.customer_order_adjustments LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $
 DECLARE v public.customer_order_adjustments; v_net_paid numeric; v_credit numeric; v_refund numeric; v_receivable numeric;
 BEGIN
@@ -208,7 +208,7 @@ BEGIN
 END $;
 
 CREATE OR REPLACE FUNCTION public.rpc_create_warehouse(p_business_id uuid,p_name text,p_location text DEFAULT NULL,p_is_default boolean DEFAULT false)
-RETURNS public.warehouses LANGUAGE plpgsql SECURITY DEFINER SET search_path=''
+RETURNS public.warehouses LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE v public.warehouses;
 BEGIN
@@ -226,7 +226,7 @@ END $$;
 CREATE OR REPLACE FUNCTION public.rpc_record_inventory_movement(
   p_business_id uuid,p_warehouse_id uuid,p_product_id uuid,p_movement_type text,p_quantity numeric,
   p_movement_date date,p_reason text,p_unit_cost numeric DEFAULT 0,p_client_request_id text DEFAULT NULL
-) RETURNS public.inventory_movements LANGUAGE plpgsql SECURITY DEFINER SET search_path=''
+) RETURNS public.inventory_movements LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE v_warehouse public.warehouses; v_row public.inventory_movements; v_balance numeric; v_sign integer;
 BEGIN
@@ -261,7 +261,7 @@ CREATE OR REPLACE FUNCTION public.rpc_record_vendor_return(
   p_business_id uuid,p_vendor_id uuid,p_product_id uuid,p_quantity numeric,p_disposition text,
   p_vendor_credit_amount numeric,p_return_date date,p_reason text,p_warehouse_id uuid DEFAULT NULL,
   p_purchase_bill_id uuid DEFAULT NULL,p_client_request_id text DEFAULT NULL
-) RETURNS public.vendor_return_cases LANGUAGE plpgsql SECURITY DEFINER SET search_path=''
+) RETURNS public.vendor_return_cases LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE v_row public.vendor_return_cases; v_stock public.inventory_movements; v_number text;
 BEGIN
@@ -293,7 +293,7 @@ END $$;
 
 CREATE OR REPLACE FUNCTION public.rpc_link_cash_bank_source(
   p_business_id uuid,p_source_type text,p_source_id uuid,p_account_id uuid
-) RETURNS public.cash_bank_movements LANGUAGE plpgsql SECURITY DEFINER SET search_path=''
+) RETURNS public.cash_bank_movements LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE v_account public.cash_bank_accounts; v_row public.cash_bank_movements; v_amount numeric; v_date date;
   v_table text; v_amount_col text; v_date_col text; v_movement_type text; v_link public.cash_bank_source_links;
@@ -327,7 +327,7 @@ END $$;
 CREATE OR REPLACE FUNCTION public.rpc_create_cash_bank_reconciliation(
   p_business_id uuid,p_account_id uuid,p_statement_start date,p_statement_end date,
   p_opening_balance numeric,p_statement_closing_balance numeric,p_notes text DEFAULT NULL
-) RETURNS public.cash_bank_reconciliations LANGUAGE plpgsql SECURITY DEFINER SET search_path=''
+) RETURNS public.cash_bank_reconciliations LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE v public.cash_bank_reconciliations;
 BEGIN
@@ -342,7 +342,7 @@ BEGIN
 END $$;
 
 CREATE OR REPLACE FUNCTION public.rpc_match_cash_bank_reconciliation(p_business_id uuid,p_reconciliation_id uuid,p_movement_id uuid)
-RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=''
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE v public.cash_bank_reconciliations; v_m public.cash_bank_movements;
 BEGIN
@@ -357,7 +357,7 @@ BEGIN
 END $$;
 
 CREATE OR REPLACE FUNCTION public.rpc_finalize_cash_bank_reconciliation(p_business_id uuid,p_reconciliation_id uuid)
-RETURNS public.cash_bank_reconciliations LANGUAGE plpgsql SECURITY DEFINER SET search_path=''
+RETURNS public.cash_bank_reconciliations LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE v public.cash_bank_reconciliations; v_balance numeric; v_unmatched integer;
 BEGIN
