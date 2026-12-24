@@ -34,6 +34,14 @@ BEGIN
   IF (SELECT count(*) FROM public.customer_order_adjustments WHERE business_id=b AND client_request_id='customer-adjustment-1')<>1 THEN
     RAISE EXCEPTION 'Customer adjustment idempotency failed.';
   END IF;
+  failed := false;
+  BEGIN
+    PERFORM public.rpc_record_customer_order_adjustment(b,
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0003'::uuid,'ADJ-TEST-TAMPER',DATE '2026-12-24',
+      1000,700,901,0,'Tampered payment baseline','customer-adjustment-tamper');
+  EXCEPTION WHEN OTHERS THEN failed := true;
+  END;
+  IF NOT failed THEN RAISE EXCEPTION 'Customer adjustment accepted client-supplied payment totals that differ from the ledger.'; END IF;
   SELECT * INTO a FROM public.cash_bank_accounts WHERE business_id=b AND name='Main Bank';
   SELECT * INTO a_cash FROM public.cash_bank_accounts WHERE business_id=b AND name='Cash Drawer';
   w := public.rpc_create_warehouse(b,'Returns Warehouse','Test fixture',true);
