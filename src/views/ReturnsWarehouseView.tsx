@@ -5,7 +5,7 @@ import type { BusinessWorkspaceSnapshot, WorkspaceMode } from '../types/openbiz'
 
 interface Props { mode: WorkspaceMode; snapshot: BusinessWorkspaceSnapshot }
 interface NamedRow { id: string; name: string }
-interface ReturnRow { id: string; return_number: string; disposition: string; quantity: string; vendor_credit_amount: string; reason: string }
+interface ReturnRow { id: string; return_number: string; disposition: string; quantity: string; vendor_credit_amount: string; reason: string; status: string; inventory_movement_id: string | null }
 interface StockRow { id: string; warehouse_id: string; product_id: string; movement_type: string; quantity: string; movement_date: string; status: string; reason: string }
 interface AccountRow { id: string; name: string; currency: string }
 interface PurchaseBillRow { id: string; document_number: string; party_id: string; transaction_currency: string }
@@ -22,6 +22,8 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
   const [purchaseBills, setPurchaseBills] = useState<PurchaseBillRow[]>([]);
   const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
   const [returns, setReturns] = useState<ReturnRow[]>([]);
+  const [returnToReverse, setReturnToReverse] = useState('');
+  const [returnReversalReason, setReturnReversalReason] = useState('');
   const [movements, setMovements] = useState<StockRow[]>([]);
   const [movementToReverse, setMovementToReverse] = useState('');
   const [reversalReason, setReversalReason] = useState('');
@@ -82,7 +84,7 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
       sb.from('cash_bank_accounts').select('id,name,currency').eq('business_id', businessId).eq('is_active', true).order('name'),
       sb.from('purchase_bills').select('id,document_number,party_id,transaction_currency').eq('business_id', businessId).eq('status', 'issued').order('issue_date', { ascending: false }).limit(500),
       sb.from('v_invoice_balances').select('invoice_id,document_number,party_id,transaction_currency,grand_total,credit_applied,gross_paid,refunded_allocated').eq('business_id', businessId).eq('document_status', 'issued').order('issue_date', { ascending: false }).limit(500),
-      sb.from('vendor_return_cases').select('id,return_number,disposition,quantity,vendor_credit_amount,reason').eq('business_id', businessId).order('created_at', { ascending: false }).limit(100),
+      sb.from('vendor_return_cases').select('id,return_number,disposition,quantity,vendor_credit_amount,reason,status,inventory_movement_id').eq('business_id', businessId).order('created_at', { ascending: false }).limit(100),
       sb.from('inventory_movements').select('id,warehouse_id,product_id,movement_type,quantity,movement_date,status,reason').eq('business_id', businessId).order('created_at', { ascending: false }).limit(100),
       sb.from('cash_bank_reconciliations').select('id,account_id,statement_start,statement_end,status,difference').eq('business_id', businessId).order('created_at', { ascending: false }).limit(50),
     ]);
@@ -245,6 +247,10 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
           <div className="mt-3 space-y-1 text-xs">{reconciliations.slice(0,8).map(r=><div key={r.id} className="flex justify-between rounded-md bg-slate-50 px-3 py-2 dark:bg-slate-800"><span>{r.statement_start} – {r.statement_end}</span><span>{r.status} · {r.difference ?? '—'}</span></div>)}</div>
         </section>
       </div>
+      <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+        <h2 className="text-sm font-semibold">Vendor return history</h2>
+        <div className="mt-3 overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr className="border-b text-slate-500"><th className="py-2">Return</th><th>Decision</th><th>Quantity</th><th>Vendor credit</th><th>Status</th><th>Reason</th><th>Action</th></tr></thead><tbody>{returns.map(r=><tr key={r.id} className="border-b border-slate-100 dark:border-slate-800"><td className="py-2">{r.return_number}</td><td>{r.disposition}</td><td>{r.quantity}</td><td>{r.vendor_credit_amount}</td><td>{r.status}</td><td>{r.reason}</td><td>{r.status==='posted' ? (returnToReverse===r.id ? <form className="flex min-w-48 gap-1" onSubmit={(e)=>{e.preventDefault();if(returnReversalReason.trim())void runRpc('rpc_void_vendor_return_case',{p_business_id:businessId,p_return_id:r.id,p_reason:returnReversalReason.trim()},'Vendor return reversed.').then(()=>{setReturnToReverse('');setReturnReversalReason('');});}}><input className={inputClass} required value={returnReversalReason} onChange={(e)=>setReturnReversalReason(e.target.value)} placeholder="Reversal reason"/><button disabled={busy} className="text-xs text-red-600 underline">Confirm</button><button type="button" onClick={()=>setReturnToReverse('')} className="text-xs underline">Cancel</button></form> : <button type="button" disabled={busy} onClick={()=>{setReturnToReverse(r.id);setReturnReversalReason('');}} className="text-xs text-red-600 underline disabled:opacity-50">Reverse</button>) : '—'}</td></tr>)}</tbody></table></div>
+      </section>
       <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
         <h2 className="text-sm font-semibold">Recent inventory ledger</h2>
         <div className="mt-3 overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr className="border-b text-slate-500"><th className="py-2">Date</th><th>Warehouse</th><th>Product</th><th>Movement</th><th>Quantity</th><th>Status</th><th>Action</th></tr></thead><tbody>{movements.map(m=><tr key={m.id} className="border-b border-slate-100 dark:border-slate-800"><td className="py-2">{m.movement_date}</td><td>{warehouses.find(w=>w.id===m.warehouse_id)?.name ?? m.warehouse_id.slice(0,8)}</td><td>{products.find(p=>p.id===m.product_id)?.name ?? m.product_id.slice(0,8)}</td><td>{m.movement_type}</td><td>{m.quantity}</td><td>{m.status}</td><td>{m.status==='posted' ? (movementToReverse===m.id ? <form className="flex min-w-48 gap-1" onSubmit={(e)=>{e.preventDefault();if(reversalReason.trim())void runRpc('rpc_void_inventory_movement',{p_business_id:businessId,p_movement_id:m.id,p_reason:reversalReason.trim()},'Inventory movement reversed.').then(()=>{setMovementToReverse('');setReversalReason('');});}}><input className={inputClass} required value={reversalReason} onChange={(e)=>setReversalReason(e.target.value)} placeholder="Reversal reason"/><button disabled={busy} className="text-xs text-red-600 underline">Confirm</button><button type="button" onClick={()=>setMovementToReverse('')} className="text-xs underline">Cancel</button></form> : <button type="button" disabled={busy} onClick={()=>{setMovementToReverse(m.id);setReversalReason('');}} className="text-xs text-red-600 underline disabled:opacity-50">Reverse</button>) : '—'}</td></tr>)}</tbody></table></div>
