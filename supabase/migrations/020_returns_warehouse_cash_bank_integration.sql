@@ -535,6 +535,38 @@ BEGIN
   RETURN v_row;
 END $$;
 
+CREATE OR REPLACE FUNCTION public.trg_guard_linked_cash_bank_void()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $cash_void_guard$
+DECLARE v_link public.cash_bank_source_links; v_status text; v_table text; v_id_col text;
+BEGIN
+  IF OLD.status='posted' AND NEW.status='voided' THEN
+    SELECT * INTO v_link FROM public.cash_bank_source_links
+      WHERE business_id=NEW.business_id AND movement_id=NEW.id;
+    IF FOUND THEN
+      CASE v_link.source_type
+        WHEN 'customer_payment' THEN v_table:='payments';
+        WHEN 'customer_refund' THEN v_table:='payment_refunds';
+        WHEN 'vendor_payment' THEN v_table:='vendor_payments';
+        WHEN 'vendor_refund' THEN v_table:='vendor_payment_refunds';
+        WHEN 'expense' THEN v_table:='expenses';
+        ELSE RAISE EXCEPTION 'Unknown linked cash source type.';
+      END CASE;
+      EXECUTE format('SELECT status FROM public.%I WHERE business_id=$1 AND id=$2',v_table)
+        INTO v_status USING NEW.business_id,v_link.source_id;
+      IF v_status IS DISTINCT FROM 'voided' AND v_status IS DISTINCT FROM 'cancelled' THEN
+        RAISE EXCEPTION 'Void the linked source transaction in its own module; Cash & Bank follows its status automatically.';
+      END IF;
+    END IF;
+  END IF;
+  RETURN NEW;
+END $cash_void_guard$;
+
+DROP TRIGGER IF EXISTS trg_guard_linked_cash_bank_void ON public.cash_bank_movements;
+CREATE TRIGGER trg_guard_linked_cash_bank_void BEFORE UPDATE OF status ON public.cash_bank_movements
+  FOR EACH ROW EXECUTE FUNCTION public.trg_guard_linked_cash_bank_void();
+REVOKE ALL ON FUNCTION public.trg_guard_linked_cash_bank_void() FROM PUBLIC,anon,authenticated;
+
 CREATE OR REPLACE FUNCTION public.trg_sync_cash_bank_source_void()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $source_void$
