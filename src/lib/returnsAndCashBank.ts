@@ -207,3 +207,25 @@ export function createCashTransferMovements(input: CashTransferInput): [CashAcco
     { ...common, id: `${input.transferId}:in`, accountId: input.toAccountId, type: 'transfer_in' },
   ];
 }
+
+export interface PendingIdempotencyKey {
+  fingerprint: string;
+  key: string;
+}
+
+/**
+ * Reuses a key when a caller retries the exact same payload after an
+ * ambiguous network failure. A changed payload receives a fresh key.
+ */
+export function resolveIdempotencyKey(
+  payload: unknown,
+  pending: PendingIdempotencyKey | null,
+  createKey: () => string,
+): PendingIdempotencyKey {
+  const fingerprint = JSON.stringify(payload);
+  if (fingerprint === undefined) throw new Error('An idempotency key requires a serializable request payload.');
+  if (pending?.fingerprint === fingerprint) return pending;
+  const key = createKey();
+  if (!key.trim()) throw new Error('An idempotency key generator returned an empty key.');
+  return { fingerprint, key };
+}
