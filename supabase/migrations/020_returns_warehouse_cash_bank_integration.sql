@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS public.customer_order_adjustments (
   cash_refund_due numeric(22,4) NOT NULL CHECK (cash_refund_due >= 0),
   remaining_receivable numeric(22,4) NOT NULL CHECK (remaining_receivable >= 0),
   reason text NOT NULL CHECK (char_length(btrim(reason)) BETWEEN 1 AND 500),
+  client_request_id text,
   status text NOT NULL DEFAULT 'posted' CHECK (status IN ('posted','voided')),
   created_by uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -66,6 +67,8 @@ CREATE TABLE IF NOT EXISTS public.customer_order_adjustments (
 );
 CREATE INDEX IF NOT EXISTS idx_customer_order_adjustments_invoice
   ON public.customer_order_adjustments(business_id,invoice_id,adjustment_date DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_customer_order_adjustment_request
+  ON public.customer_order_adjustments(business_id,client_request_id) WHERE client_request_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS public.vendor_return_cases (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -164,6 +167,46 @@ BEGIN
   END LOOP;
 END $$;
 
+
+CREATE OR REPLACE FUNCTION public.rpc_record_customer_order_adjustment(
+  p_business_id uuid,p_invoice_id uuid,p_adjustment_number text,p_adjustment_date date,
+  p_original_total numeric,p_revised_total numeric,p_customer_payments_received numeric,
+  p_previous_refunds numeric,p_reason text,p_client_request_id text DEFAULT NULL
+) RETURNS public.customer_order_adjustments LANGUAGE plpgsql SECURITY DEFINER SET search_path=''
+AS $
+DECLARE v public.customer_order_adjustments; v_net_paid numeric; v_credit numeric; v_refund numeric; v_receivable numeric;
+BEGIN
+  IF NOT public.auth_has_business_role(p_business_id,ARRAY['owner','admin','manager','accountant']) THEN RAISE EXCEPTION 'Unauthorized to adjust customer orders.'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.invoices WHERE business_id=p_business_id AND id=p_invoice_id AND status='issued') THEN
+    RAISE EXCEPTION 'Issued invoice not found in this business.';
+  END IF;
+  IF p_original_total IS NULL OR p_revised_total IS NULL OR p_original_total<0 OR p_revised_total<0 OR p_revised_total>p_original_total THEN
+    RAISE EXCEPTION 'Revised invoice total must be between zero and the original total.';
+  END IF;
+  IF p_customer_payments_received IS NULL OR p_previous_refunds IS NULL OR p_customer_payments_received<0 OR p_previous_refunds<0
+     OR p_previous_refunds>p_customer_payments_received THEN RAISE EXCEPTION 'Invalid customer payment/refund totals.'; END IF;
+  IF char_length(btrim(coalesce(p_reason,'')))=0 OR char_length(btrim(coalesce(p_adjustment_number,'')))=0 THEN
+    RAISE EXCEPTION 'Adjustment number and reason are required.';
+  END IF;
+  IF p_client_request_id IS NOT NULL THEN
+    SELECT * INTO v FROM public.customer_order_adjustments WHERE business_id=p_business_id AND client_request_id=p_client_request_id;
+    IF FOUND THEN RETURN v; END IF;
+  END IF;
+  v_net_paid:=p_customer_payments_received-p_previous_refunds;
+  v_credit:=p_original_total-p_revised_total;
+  v_refund:=greatest(v_net_paid-p_revised_total,0);
+  v_receivable:=greatest(p_revised_total-v_net_paid,0);
+  INSERT INTO public.customer_order_adjustments(business_id,invoice_id,adjustment_number,adjustment_date,
+    original_total,revised_total,customer_credit_amount,cash_refund_due,remaining_receivable,reason,client_request_id,created_by)
+  VALUES(p_business_id,p_invoice_id,btrim(p_adjustment_number),coalesce(p_adjustment_date,current_date),
+    p_original_total,p_revised_total,v_credit,v_refund,v_receivable,btrim(p_reason),p_client_request_id,auth.uid())
+  RETURNING * INTO v;
+  INSERT INTO public.audit_logs(business_id,actor_user_id,action,entity_type,entity_id,after_json)
+  VALUES(p_business_id,auth.uid(),'record_customer_order_adjustment','customer_order_adjustments',v.id,
+    jsonb_build_object('invoice_id',p_invoice_id,'revised_total',p_revised_total,'customer_credit',v_credit,'cash_refund_due',v_refund));
+  RETURN v;
+END $;
+
 CREATE OR REPLACE FUNCTION public.rpc_create_warehouse(p_business_id uuid,p_name text,p_location text DEFAULT NULL,p_is_default boolean DEFAULT false)
 RETURNS public.warehouses LANGUAGE plpgsql SECURITY DEFINER SET search_path=''
 AS $$
@@ -190,6 +233,7 @@ BEGIN
   IF NOT public.auth_has_business_role(p_business_id,ARRAY['owner','admin','manager','accountant']) THEN RAISE EXCEPTION 'Unauthorized to record inventory movements.'; END IF;
   IF p_movement_type NOT IN ('opening','receipt','issue','transfer_in','transfer_out','adjustment_in','adjustment_out') THEN RAISE EXCEPTION 'Invalid inventory movement type.'; END IF;
   IF p_quantity IS NULL OR p_quantity<=0 OR p_unit_cost IS NULL OR p_unit_cost<0 THEN RAISE EXCEPTION 'Quantity must be positive and unit cost non-negative.'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.products WHERE business_id=p_business_id AND id=p_product_id) THEN RAISE EXCEPTION 'Product not found in this business.'; END IF;
   IF char_length(btrim(coalesce(p_reason,'')))=0 THEN RAISE EXCEPTION 'Inventory movement reason is required.'; END IF;
   IF p_client_request_id IS NOT NULL THEN
     SELECT * INTO v_row FROM public.inventory_movements WHERE business_id=p_business_id AND client_request_id=p_client_request_id;
@@ -223,6 +267,8 @@ DECLARE v_row public.vendor_return_cases; v_stock public.inventory_movements; v_
 BEGIN
   IF NOT public.auth_has_business_role(p_business_id,ARRAY['owner','admin','manager','accountant']) THEN RAISE EXCEPTION 'Unauthorized to record vendor returns.'; END IF;
   IF p_disposition NOT IN ('accepted','refused') THEN RAISE EXCEPTION 'Vendor decision must be accepted or refused.'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.parties WHERE business_id=p_business_id AND id=p_vendor_id) THEN RAISE EXCEPTION 'Vendor not found in this business.'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.products WHERE business_id=p_business_id AND id=p_product_id) THEN RAISE EXCEPTION 'Product not found in this business.'; END IF;
   IF p_quantity IS NULL OR p_quantity<=0 OR p_vendor_credit_amount IS NULL OR p_vendor_credit_amount<0 THEN RAISE EXCEPTION 'Return quantity must be positive and credit non-negative.'; END IF;
   IF char_length(btrim(coalesce(p_reason,'')))=0 THEN RAISE EXCEPTION 'Vendor return reason is required.'; END IF;
   IF p_disposition='refused' AND (p_warehouse_id IS NULL OR p_vendor_credit_amount<>0) THEN RAISE EXCEPTION 'A refused return must go to a warehouse and cannot change the vendor ledger.'; END IF;
@@ -336,6 +382,7 @@ BEGIN
   RETURN v;
 END $$;
 
+REVOKE ALL ON FUNCTION public.rpc_record_customer_order_adjustment(uuid,uuid,text,date,numeric,numeric,numeric,numeric,text,text) FROM PUBLIC,anon;
 REVOKE ALL ON FUNCTION public.rpc_create_warehouse(uuid,text,text,boolean) FROM PUBLIC,anon;
 REVOKE ALL ON FUNCTION public.rpc_record_inventory_movement(uuid,uuid,uuid,text,numeric,date,text,numeric,text) FROM PUBLIC,anon;
 REVOKE ALL ON FUNCTION public.rpc_record_vendor_return(uuid,uuid,uuid,numeric,text,numeric,date,text,uuid,uuid,text) FROM PUBLIC,anon;
@@ -343,6 +390,7 @@ REVOKE ALL ON FUNCTION public.rpc_link_cash_bank_source(uuid,text,uuid,uuid) FRO
 REVOKE ALL ON FUNCTION public.rpc_create_cash_bank_reconciliation(uuid,uuid,date,date,numeric,numeric,text) FROM PUBLIC,anon;
 REVOKE ALL ON FUNCTION public.rpc_match_cash_bank_reconciliation(uuid,uuid,uuid) FROM PUBLIC,anon;
 REVOKE ALL ON FUNCTION public.rpc_finalize_cash_bank_reconciliation(uuid,uuid) FROM PUBLIC,anon;
+GRANT EXECUTE ON FUNCTION public.rpc_record_customer_order_adjustment(uuid,uuid,text,date,numeric,numeric,numeric,numeric,text,text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_create_warehouse(uuid,text,text,boolean) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_record_inventory_movement(uuid,uuid,uuid,text,numeric,date,text,numeric,text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_record_vendor_return(uuid,uuid,uuid,numeric,text,numeric,date,text,uuid,uuid,text) TO authenticated;
