@@ -5810,7 +5810,6 @@ export const demoStore = {
     }
     const account = state.cashBankAccounts.find((item) => item.id === input.accountId && item.businessId === businessId && item.isActive);
     if (!account) throw new Error('Active account not found in this business.');
-    if (input.movementType === 'transfer_in' || input.movementType === 'transfer_out') throw new Error('Use the transfer action for account transfers.');
     const amount = new Decimal(input.amount);
     if (!amount.isFinite() || amount.lte(0)) throw new Error('Amount must be greater than zero.');
     const description = input.description.trim();
