@@ -101,12 +101,23 @@ async function startLocalServer() {
 }
 
 function attachNavigationGuards(window, allowedUrl) {
+  const allowLocalFile = allowedUrl === 'file://';
+  const allowedOrigin = allowLocalFile ? null : new URL(allowedUrl).origin;
+
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
     return { action: 'deny' };
   });
   window.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith(allowedUrl)) {
+    let allowed = false;
+    try {
+      allowed = allowLocalFile
+        ? url.startsWith('file://')
+        : new URL(url).origin === allowedOrigin;
+    } catch {
+      allowed = false;
+    }
+    if (!allowed) {
       event.preventDefault();
       if (/^https:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
     }
