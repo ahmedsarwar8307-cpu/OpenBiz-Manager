@@ -29,6 +29,20 @@ function validateDesktopConfig(input) {
   if (parsed.username || parsed.password || parsed.search || parsed.hash || (parsed.pathname !== '/' && parsed.pathname !== '')) {
     return { ok: false, error: 'Enter only the Supabase project origin, without credentials, paths, query strings, or fragments.' };
   }
+  if (/^sb_secret_/i.test(supabaseAnonKey)) {
+    return { ok: false, error: 'Supabase secret/service-role keys are not allowed. Use the public publishable/anon key.' };
+  }
+  const jwtParts = supabaseAnonKey.split('.');
+  if (jwtParts.length === 3) {
+    try {
+      const jwtPayload = JSON.parse(Buffer.from(jwtParts[1], 'base64url').toString('utf8'));
+      if (jwtPayload.role === 'service_role') {
+        return { ok: false, error: 'A service-role JWT is not allowed. Use the public anon key.' };
+      }
+    } catch {
+      // Non-JWT public keys are validated by their URL/key pairing and length below.
+    }
+  }
   if (supabaseAnonKey.length < 20) {
     return { ok: false, error: 'The Supabase publishable/anon key appears too short. Check the key in Supabase API settings.' };
   }
