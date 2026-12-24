@@ -44,6 +44,13 @@ BEGIN
     'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,3,DATE '2026-12-24','Test warehouse transfer',100,'stock-transfer-1');
   PERFORM * FROM public.rpc_transfer_inventory_between_warehouses(b,w.id,w2.id,
     'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,3,DATE '2026-12-24','Test warehouse transfer',100,'stock-transfer-1');
+  failed := false;
+  BEGIN
+    PERFORM * FROM public.rpc_transfer_inventory_between_warehouses(b,w.id,w2.id,
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,4,DATE '2026-12-24','Test warehouse transfer',100,'stock-transfer-1');
+  EXCEPTION WHEN OTHERS THEN failed := true;
+  END;
+  IF NOT failed THEN RAISE EXCEPTION 'Changed warehouse transfer retry payload was accepted.'; END IF;
   SELECT * INTO transfer_out FROM public.inventory_movements
     WHERE business_id=b AND client_request_id='stock-transfer-1:out';
   IF (SELECT count(*) FROM public.inventory_movements WHERE business_id=b AND transfer_group_id=transfer_out.transfer_group_id)<>2 THEN
@@ -85,6 +92,17 @@ BEGIN
   IF vaccept.vendor_credit_amount<>350 OR vaccept.inventory_movement_id IS NOT NULL THEN
     RAISE EXCEPTION 'Accepted vendor return must record vendor credit without warehouse receipt.';
   END IF;
+  PERFORM public.rpc_record_vendor_return(b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002'::uuid,
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,1,'accepted',350,DATE '2026-12-24',
+    'Vendor accepted the return',NULL,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0020'::uuid,'vendor-return-accepted-1');
+  failed := false;
+  BEGIN
+    PERFORM public.rpc_record_vendor_return(b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002'::uuid,
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,1,'accepted',351,DATE '2026-12-24',
+      'Vendor accepted the return',NULL,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0020'::uuid,'vendor-return-accepted-1');
+  EXCEPTION WHEN OTHERS THEN failed := true;
+  END;
+  IF NOT failed THEN RAISE EXCEPTION 'Changed vendor return retry payload was accepted.'; END IF;
   IF (SELECT balance_due FROM public.v_purchase_bill_balances WHERE purchase_bill_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0020')<>650 THEN
     RAISE EXCEPTION 'Accepted vendor credit was not applied to the purchase-bill payable.';
   END IF;
@@ -102,6 +120,13 @@ BEGIN
   IF (SELECT count(*) FROM public.cash_bank_source_links WHERE business_id=b AND source_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0010')<>1 THEN
     RAISE EXCEPTION 'Duplicate cash source link was created.';
   END IF;
+  failed := false;
+  BEGIN
+    PERFORM public.rpc_link_cash_bank_source(b,'customer_payment',
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0010'::uuid,a_cash.id);
+  EXCEPTION WHEN OTHERS THEN failed := true;
+  END;
+  IF NOT failed THEN RAISE EXCEPTION 'Existing source link was silently moved to another cash account.'; END IF;
 
   INSERT INTO public.payment_refunds(id,business_id,amount,refund_date)
   VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0011',b,25,DATE '2026-12-24');
