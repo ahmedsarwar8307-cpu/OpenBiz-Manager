@@ -42,7 +42,7 @@ The owner approved all nine workstreams: Live application/database audit; custom
 3. Design a unified stock movement ledger and return workflows that keep customer refunds, vendor settlement and warehouse receipt independent.
 4. Design the Cash & Bank ledger as a separate account/transaction layer linked to existing financial events without double counting.
 5. Audit all existing financial flows and test calculation invariants and immutable-history behavior.
-6. Adapt the web deployment architecture for Vercel or a commercially suitable alternative; do not create a public production deployment until plan compliance, security, environment configuration and release checks are confirmed.
+6. Prepare a commercially suitable hosting path; Netlify Server API-only mode is now implemented and tested, but Early Access, credit limits and real staging behavior remain release gates. Do not create a public production deployment until plan compliance, security, environment configuration and release checks are confirmed.
 7. Re-run CI, Playwright, installer packaging, and authenticated Live UI tests; document all limitations.
 
 ## Verification limitations
@@ -57,9 +57,10 @@ The Supabase administrative SQL connection can inspect production schema and dat
 - All three application Storage buckets are private. Four tenant-aware policies exist on `storage.objects` for SELECT, INSERT, UPDATE, and DELETE; their path convention uses the business UUID as the first path segment. This still needs authenticated cross-tenant tests.
 - The current backup export endpoint pages and validates the 52 business-owned relational datasets and emits a Storage **manifest**. It does not include the actual bytes of Storage objects in the JSON bundle. The app allows Demo restore only; Live restore is explicitly delegated to the CLI/runbook scripts. A complete disaster-recovery proof must therefore include PostgreSQL dump/restore and actual Storage object backup/restore, not just JSON checksum verification.
 - Production business currently has one active membership and existing purchase/vendor-payment/expense records. There are no issued invoices or customer payments in the current Live dataset, so realistic customer refund/cancellation end-to-end testing cannot be done using existing production records.
-- Latest baseline GitHub Actions runs for commit `0e4473a` both completed successfully: Linux CI run #41 and Windows Desktop Verification run #31. No new application code has been changed yet; the audit/design documentation is committed only to the workstream branch.
+- The initial baseline commit `0e4473a` was superseded by implementation work on `workstreams/live-audit-returns-cashbank-web`. The branch now includes migration `019_cash_bank_ledger.sql`, Demo and Live repository adapters, Cash & Bank UI, retry-safe idempotency, a Netlify Server API-only entrypoint, and focused tests. Latest verified head at this update: `1c15fc5`. Linux CI, SQL migration integration, and Windows desktop verification all passed, including packaged-app launch smoke test. These changes remain in draft PR #6 and are not merged or applied to production.
 
 ## Cost and environment gates
 
 - Supabase development branches are available through the connected Supabase project, but the quoted branch compute charge is **$0.01344/hour** (approximately $0.32/day while running). Do not create one without explicit cost approval.
-- Vercel Hobby is the connected account's current plan and is restricted to personal/non-commercial use by Vercel's terms. OpenBiz's real business workspace cannot be publicly hosted on Hobby. Vercel Pro is listed at $20/month; no upgrade or paid resource has been authorized.
+- Vercel Hobby is the connected account's current plan and is restricted to personal/non-commercial use by Vercel's terms. OpenBiz's real business workspace cannot be publicly hosted on Hobby. Vercel Pro is paid and not authorized.
+- Netlify Free is verified as permitting commercial use, with 300 monthly credits and a hard pause at the limit. Netlify Server is Early Access; a 1 GB instance consumes 3 credits/GB-hour for new accounts created after 2026-12-16. No account is connected and no public site exists. See `docs/FREE_TIER_RELEASE_AUDIT.md` for the verified deployment gate.
