@@ -30,7 +30,7 @@ test('Cash & Bank UI creates accounts, posts movements, transfers and voids both
   await expect(page.getByText(/6,500\.00/)).toBeVisible();
 
   await page.getByRole('button', { name: 'Transfer', exact: true }).click();
-  await page.getByLabel('From', { exact: true }).selectOption({ label: /Playwright Petty Cash/ });
+  await page.getByLabel('From', { exact: true }).selectOption({ label: 'Playwright Petty Cash · PKR' });
   await page.getByLabel('To', { exact: true }).selectOption({ label: 'Main Bank Account · PKR' });
   await page.getByLabel('Amount', { exact: true }).fill('500');
   await page.getByLabel('Description', { exact: true }).fill('Petty cash bank transfer');
