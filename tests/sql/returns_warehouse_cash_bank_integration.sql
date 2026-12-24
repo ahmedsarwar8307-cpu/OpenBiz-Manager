@@ -184,6 +184,12 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN failed := true;
   END;
   IF NOT failed THEN RAISE EXCEPTION 'Overlapping bank reconciliation period was accepted.'; END IF;
+  UPDATE public.expenses SET status='voided' WHERE business_id=b AND id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0014';
+  IF (SELECT m.status FROM public.cash_bank_movements m JOIN public.cash_bank_source_links l
+      ON l.business_id=m.business_id AND l.movement_id=m.id
+      WHERE l.business_id=b AND l.source_type='expense' AND l.source_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0014')<>'voided' THEN
+    RAISE EXCEPTION 'Voiding a source expense did not void its linked Cash & Bank movement.';
+  END IF;
 
   IF has_table_privilege('authenticated','public.inventory_movements','INSERT')
      OR has_table_privilege('authenticated','public.vendor_return_cases','INSERT')
