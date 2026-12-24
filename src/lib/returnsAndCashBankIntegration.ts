@@ -107,7 +107,7 @@ export interface LinkedCashMovement extends CashSourceTransaction {
 export function createLinkedCashMovement(source: CashSourceTransaction): LinkedCashMovement {
   if (!source.businessId || !source.sourceId || !source.accountId) throw new Error('Business, source and account IDs are required.');
   if (!/^[A-Z]{3}$/.test(source.currency)) throw new Error('A valid ISO currency code is required.');
-  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(source.transactionDate) || Number.isNaN(Date.parse(source.transactionDate))) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(source.transactionDate) || Number.isNaN(Date.parse(source.transactionDate))) {
     throw new Error('Transaction date must be a valid YYYY-MM-DD date.');
   }
   const amount = positive(source.amount, 'Source amount');
