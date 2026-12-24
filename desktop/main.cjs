@@ -101,7 +101,8 @@ async function startLocalServer() {
 }
 
 function attachNavigationGuards(window, allowedUrl) {
-  const allowLocalFile = allowedUrl === 'file://';
+  const allowLocalFile = allowedUrl.startsWith('file://');
+  const allowedFileUrl = allowLocalFile ? new URL(allowedUrl).href : null;
   const allowedOrigin = allowLocalFile ? null : new URL(allowedUrl).origin;
 
   window.webContents.setWindowOpenHandler(({ url }) => {
@@ -112,7 +113,7 @@ function attachNavigationGuards(window, allowedUrl) {
     let allowed = false;
     try {
       allowed = allowLocalFile
-        ? url.startsWith('file://')
+        ? new URL(url).href === allowedFileUrl
         : new URL(url).origin === allowedOrigin;
     } catch {
       allowed = false;
@@ -199,7 +200,7 @@ async function createSetupWindow() {
   });
 
   const setupPath = path.join(__dirname, 'setup.html');
-  attachNavigationGuards(setupWindow, 'file://');
+  attachNavigationGuards(setupWindow, pathToFileURL(setupPath).href);
   setupWindow.once('ready-to-show', () => setupWindow && setupWindow.show());
   setupWindow.on('closed', () => { setupWindow = null; });
   await setupWindow.loadFile(setupPath);
