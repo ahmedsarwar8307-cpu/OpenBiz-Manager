@@ -21,6 +21,7 @@ BEGIN
   IF (SELECT count(*) FROM public.vendor_return_cases WHERE status='voided') <> 2 THEN RAISE EXCEPTION 'Restored vendor return reversal status mismatch.'; END IF;
   IF (SELECT count(*) FROM public.vendor_return_cases) <> 2 THEN RAISE EXCEPTION 'Restored vendor return count mismatch.'; END IF;
   IF (SELECT count(*) FROM public.customer_order_adjustments) <> 1 THEN RAISE EXCEPTION 'Restored customer adjustment count mismatch.'; END IF;
+  IF (SELECT count(*) FROM public.customer_order_adjustments WHERE status='voided') <> 1 THEN RAISE EXCEPTION 'Restored customer adjustment reversal status mismatch.'; END IF;
   IF (SELECT count(*) FROM public.cash_bank_source_links) <> 6 THEN RAISE EXCEPTION 'Restored source link count mismatch.'; END IF;
   IF (SELECT count(*) FROM public.cash_bank_reconciliations WHERE status='reconciled') <> 1 THEN RAISE EXCEPTION 'Restored reconciliation count mismatch.'; END IF;
   IF (SELECT count(*) FROM public.cash_bank_reconciliation_items) <> 1 THEN RAISE EXCEPTION 'Restored reconciliation item count mismatch.'; END IF;
