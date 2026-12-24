@@ -1,0 +1,245 @@
+'use strict';
+
+const { app, BrowserWindow, Menu, ipcMain, shell, dialog } = require('electron');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { validateDesktopConfig } = require('./config.cjs');
+
+const isSmokeTest = process.argv.includes('--smoke-test');
+const configPath = () => path.join(app.getPath('userData'), 'config.json');
+let desktopConfig = { configured: false, supabaseUrl: '', supabaseAnonKey: '' };
+let mainWindow = null;
+let setupWindow = null;
+let httpServer = null;
+let appOrigin = '';
+
+if (!app.requestSingleInstanceLock() && !isSmokeTest) {
+  app.quit();
+}
+
+async function readConfig() {
+  try {
+    const parsed = JSON.parse(await fs.readFile(configPath(), 'utf8'));
+    const result = validateDesktopConfig(parsed);
+    return result.ok && parsed.configured === true ? result.value : { configured: false, supabaseUrl: '', supabaseAnonKey: '' };
+  } catch {
+    return { configured: false, supabaseUrl: '', supabaseAnonKey: '' };
+  }
+}
+
+async function writeConfig(value) {
+  await fs.mkdir(app.getPath('userData'), { recursive: true });
+  const target = configPath();
+  const temporary = target + '.tmp';
+  await fs.writeFile(temporary, JSON.stringify(value, null, 2), { encoding: 'utf8', mode: 0o600 });
+  await fs.rename(temporary, target);
+}
+
+ipcMain.on('openbiz:get-config', (event) => {
+  event.returnValue = desktopConfig;
+});
+
+ipcMain.handle('openbiz:get-config-async', async () => desktopConfig);
+
+ipcMain.handle('openbiz:save-config', async (_event, input) => {
+  const result = validateDesktopConfig(input);
+  if (!result.ok) return result;
+
+  try {
+    desktopConfig = result.value;
+    await writeConfig(desktopConfig);
+    setTimeout(async () => {
+      try {
+        if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close();
+        setupWindow = null;
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.reload();
+        } else {
+          await createMainWindow();
+        }
+      } catch (error) {
+        dialog.showErrorBox('OpenBiz Manager', error instanceof Error ? error.message : String(error));
+      }
+    }, 120);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : 'Unable to save configuration.' };
+  }
+});
+
+async function startLocalServer() {
+  if (httpServer) return;
+  process.env.NODE_ENV = 'production';
+  process.env.OPENBIZ_DESKTOP_MAIN = 'true';
+  process.env.OPENBIZ_DIST_DIR = path.join(app.getAppPath(), 'dist');
+  process.env.VITE_SUPABASE_URL = desktopConfig.supabaseUrl || '';
+  process.env.VITE_SUPABASE_ANON_KEY = desktopConfig.supabaseAnonKey || '';
+
+  const bundlePath = path.join(app.getAppPath(), 'desktop-server.mjs');
+  const serverModule = await import(pathToFileURL(bundlePath).href);
+  const expressApp = await serverModule.createServer();
+
+  httpServer = expressApp.listen(0, '127.0.0.1');
+  await new Promise((resolve, reject) => {
+    httpServer.once('listening', resolve);
+    httpServer.once('error', reject);
+  });
+  const address = httpServer.address();
+  if (!address || typeof address === 'string') throw new Error('Could not determine the local application port.');
+  appOrigin = 'http://127.0.0.1:' + address.port;
+}
+
+function attachNavigationGuards(window, allowedUrl) {
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
+    return { action: 'deny' };
+  });
+  window.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith(allowedUrl)) {
+      event.preventDefault();
+      if (/^https:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
+    }
+  });
+}
+
+function installMenu() {
+  const menu = Menu.buildFromTemplate([
+    {
+      label: 'OpenBiz',
+      submenu: [
+        { label: 'Configure Supabase connection…', click: () => createSetupWindow() },
+        { type: 'separator' },
+        { role: 'quit', label: 'Exit OpenBiz Manager' },
+      ],
+    },
+    { role: 'editMenu' },
+    { role: 'viewMenu' },
+    { role: 'windowMenu' },
+  ]);
+  Menu.setApplicationMenu(menu);
+}
+
+async function createMainWindow() {
+  await startLocalServer();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.focus();
+    return;
+  }
+
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 940,
+    minWidth: 1024,
+    minHeight: 700,
+    show: false,
+    backgroundColor: '#f8fafc',
+    autoHideMenuBar: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+    },
+  });
+
+  attachNavigationGuards(mainWindow, appOrigin);
+  mainWindow.once('ready-to-show', () => mainWindow && mainWindow.show());
+  mainWindow.on('closed', () => { mainWindow = null; });
+  await mainWindow.loadURL(appOrigin);
+  installMenu();
+}
+
+async function createSetupWindow() {
+  if (setupWindow && !setupWindow.isDestroyed()) {
+    setupWindow.focus();
+    return;
+  }
+
+  setupWindow = new BrowserWindow({
+    width: 660,
+    height: 800,
+    minWidth: 560,
+    minHeight: 680,
+    resizable: true,
+    show: false,
+    backgroundColor: '#f4f6f9',
+    autoHideMenuBar: true,
+    parent: mainWindow || undefined,
+    modal: Boolean(mainWindow),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+    },
+  });
+
+  const setupPath = path.join(__dirname, 'setup.html');
+  attachNavigationGuards(setupWindow, 'file://' + setupPath);
+  setupWindow.once('ready-to-show', () => setupWindow && setupWindow.show());
+  setupWindow.on('closed', () => { setupWindow = null; });
+  await setupWindow.loadFile(setupPath);
+}
+
+async function runPackagedSmokeTest() {
+  desktopConfig = { configured: true, supabaseUrl: '', supabaseAnonKey: '' };
+  await startLocalServer();
+
+  const healthResponse = await fetch(appOrigin + '/api/health');
+  if (!healthResponse.ok) throw new Error('Packaged health endpoint returned HTTP ' + healthResponse.status);
+  const health = await healthResponse.json();
+  if (health.ok !== true || health.service !== 'openbiz-manager') {
+    throw new Error('Packaged health endpoint returned an unexpected payload.');
+  }
+
+  const pageResponse = await fetch(appOrigin + '/');
+  if (!pageResponse.ok) throw new Error('Packaged application page returned HTTP ' + pageResponse.status);
+  const html = await pageResponse.text();
+  if (!html.includes('OpenBiz Manager') || !html.includes('id="root"')) {
+    throw new Error('Packaged application HTML is missing the expected React entry point.');
+  }
+
+  await new Promise((resolve, reject) => httpServer.close((error) => error ? reject(error) : resolve()));
+  httpServer = null;
+  console.log('OPENBIZ_DESKTOP_SMOKE_TEST_PASS: health endpoint and packaged React app served successfully.');
+  app.quit();
+}
+
+app.whenReady().then(async () => {
+  try {
+    if (isSmokeTest) {
+      await runPackagedSmokeTest();
+      return;
+    }
+
+    desktopConfig = await readConfig();
+    if (desktopConfig.configured) await createMainWindow();
+    else await createSetupWindow();
+
+    app.on('activate', async () => {
+      if (mainWindow || setupWindow) return;
+      desktopConfig = await readConfig();
+      if (desktopConfig.configured) await createMainWindow();
+      else await createSetupWindow();
+    });
+  } catch (error) {
+    console.error('OpenBiz Manager startup failed:', error);
+    dialog.showErrorBox('OpenBiz Manager could not start', error instanceof Error ? error.message : String(error));
+    app.quit();
+  }
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('before-quit', () => {
+  if (httpServer) {
+    const server = httpServer;
+    httpServer = null;
+    server.close();
+  }
+});
