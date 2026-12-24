@@ -11,6 +11,7 @@ interface AccountRow { id: string; name: string; currency: string }
 interface PurchaseBillRow { id: string; document_number: string; party_id: string; transaction_currency: string }
 interface InvoiceRow { invoice_id: string; document_number: string; party_id: string | null; transaction_currency: string; grand_total: string; credit_applied: string; gross_paid: string; refunded_allocated: string }
 interface ReconciliationRow { id: string; account_id: string; statement_start: string; statement_end: string; status: string; difference: string | null }
+interface AdjustmentRow { id: string; adjustment_number: string; invoice_id: string; original_total: string; revised_total: string; customer_credit_amount: string; cash_refund_due: string; status: string; reason: string }
 
 const inputClass = 'w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950';
 
@@ -21,6 +22,9 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [purchaseBills, setPurchaseBills] = useState<PurchaseBillRow[]>([]);
   const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
+  const [adjustments, setAdjustments] = useState<AdjustmentRow[]>([]);
+  const [adjustmentToReverse, setAdjustmentToReverse] = useState('');
+  const [adjustmentReversalReason, setAdjustmentReversalReason] = useState('');
   const [returns, setReturns] = useState<ReturnRow[]>([]);
   const [returnToReverse, setReturnToReverse] = useState('');
   const [returnReversalReason, setReturnReversalReason] = useState('');
@@ -77,13 +81,14 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
   const load = useCallback(async () => {
     const sb = getSupabaseClient();
     if (!sb) { setError('Supabase is not configured. Configure Live workspace credentials to use this module.'); return; }
-    const [wh, pr, roles, ac, pb, iv, vr, im, rc] = await Promise.all([
+    const [wh, pr, roles, ac, pb, iv, ad, vr, im, rc] = await Promise.all([
       sb.from('warehouses').select('id,name').eq('business_id', businessId).eq('is_active', true).order('name'),
       sb.from('products').select('id,name').eq('business_id', businessId).is('deleted_at', null).order('name').limit(500),
       sb.from('party_roles').select('party_id').eq('business_id', businessId).eq('role', 'vendor'),
       sb.from('cash_bank_accounts').select('id,name,currency').eq('business_id', businessId).eq('is_active', true).order('name'),
       sb.from('purchase_bills').select('id,document_number,party_id,transaction_currency').eq('business_id', businessId).eq('status', 'issued').order('issue_date', { ascending: false }).limit(500),
       sb.from('v_invoice_balances').select('invoice_id,document_number,party_id,transaction_currency,grand_total,credit_applied,gross_paid,refunded_allocated').eq('business_id', businessId).eq('document_status', 'issued').order('issue_date', { ascending: false }).limit(500),
+      sb.from('customer_order_adjustments').select('id,adjustment_number,invoice_id,original_total,revised_total,customer_credit_amount,cash_refund_due,status,reason').eq('business_id', businessId).order('adjustment_date', { ascending: false }).limit(100),
       sb.from('vendor_return_cases').select('id,return_number,disposition,quantity,vendor_credit_amount,reason,status,inventory_movement_id').eq('business_id', businessId).order('created_at', { ascending: false }).limit(100),
       sb.from('inventory_movements').select('id,warehouse_id,product_id,movement_type,quantity,movement_date,status,reason').eq('business_id', businessId).order('created_at', { ascending: false }).limit(100),
       sb.from('cash_bank_reconciliations').select('id,account_id,statement_start,statement_end,status,difference').eq('business_id', businessId).order('created_at', { ascending: false }).limit(50),
@@ -96,7 +101,7 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
       vendorRows = (pa.data ?? []) as Array<{ id: string; display_name: string }>;
       vendorError = pa.error;
     }
-    const firstError = [wh.error, pr.error, roles.error, vendorError, ac.error, pb.error, iv.error, vr.error, im.error, rc.error].find(Boolean);
+    const firstError = [wh.error, pr.error, roles.error, vendorError, ac.error, pb.error, iv.error, ad.error, vr.error, im.error, rc.error].find(Boolean);
     if (firstError) throw new Error(firstError.message);
     setWarehouses((wh.data ?? []) as NamedRow[]);
     setProducts((pr.data ?? []) as NamedRow[]);
@@ -104,6 +109,7 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
     setAccounts((ac.data ?? []) as AccountRow[]);
     setPurchaseBills((pb.data ?? []) as PurchaseBillRow[]);
     setInvoices((iv.data ?? []) as InvoiceRow[]);
+    setAdjustments((ad.data ?? []) as AdjustmentRow[]);
     setReturns((vr.data ?? []) as ReturnRow[]);
     setMovements((im.data ?? []) as StockRow[]);
     setReconciliations((rc.data ?? []) as ReconciliationRow[]);
@@ -219,6 +225,10 @@ export const ReturnsWarehouseView: React.FC<Props> = ({ mode, snapshot }) => {
           </form>
         </section>
 
+        <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="text-sm font-semibold">Customer adjustment history</h2>
+          <div className="mt-3 overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr className="border-b text-slate-500"><th className="py-2">Adjustment</th><th>Invoice</th><th>Original</th><th>Revised</th><th>Credit</th><th>Refund due</th><th>Status</th><th>Action</th></tr></thead><tbody>{adjustments.map(a=><tr key={a.id} className="border-b border-slate-100 dark:border-slate-800"><td className="py-2">{a.adjustment_number}</td><td>{a.invoice_id.slice(0,8)}</td><td>{a.original_total}</td><td>{a.revised_total}</td><td>{a.customer_credit_amount}</td><td>{a.cash_refund_due}</td><td>{a.status}</td><td>{a.status==='posted' ? (adjustmentToReverse===a.id ? <form className="flex min-w-48 gap-1" onSubmit={(e)=>{e.preventDefault();if(adjustmentReversalReason.trim())void runRpc('rpc_void_customer_order_adjustment',{p_business_id:businessId,p_adjustment_id:a.id,p_reason:adjustmentReversalReason.trim()},'Customer adjustment reversed.').then(()=>{setAdjustmentToReverse('');setAdjustmentReversalReason('');});}}><input className={inputClass} required value={adjustmentReversalReason} onChange={(e)=>setAdjustmentReversalReason(e.target.value)} placeholder="Reversal reason"/><button disabled={busy} className="text-xs text-red-600 underline">Confirm</button><button type="button" onClick={()=>setAdjustmentToReverse('')} className="text-xs underline">Cancel</button></form> : <button type="button" disabled={busy} onClick={()=>{setAdjustmentToReverse(a.id);setAdjustmentReversalReason('');}} className="text-xs text-red-600 underline disabled:opacity-50">Reverse</button>) : '—'}</td></tr>)}</tbody></table></div>
+        </section>
         <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <h2 className="text-sm font-semibold">Link existing transaction to Cash & Bank</h2>
           <p className="mt-1 text-xs text-slate-500">Links an existing source record once; it does not create a second party payment or expense.</p>
