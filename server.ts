@@ -554,7 +554,7 @@ export async function createServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.join(__dirname, 'dist');
+    const distDir = process.env.OPENBIZ_DIST_DIR || path.join(__dirname, 'dist');
     app.use(express.static(distDir));
     app.use('/api', (_req: Request, res: Response) => {
       res.status(404).json({ error: 'API route not found.' });
@@ -567,7 +567,7 @@ export async function createServer() {
   return app;
 }
 
-if (process.env.VITEST !== 'true') {
+if (process.env.VITEST !== 'true' && process.env.OPENBIZ_DESKTOP_MAIN !== 'true') {
   createServer()
     .then((app) => {
       app.listen(PORT, '0.0.0.0', () => {
