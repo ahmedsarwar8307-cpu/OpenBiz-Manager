@@ -162,6 +162,14 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN failed := true;
   END;
   IF NOT failed THEN RAISE EXCEPTION 'Source/account currency mismatch was accepted.'; END IF;
+  INSERT INTO public.payments(id,business_id,amount,payment_date,status)
+  VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0016',b,50,DATE '2026-12-24','reversed');
+  failed := false;
+  BEGIN
+    PERFORM public.rpc_link_cash_bank_source(b,'customer_payment','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0016'::uuid,a.id);
+  EXCEPTION WHEN OTHERS THEN failed := true;
+  END;
+  IF NOT failed THEN RAISE EXCEPTION 'Reversed payment was allowed into Cash & Bank.'; END IF;
 
   -- Reconcile the bank account whose only test transfer was voided.
   rec := public.rpc_create_cash_bank_reconciliation(b,a.id,DATE '2026-12-24',DATE '2026-12-24',200,325,'Fixture statement');
@@ -170,6 +178,12 @@ BEGIN
   IF rec.status<>'reconciled' OR rec.difference<>0 THEN
     RAISE EXCEPTION 'Cash/bank reconciliation did not finalize at zero difference.';
   END IF;
+  failed := false;
+  BEGIN
+    PERFORM public.rpc_create_cash_bank_reconciliation(b,a.id,DATE '2026-12-24',DATE '2026-12-24',325,325,'Duplicate overlapping statement');
+  EXCEPTION WHEN OTHERS THEN failed := true;
+  END;
+  IF NOT failed THEN RAISE EXCEPTION 'Overlapping bank reconciliation period was accepted.'; END IF;
 
   IF has_table_privilege('authenticated','public.inventory_movements','INSERT')
      OR has_table_privilege('authenticated','public.vendor_return_cases','INSERT')
