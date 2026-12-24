@@ -57,3 +57,7 @@ CREATE TABLE public.expenses (
   id uuid PRIMARY KEY, business_id uuid NOT NULL, total numeric(22,4) NOT NULL,
   expense_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
 );
+
+CREATE TABLE public.products (id uuid PRIMARY KEY, business_id uuid NOT NULL);
+CREATE TABLE public.parties (id uuid PRIMARY KEY, business_id uuid NOT NULL);
+CREATE TABLE public.invoices (id uuid PRIMARY KEY, business_id uuid NOT NULL, status text NOT NULL DEFAULT 'issued');
