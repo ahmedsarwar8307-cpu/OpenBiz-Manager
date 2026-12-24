@@ -501,15 +501,15 @@ BEGIN
     WHEN 'expense' THEN v_table:='expenses'; v_amount_col:='total'; v_date_col:='expense_date'; v_movement_type:='expense';
     ELSE RAISE EXCEPTION 'Unsupported cash source type.';
   END CASE;
+  EXECUTE format('SELECT %I::numeric,%I::date,transaction_currency::char(3) FROM public.%I WHERE business_id=$1 AND id=$2 AND status=''recorded''',v_amount_col,v_date_col,v_table)
+    INTO v_amount,v_date,v_currency USING p_business_id,p_source_id;
+  IF v_amount IS NULL OR v_amount<=0 THEN RAISE EXCEPTION 'Recorded source transaction was not found or has no positive amount.'; END IF;
   SELECT * INTO v_link FROM public.cash_bank_source_links WHERE business_id=p_business_id AND source_type=p_source_type AND source_id=p_source_id;
   IF FOUND THEN
     IF v_link.account_id<>p_account_id THEN RAISE EXCEPTION 'This source transaction is already linked to a different cash/bank account.'; END IF;
     SELECT * INTO v_row FROM public.cash_bank_movements WHERE business_id=p_business_id AND id=v_link.movement_id;
     RETURN v_row;
   END IF;
-  EXECUTE format('SELECT %I::numeric,%I::date,transaction_currency::char(3) FROM public.%I WHERE business_id=$1 AND id=$2 AND status=''recorded''',v_amount_col,v_date_col,v_table)
-    INTO v_amount,v_date,v_currency USING p_business_id,p_source_id;
-  IF v_amount IS NULL OR v_amount<=0 THEN RAISE EXCEPTION 'Posted source transaction was not found or has no positive amount.'; END IF;
   SELECT * INTO v_account FROM public.cash_bank_accounts WHERE business_id=p_business_id AND id=p_account_id AND is_active;
   IF NOT FOUND THEN RAISE EXCEPTION 'Active cash/bank account not found in this business.'; END IF;
   IF v_currency IS NULL OR v_currency<>v_account.currency THEN RAISE EXCEPTION 'Source transaction currency does not match the selected cash/bank account.'; END IF;
