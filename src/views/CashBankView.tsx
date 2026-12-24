@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Landmark, Plus, RefreshCw, Wallet, X } from 'lucide-react';
+import { ArrowLeftRight, Landmark, Plus, RefreshCw, Wallet, X } from 'lucide-react';
 import type { OpenBizRepository } from '../data/repository';
 import { formatCurrency } from '../lib/currency';
 import { calculateCashAccountBalance, type CashAccountMovement } from '../lib/returnsAndCashBank';
