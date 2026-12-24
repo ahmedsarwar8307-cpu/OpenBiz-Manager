@@ -255,7 +255,7 @@ BEGIN
     business_id,account_id,document_number,movement_type,movement_date,amount,currency,
     description,reference_no,transfer_group_id,client_request_id,created_by
   ) VALUES (
-    p_business_id,v_to.id,public.next_document_number(p_business_id,'cash_bank_movement'),
+    p_business_id,v_to.id,'CBM-' || pg_catalog.to_char(COALESCE(p_transfer_date,CURRENT_DATE),'YYYYMMDD') || '-' || pg_catalog.substr(gen_random_uuid()::TEXT,1,8),
     'transfer_in',COALESCE(p_transfer_date,CURRENT_DATE),p_amount,v_to.currency,
     pg_catalog.btrim(p_description),NULLIF(pg_catalog.btrim(COALESCE(p_reference_no,'')), ''),
     v_group,CASE WHEN v_req IS NULL THEN NULL ELSE v_req||':in' END,auth.uid()
