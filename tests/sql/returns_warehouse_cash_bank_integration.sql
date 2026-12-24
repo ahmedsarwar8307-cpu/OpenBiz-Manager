@@ -70,6 +70,27 @@ BEGIN
     RAISE EXCEPTION 'Duplicate cash source link was created.';
   END IF;
 
+  INSERT INTO public.payment_refunds(id,business_id,amount,refund_date)
+  VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0011',b,25,DATE '2026-12-24');
+  INSERT INTO public.vendor_payments(id,business_id,amount,payment_date)
+  VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0012',b,40,DATE '2026-12-24');
+  INSERT INTO public.vendor_payment_refunds(id,business_id,amount,refund_date)
+  VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0013',b,10,DATE '2026-12-24');
+  INSERT INTO public.expenses(id,business_id,total,expense_date)
+  VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0014',b,15,DATE '2026-12-24');
+  PERFORM public.rpc_link_cash_bank_source(b,'customer_refund','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0011'::uuid,a_cash.id);
+  PERFORM public.rpc_link_cash_bank_source(b,'vendor_payment','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0012'::uuid,a_cash.id);
+  PERFORM public.rpc_link_cash_bank_source(b,'vendor_refund','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0013'::uuid,a_cash.id);
+  PERFORM public.rpc_link_cash_bank_source(b,'expense','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0014'::uuid,a_cash.id);
+  INSERT INTO public.payments(id,business_id,amount,transaction_currency,payment_date)
+  VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0015',b,50,'USD',DATE '2026-12-24');
+  failed := false;
+  BEGIN
+    PERFORM public.rpc_link_cash_bank_source(b,'customer_payment','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0015'::uuid,a_cash.id);
+  EXCEPTION WHEN OTHERS THEN failed := true;
+  END;
+  IF NOT failed THEN RAISE EXCEPTION 'Source/account currency mismatch was accepted.'; END IF;
+
   -- Reconcile the bank account whose only test transfer was voided.
   rec := public.rpc_create_cash_bank_reconciliation(b,a.id,DATE '2026-12-24',DATE '2026-12-24',200,325,'Fixture statement');
   PERFORM public.rpc_match_cash_bank_reconciliation(b,rec.id,linked.id);
