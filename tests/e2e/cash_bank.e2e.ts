@@ -10,7 +10,7 @@ test('Cash & Bank UI creates accounts, posts movements, transfers and voids both
   const nav = page.getByRole('navigation', { name: 'Primary navigation' });
   await nav.getByRole('button', { name: 'Cash & Bank', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Cash & Bank' })).toBeVisible();
-  await expect(page.getByText('Cash on Hand', { exact: true })).toBeVisible();
+  await expect(page.getByText('Cash on Hand', { exact: true }).first()).toBeVisible();
 
   await page.getByRole('button', { name: 'New account' }).click();
   await page.getByLabel('Account name').fill('Playwright Petty Cash');
@@ -18,7 +18,7 @@ test('Cash & Bank UI creates accounts, posts movements, transfers and voids both
   await page.getByLabel('Currency').selectOption('PKR');
   await page.getByLabel('Opening balance').fill('5000');
   await page.getByRole('button', { name: 'Create account' }).click();
-  await expect(page.getByText('Playwright Petty Cash', { exact: true })).toBeVisible();
+  await expect(page.getByText('Playwright Petty Cash', { exact: true }).first()).toBeVisible();
 
   await page.getByRole('button', { name: 'Record movement' }).click();
   await page.getByLabel('Account', { exact: true }).selectOption({ label: 'Playwright Petty Cash · PKR' });
