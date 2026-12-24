@@ -182,6 +182,16 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN failed := true;
   END;
   IF NOT failed THEN RAISE EXCEPTION 'Refund inherited currency mismatch was accepted.'; END IF;
+  INSERT INTO public.vendor_payments(id,business_id,amount,transaction_currency,payment_date)
+  VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0018',b,50,'USD',DATE '2026-12-24');
+  INSERT INTO public.vendor_payment_refunds(id,business_id,original_vendor_payment_id,amount,refund_date)
+  VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0019',b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0018'::uuid,10,DATE '2026-12-24');
+  failed := false;
+  BEGIN
+    PERFORM public.rpc_link_cash_bank_source(b,'vendor_refund','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0019'::uuid,a_cash.id);
+  EXCEPTION WHEN OTHERS THEN failed := true;
+  END;
+  IF NOT failed THEN RAISE EXCEPTION 'Vendor refund inherited currency mismatch was accepted.'; END IF;
   failed := false;
   BEGIN
     PERFORM public.rpc_link_cash_bank_source(b,'customer_payment','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0015'::uuid,a_cash.id);
