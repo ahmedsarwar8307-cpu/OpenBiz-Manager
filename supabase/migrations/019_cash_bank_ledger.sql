@@ -1,6 +1,6 @@
 -- OpenBiz Manager — Forward-only migration 019
 -- Adds a separate, auditable cash/bank ledger. Existing payment, refund, vendor,
--- and expense rows are deliberately NOT backfilled: doing so could double-count
+-- and expense rows will deliberately NOT be backfilled: doing so could double-count
 -- historical movements because current records do not identify a specific account.
 
 CREATE TABLE IF NOT EXISTS public.cash_bank_accounts (
@@ -93,7 +93,7 @@ CREATE POLICY cash_bank_accounts_delete ON public.cash_bank_accounts FOR DELETE 
 DROP POLICY IF EXISTS cash_bank_movements_select ON public.cash_bank_movements;
 CREATE POLICY cash_bank_movements_select ON public.cash_bank_movements FOR SELECT
   USING (public.auth_has_business_access(business_id));
--- All writes go through audited SECURITY DEFINER RPCs. Direct client writes are denied.
+-- All writes go through audited, role-checked RPC functions. Direct client writes are denied.
 DROP POLICY IF EXISTS cash_bank_movements_insert ON public.cash_bank_movements;
 CREATE POLICY cash_bank_movements_insert ON public.cash_bank_movements FOR INSERT WITH CHECK (FALSE);
 DROP POLICY IF EXISTS cash_bank_movements_update ON public.cash_bank_movements;
