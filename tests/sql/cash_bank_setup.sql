@@ -58,7 +58,7 @@ CREATE TABLE public.expenses (
   expense_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
 );
 
-CREATE TABLE public.products (id uuid PRIMARY KEY, business_id uuid NOT NULL);
+CREATE TABLE public.products (id uuid PRIMARY KEY, business_id uuid NOT NULL, deleted_at timestamptz);
 CREATE TABLE public.parties (id uuid PRIMARY KEY, business_id uuid NOT NULL, deleted_at timestamptz);
 CREATE TABLE public.party_roles (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), business_id uuid NOT NULL, party_id uuid NOT NULL, role text NOT NULL);
 CREATE TABLE public.invoices (id uuid PRIMARY KEY, business_id uuid NOT NULL, status text NOT NULL DEFAULT 'issued', party_id uuid, transaction_currency char(3) NOT NULL DEFAULT 'PKR', exchange_rate numeric(22,8) NOT NULL DEFAULT 1, grand_total numeric(22,4) NOT NULL DEFAULT 1000);
