@@ -1,0 +1,37 @@
+DO $$
+DECLARE
+  cash_id uuid;
+  restored_balance numeric;
+BEGIN
+  IF (SELECT count(*) FROM public.businesses) <> 2 THEN
+    RAISE EXCEPTION 'Restored fixture business count mismatch.';
+  END IF;
+  IF (SELECT count(*) FROM public.cash_bank_accounts) <> 3 THEN
+    RAISE EXCEPTION 'Restored cash/bank account count mismatch.';
+  END IF;
+  IF (SELECT count(*) FROM public.cash_bank_movements) <> 4 THEN
+    RAISE EXCEPTION 'Restored movement count mismatch.';
+  END IF;
+  IF (SELECT count(*) FROM public.cash_bank_movements WHERE status='voided') <> 2 THEN
+    RAISE EXCEPTION 'Restored transfer void state mismatch.';
+  END IF;
+  SELECT id INTO cash_id FROM public.cash_bank_accounts WHERE name='Cash Drawer';
+  SELECT a.opening_balance + COALESCE(SUM(
+    CASE WHEN m.status <> 'posted' THEN 0
+      WHEN m.movement_type IN ('customer_receipt','vendor_refund','deposit','transfer_in','adjustment') THEN m.amount
+      ELSE -m.amount END
+  ),0) INTO restored_balance
+  FROM public.cash_bank_accounts a LEFT JOIN public.cash_bank_movements m
+    ON m.business_id=a.business_id AND m.account_id=a.id
+  WHERE a.id=cash_id GROUP BY a.id;
+  IF restored_balance <> 1300 THEN
+    RAISE EXCEPTION 'Restored cash account balance mismatch: %', restored_balance;
+  END IF;
+  IF has_function_privilege('anon','public.rls_auto_enable()','EXECUTE')
+     OR has_function_privilege('authenticated','public.rls_auto_enable()','EXECUTE') THEN
+    RAISE EXCEPTION 'Restored database re-exposed the internal event-trigger function.';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_event_trigger WHERE evtfoid='public.rls_auto_enable()'::regprocedure) THEN
+    RAISE EXCEPTION 'Restored database lost the internal event trigger.';
+  END IF;
+END $$;

@@ -283,9 +283,9 @@ describe('Live Backup Export — Pagination Beyond Old Limits & Fail-Fast Error 
     const bundle = await exportLiveBusinessBackup(client, BIZ_ID, { pageSize: 500 });
 
     expect(bundle.mode).toBe('live');
-    expect(bundle.metadata?.schemaVersion).toBe('018_daily_expense_registers');
-    expect(bundle.metadata?.migrationCount).toBe(18);
-    expect(bundle.metadata?.tableCount).toBe(52);
+    expect(bundle.metadata?.schemaVersion).toBe('019_cash_bank_ledger');
+    expect(bundle.metadata?.migrationCount).toBe(19);
+    expect(bundle.metadata?.tableCount).toBe(54);
     expect(bundle.metadata?.consistencyMode).toBe('sequential_paginated_read');
 
     expect(bundle.datasets.invoices).toHaveLength(5200);
@@ -296,6 +296,8 @@ describe('Live Backup Export — Pagination Beyond Old Limits & Fail-Fast Error 
     expect(bundle.datasets.documentTaxLines).toHaveLength(1);
     expect(bundle.datasets.documentVersions).toHaveLength(1);
     expect(bundle.datasets.dailyExpenseRegisters).toHaveLength(1);
+    expect(bundle.datasets.cashBankAccounts).toHaveLength(0);
+    expect(bundle.datasets.cashBankMovements).toHaveLength(0);
     expect(bundle.datasets.customFields).toHaveLength(1);
     expect(bundle.datasets.savedFilters).toHaveLength(1);
     expect(bundle.datasets.notifications).toHaveLength(1);
@@ -585,7 +587,7 @@ describe('Demo Mode Full Backup & Safe Restore (Including Daily Expenses, Projec
 
     const expectedBal = demoStore.getInvoiceBalances(biz1.id, [issued.id])[issued.id];
     const bundle = await demoStore.exportBusinessBackup(biz1.id);
-    expect(bundle.metadata?.schemaVersion).toBe('018_daily_expense_registers');
+    expect(bundle.metadata?.schemaVersion).toBe('019_cash_bank_ledger');
     expect(bundle.metadata?.consistencyMode).toBe('single_state_snapshot');
 
     // Verify exported bundle passes strict validation

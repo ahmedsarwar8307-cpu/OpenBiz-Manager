@@ -1,0 +1,67 @@
+name: Cash Bank SQL Integration
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+jobs:
+  migration-smoke:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: openbiz_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d openbiz_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Create minimal Supabase-compatible test fixtures
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d openbiz_test -v ON_ERROR_STOP=1 -f tests/sql/cash_bank_setup.sql
+      - name: Apply migration 019 against clean PostgreSQL
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d openbiz_test -v ON_ERROR_STOP=1 -f supabase/migrations/019_cash_bank_ledger.sql
+      - name: Apply security hardening migration and revoke client access to internal event trigger
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d openbiz_test -v ON_ERROR_STOP=1 -f supabase/migrations/20261224105322_revoke_public_rls_auto_enable.sql
+      - name: Exercise account, movement, transfer, void, idempotency, tenant and currency rules
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d openbiz_test -v ON_ERROR_STOP=1 -f tests/sql/cash_bank_migration_smoke.sql
+
+      - name: Dump the tested database
+        env:
+          PGPASSWORD: postgres
+        run: |
+          PG_CONTAINER="$(docker ps -q --filter ancestor=postgres:16 | head -n1)"
+          test -n "$PG_CONTAINER"
+          docker exec "$PG_CONTAINER" pg_dump -U postgres -d openbiz_test -Fc > /tmp/openbiz-cash-bank.dump
+      - name: Restore into a separate database
+        env:
+          PGPASSWORD: postgres
+        run: |
+          PG_CONTAINER="$(docker ps -q --filter ancestor=postgres:16 | head -n1)"
+          test -n "$PG_CONTAINER"
+          docker cp /tmp/openbiz-cash-bank.dump "$PG_CONTAINER:/tmp/openbiz-cash-bank.dump"
+          docker exec "$PG_CONTAINER" createdb -U postgres openbiz_restore_test
+          docker exec "$PG_CONTAINER" pg_restore -U postgres -d openbiz_restore_test --exit-on-error --no-owner /tmp/openbiz-cash-bank.dump
+      - name: Verify restored records, balances, grants and event trigger
+        env:
+          PGPASSWORD: postgres
+        run: |
+          PG_CONTAINER="$(docker ps -q --filter ancestor=postgres:16 | head -n1)"
+          test -n "$PG_CONTAINER"
+          docker exec -i "$PG_CONTAINER" psql -U postgres -d openbiz_restore_test -v ON_ERROR_STOP=1 < tests/sql/cash_bank_restore_verify.sql

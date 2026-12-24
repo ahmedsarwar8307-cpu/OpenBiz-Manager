@@ -24,6 +24,7 @@ import {
   ShoppingBag,
   Sun,
   UserCheck,
+  Wallet,
   Users,
   X,
 } from 'lucide-react';
@@ -50,6 +51,7 @@ export type NavRoute =
   | 'quotations'
   | 'invoices'
   | 'payments'
+  | 'cash_bank'
   | 'projects'
   | 'purchases'
   | 'expenses'
@@ -85,6 +87,7 @@ export const NAV_ITEMS: NavItemConfig[] = [
   { id: 'vendors', label: 'Vendors', icon: Building2, moduleKey: 'core_crm_catalog', section: 'purchases' },
   { id: 'purchases', label: 'Purchases', icon: ShoppingBag, moduleKey: 'purchases', section: 'purchases' },
   { id: 'expenses', label: 'Expenses', icon: Receipt, moduleKey: 'expenses', section: 'purchases' },
+  { id: 'cash_bank', label: 'Cash & Bank', icon: Wallet, section: 'purchases' },
   { id: 'products', label: 'Products & Services', icon: Package, moduleKey: 'core_crm_catalog', section: 'operations' },
   { id: 'projects', label: 'Projects', icon: Briefcase, moduleKey: 'projects', section: 'operations' },
   { id: 'salespeople', label: 'Salespeople', icon: UserCheck, moduleKey: 'salespeople', section: 'operations' },

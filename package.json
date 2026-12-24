@@ -84,5 +84,10 @@
       "createStartMenuShortcut": true,
       "deleteAppDataOnUninstall": false
     }
+  },
+  "overrides": {
+    "workbox-build": {
+      "glob": "^14.0.3"
+    }
   }
 }
