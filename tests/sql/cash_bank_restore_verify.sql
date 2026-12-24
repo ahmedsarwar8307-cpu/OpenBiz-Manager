@@ -16,7 +16,7 @@ BEGIN
     RAISE EXCEPTION 'Restored transfer void state mismatch.';
   END IF;
   IF (SELECT count(*) FROM public.warehouses) <> 2 THEN RAISE EXCEPTION 'Restored warehouse count mismatch.'; END IF;
-  IF (SELECT count(*) FROM public.inventory_movements) <> 4 THEN RAISE EXCEPTION 'Restored inventory movement count mismatch.'; END IF;
+  IF (SELECT count(*) FROM public.inventory_movements) <> 5 THEN RAISE EXCEPTION 'Restored inventory movement count mismatch.'; END IF;
   IF (SELECT count(*) FROM public.vendor_return_cases) <> 2 THEN RAISE EXCEPTION 'Restored vendor return count mismatch.'; END IF;
   IF (SELECT count(*) FROM public.customer_order_adjustments) <> 1 THEN RAISE EXCEPTION 'Restored customer adjustment count mismatch.'; END IF;
   IF (SELECT count(*) FROM public.cash_bank_source_links) <> 5 THEN RAISE EXCEPTION 'Restored source link count mismatch.'; END IF;
