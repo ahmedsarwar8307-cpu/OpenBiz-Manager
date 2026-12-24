@@ -523,6 +523,9 @@ BEGIN
     FROM public.vendor_payment_refunds vr
     JOIN public.vendor_payments vp ON vp.id=vr.original_vendor_payment_id AND vp.business_id=vr.business_id
     WHERE vr.business_id=p_business_id AND vr.id=p_source_id AND vr.status='recorded';
+  ELSIF p_source_type IN ('customer_payment','vendor_payment') THEN
+    EXECUTE format('SELECT %I::numeric,%I::date,transaction_currency::char(3) FROM public.%I WHERE business_id=$1 AND id=$2 AND status IN (''recorded'',''reversed'')',v_amount_col,v_date_col,v_table)
+      INTO v_amount,v_date,v_currency USING p_business_id,p_source_id;
   ELSE
     EXECUTE format('SELECT %I::numeric,%I::date,transaction_currency::char(3) FROM public.%I WHERE business_id=$1 AND id=$2 AND status=''recorded''',v_amount_col,v_date_col,v_table)
       INTO v_amount,v_date,v_currency USING p_business_id,p_source_id;
