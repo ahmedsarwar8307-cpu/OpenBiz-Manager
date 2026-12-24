@@ -41,6 +41,10 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d openbiz_test -v ON_ERROR_STOP=1 -f supabase/migrations/020_returns_warehouse_cash_bank_integration.sql
+      - name: Apply migration 021 expense Cash and Bank source fix
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d openbiz_test -v ON_ERROR_STOP=1 -f supabase/migrations/021_fix_expense_cash_bank_source_link.sql
       - name: Exercise account, movement, transfer, void, idempotency, tenant and currency rules
         env:
           PGPASSWORD: postgres
