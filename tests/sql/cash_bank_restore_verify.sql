@@ -9,12 +9,19 @@ BEGIN
   IF (SELECT count(*) FROM public.cash_bank_accounts) <> 3 THEN
     RAISE EXCEPTION 'Restored cash/bank account count mismatch.';
   END IF;
-  IF (SELECT count(*) FROM public.cash_bank_movements) <> 4 THEN
+  IF (SELECT count(*) FROM public.cash_bank_movements) <> 5 THEN
     RAISE EXCEPTION 'Restored movement count mismatch.';
   END IF;
   IF (SELECT count(*) FROM public.cash_bank_movements WHERE status='voided') <> 2 THEN
     RAISE EXCEPTION 'Restored transfer void state mismatch.';
   END IF;
+  IF (SELECT count(*) FROM public.warehouses) <> 1 THEN RAISE EXCEPTION 'Restored warehouse count mismatch.'; END IF;
+  IF (SELECT count(*) FROM public.inventory_movements) <> 2 THEN RAISE EXCEPTION 'Restored inventory movement count mismatch.'; END IF;
+  IF (SELECT count(*) FROM public.vendor_return_cases) <> 2 THEN RAISE EXCEPTION 'Restored vendor return count mismatch.'; END IF;
+  IF (SELECT count(*) FROM public.customer_order_adjustments) <> 1 THEN RAISE EXCEPTION 'Restored customer adjustment count mismatch.'; END IF;
+  IF (SELECT count(*) FROM public.cash_bank_source_links) <> 1 THEN RAISE EXCEPTION 'Restored source link count mismatch.'; END IF;
+  IF (SELECT count(*) FROM public.cash_bank_reconciliations WHERE status='reconciled') <> 1 THEN RAISE EXCEPTION 'Restored reconciliation count mismatch.'; END IF;
+  IF (SELECT count(*) FROM public.cash_bank_reconciliation_items) <> 1 THEN RAISE EXCEPTION 'Restored reconciliation item count mismatch.'; END IF;
   SELECT id INTO cash_id FROM public.cash_bank_accounts WHERE name='Cash Drawer';
   SELECT a.opening_balance + COALESCE(SUM(
     CASE WHEN m.status <> 'posted' THEN 0
