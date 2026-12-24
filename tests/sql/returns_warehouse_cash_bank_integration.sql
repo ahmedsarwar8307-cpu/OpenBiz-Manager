@@ -23,9 +23,11 @@ BEGIN
   VALUES(b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002'::uuid,'vendor');
   INSERT INTO public.invoices(id,business_id,status) VALUES
     ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0003',b,'issued');
-  INSERT INTO public.purchase_bills(id,business_id,document_number,status,party_id,issue_date,transaction_currency,grand_total)
+  INSERT INTO public.purchase_bills(id,business_id,document_number,status,party_id,issue_date,transaction_currency,exchange_rate,grand_total)
   VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0020',b,'BILL-TEST-001','issued',
-    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002',DATE '2026-12-24','PKR',1000);
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002',DATE '2026-12-24','PKR',1,1000);
+  INSERT INTO public.purchase_bill_items(business_id,purchase_bill_id,product_id,quantity,unit_cost)
+  VALUES(b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0020'::uuid,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,10,100);
 
   PERFORM set_config('test.business_role','viewer',true);
   failed := false;
@@ -125,9 +127,15 @@ BEGIN
   -- Vendor refusal: physical goods return to warehouse; vendor credit remains zero.
   vref := public.rpc_record_vendor_return(b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002'::uuid,
     'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001'::uuid,2,'refused',0,DATE '2026-12-24',
-    'Vendor refused the return',w.id,NULL,'vendor-return-refused-1');
+    'Vendor refused the return',w.id,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0020'::uuid,'vendor-return-refused-1');
   IF vref.vendor_credit_amount<>0 OR vref.inventory_movement_id IS NULL OR vref.warehouse_id<>w.id THEN
     RAISE EXCEPTION 'Refused vendor return did not preserve vendor ledger and receive stock.';
+  END IF;
+  IF (SELECT unit_cost FROM public.inventory_movements WHERE id=vref.inventory_movement_id)<>100 THEN
+    RAISE EXCEPTION 'Refused return did not preserve the original purchase unit cost.';
+  END IF;
+  IF (SELECT balance_due FROM public.v_purchase_bill_balances WHERE purchase_bill_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0020')<>1000 THEN
+    RAISE EXCEPTION 'Refused vendor return incorrectly reduced the vendor payable.';
   END IF;
   -- Idempotent retry must not create a second return or stock movement.
   IF (SELECT count(*) FROM public.vendor_return_cases WHERE business_id=b AND client_request_id='vendor-return-refused-1')<>1 THEN
