@@ -379,7 +379,7 @@ END $transfer$;
 CREATE OR REPLACE FUNCTION public.rpc_void_inventory_movement(
   p_business_id uuid,p_movement_id uuid,p_reason text
 ) RETURNS SETOF public.inventory_movements LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
-AS $
+AS $transfer$
 DECLARE v_row public.inventory_movements; v_pair public.inventory_movements; v_balance numeric;
 BEGIN
   IF NOT public.auth_has_business_role(p_business_id,ARRAY['owner','admin','manager','accountant']) THEN
