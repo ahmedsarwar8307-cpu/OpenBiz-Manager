@@ -84,9 +84,9 @@ DROP POLICY IF EXISTS cash_bank_accounts_insert ON public.cash_bank_accounts;
 CREATE POLICY cash_bank_accounts_insert ON public.cash_bank_accounts FOR INSERT
   WITH CHECK (public.auth_has_business_role(business_id, ARRAY['owner','admin','manager','accountant']));
 DROP POLICY IF EXISTS cash_bank_accounts_update ON public.cash_bank_accounts;
-CREATE POLICY cash_bank_accounts_update ON public.cash_bank_accounts FOR UPDATE
-  USING (public.auth_has_business_role(business_id, ARRAY['owner','admin','manager','accountant']))
-  WITH CHECK (public.auth_has_business_role(business_id, ARRAY['owner','admin','manager','accountant']));
+-- Account metadata updates are intentionally disabled until a narrow RPC exists;
+-- unrestricted UPDATE could rewrite opening balances or account currency after posting.
+CREATE POLICY cash_bank_accounts_update ON public.cash_bank_accounts FOR UPDATE USING (FALSE) WITH CHECK (FALSE);
 DROP POLICY IF EXISTS cash_bank_accounts_delete ON public.cash_bank_accounts;
 CREATE POLICY cash_bank_accounts_delete ON public.cash_bank_accounts FOR DELETE USING (FALSE);
 
@@ -181,7 +181,7 @@ BEGIN
     business_id, account_id, document_number, movement_type, movement_date,
     amount, currency, description, reference_no, client_request_id, created_by
   ) VALUES (
-    p_business_id, p_account_id, public.next_document_number(p_business_id,'cash_bank_movement'),
+    p_business_id, p_account_id, 'CBM-' || pg_catalog.to_char(COALESCE(p_movement_date,CURRENT_DATE),'YYYYMMDD') || '-' || pg_catalog.substr(gen_random_uuid()::TEXT,1,8),
     p_movement_type, COALESCE(p_movement_date,CURRENT_DATE), p_amount, v_account.currency,
     pg_catalog.btrim(p_description), NULLIF(pg_catalog.btrim(COALESCE(p_reference_no,'')), ''),
     v_req, auth.uid()
@@ -226,7 +226,7 @@ BEGIN
     RETURN QUERY SELECT * FROM public.cash_bank_movements
       WHERE business_id=p_business_id AND transfer_group_id=(
         SELECT transfer_group_id FROM public.cash_bank_movements
-        WHERE business_id=p_business_id AND client_request_id=v_req LIMIT 1
+        WHERE business_id=p_business_id AND client_request_id IN (v_req||':out',v_req||':in') LIMIT 1
       ) ORDER BY movement_type;
     RETURN;
   END IF;
@@ -245,7 +245,7 @@ BEGIN
     business_id,account_id,document_number,movement_type,movement_date,amount,currency,
     description,reference_no,transfer_group_id,client_request_id,created_by
   ) VALUES (
-    p_business_id,v_from.id,public.next_document_number(p_business_id,'cash_bank_movement'),
+    p_business_id,v_from.id,'CBM-' || pg_catalog.to_char(COALESCE(p_transfer_date,CURRENT_DATE),'YYYYMMDD') || '-' || pg_catalog.substr(gen_random_uuid()::TEXT,1,8),
     'transfer_out',COALESCE(p_transfer_date,CURRENT_DATE),p_amount,v_from.currency,
     pg_catalog.btrim(p_description),NULLIF(pg_catalog.btrim(COALESCE(p_reference_no,'')), ''),
     v_group,CASE WHEN v_req IS NULL THEN NULL ELSE v_req||':out' END,auth.uid()
