@@ -7,8 +7,8 @@ import type {
 
 export const BACKUP_FORMAT_VERSION = 'openbiz-backup-v1' as const;
 export const BACKUP_APP_VERSION = '1.0.0';
-export const BACKUP_SCHEMA_VERSION = '018_daily_expense_registers';
-export const BACKUP_MIGRATION_COUNT = 18;
+export const BACKUP_SCHEMA_VERSION = '019_cash_bank_ledger';
+export const BACKUP_MIGRATION_COUNT = 19;
 
 export const ALLOWED_STORAGE_BUCKETS = new Set<BackupStorageManifestEntry['bucket']>([
   'business-assets',
@@ -67,6 +67,8 @@ export const ALL_V1_BACKUP_DATASETS = [
   'documentVersions',
   'savedFilters',
   'notifications',
+  'cashBankAccounts',
+  'cashBankMovements',
 ] as const;
 
 /**
@@ -473,6 +475,11 @@ export async function validateBackupBundle(
   for (const row of getRows('invoices')) {
     const rid = pickString(row, 'id', 'id') ?? '?';
     checkFk('invoices', rid, 'partyId', 'parties', pickString(row, 'partyId', 'party_id'));
+  }
+
+  for (const row of getRows('cashBankMovements')) {
+    const rid = pickString(row, 'id', 'id') ?? '?';
+    checkFk('cashBankMovements', rid, 'accountId', 'cashBankAccounts', pickString(row, 'accountId', 'account_id'), true);
   }
 
   for (const row of getRows('purchaseBills')) {
