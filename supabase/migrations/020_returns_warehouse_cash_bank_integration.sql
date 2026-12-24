@@ -346,7 +346,7 @@ BEGIN
   IF FOUND THEN
     SELECT * INTO v_in FROM public.inventory_movements
       WHERE business_id=p_business_id AND transfer_group_id=v_existing.transfer_group_id
-        AND movement_type='transfer_in' AND status='posted';
+        AND movement_type='transfer_in';
     IF v_existing.warehouse_id<>p_from_warehouse_id OR v_existing.product_id<>p_product_id
       OR v_existing.quantity<>p_quantity OR v_existing.unit_cost<>p_unit_cost
       OR v_existing.movement_date<>coalesce(p_transfer_date,current_date)
@@ -446,7 +446,7 @@ BEGIN
   IF NOT EXISTS(SELECT 1 FROM public.products WHERE business_id=p_business_id AND id=p_product_id) THEN RAISE EXCEPTION 'Product not found in this business.'; END IF;
   IF p_quantity IS NULL OR p_quantity<=0 OR p_vendor_credit_amount IS NULL OR p_vendor_credit_amount<0 THEN RAISE EXCEPTION 'Return quantity must be positive and credit non-negative.'; END IF;
   IF char_length(btrim(coalesce(p_reason,'')))=0 THEN RAISE EXCEPTION 'Vendor return reason is required.'; END IF;
-  IF p_disposition='refused' AND (p_warehouse_id IS NULL OR p_vendor_credit_amount<>0) THEN RAISE EXCEPTION 'A refused return must go to a warehouse and cannot change the vendor ledger.'; END IF;
+  IF p_disposition='refused' AND (p_warehouse_id IS NULL OR p_vendor_credit_amount<>0 OR p_purchase_bill_id IS NOT NULL) THEN RAISE EXCEPTION 'A refused return must go to a warehouse and cannot change the vendor ledger.'; END IF;
   IF p_disposition='accepted' AND (p_warehouse_id IS NOT NULL OR p_purchase_bill_id IS NULL) THEN RAISE EXCEPTION 'Accepted vendor returns must be linked to a purchase bill and must not be received into warehouse stock.'; END IF;
   IF p_disposition='accepted' AND NOT EXISTS(
     SELECT 1 FROM public.purchase_bills pb WHERE pb.business_id=p_business_id AND pb.id=p_purchase_bill_id
