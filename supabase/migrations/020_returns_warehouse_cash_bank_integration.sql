@@ -507,7 +507,7 @@ BEGIN
     SELECT * INTO v_row FROM public.cash_bank_movements WHERE business_id=p_business_id AND id=v_link.movement_id;
     RETURN v_row;
   END IF;
-  EXECUTE format('SELECT %I::numeric,%I::date,transaction_currency::char(3) FROM public.%I WHERE business_id=$1 AND id=$2 AND status NOT IN (''voided'',''cancelled'')',v_amount_col,v_date_col,v_table)
+  EXECUTE format('SELECT %I::numeric,%I::date,transaction_currency::char(3) FROM public.%I WHERE business_id=$1 AND id=$2 AND status=''recorded''',v_amount_col,v_date_col,v_table)
     INTO v_amount,v_date,v_currency USING p_business_id,p_source_id;
   IF v_amount IS NULL OR v_amount<=0 THEN RAISE EXCEPTION 'Posted source transaction was not found or has no positive amount.'; END IF;
   SELECT * INTO v_account FROM public.cash_bank_accounts WHERE business_id=p_business_id AND id=p_account_id AND is_active;
@@ -531,7 +531,11 @@ AS $$
 DECLARE v public.cash_bank_reconciliations;
 BEGIN
   IF NOT public.auth_has_business_role(p_business_id,ARRAY['owner','admin','manager','accountant']) THEN RAISE EXCEPTION 'Unauthorized to reconcile accounts.'; END IF;
-  IF p_statement_start IS NULL OR p_statement_end<p_statement_start THEN RAISE EXCEPTION 'Invalid statement period.'; END IF;
+  IF p_statement_start IS NULL OR p_statement_end IS NULL OR p_statement_end<p_statement_start THEN RAISE EXCEPTION 'Invalid statement period.'; END IF;
+  IF EXISTS(SELECT 1 FROM public.cash_bank_reconciliations r WHERE r.business_id=p_business_id AND r.account_id=p_account_id
+    AND r.status IN ('draft','reconciled') AND daterange(r.statement_start,r.statement_end,'[]') && daterange(p_statement_start,p_statement_end,'[]')) THEN
+    RAISE EXCEPTION 'Statement period overlaps an existing reconciliation for this account.';
+  END IF;
   IF p_opening_balance IS NULL OR p_statement_closing_balance IS NULL THEN RAISE EXCEPTION 'Statement balances are required.'; END IF;
   IF NOT EXISTS(SELECT 1 FROM public.cash_bank_accounts WHERE business_id=p_business_id AND id=p_account_id AND is_active) THEN RAISE EXCEPTION 'Active account not found.'; END IF;
   INSERT INTO public.cash_bank_reconciliations(business_id,account_id,statement_start,statement_end,opening_balance,statement_closing_balance,notes,created_by)
