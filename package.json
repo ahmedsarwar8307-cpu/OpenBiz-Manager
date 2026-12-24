@@ -18,7 +18,7 @@
     "test:e2e": "playwright test",
     "check": "npm run lint && npm test && npm run build",
     "desktop:build:server": "npx --yes esbuild@0.25.12 server.ts --bundle --platform=node --format=esm --packages=external --outfile=desktop-server.mjs",
-    "desktop:package": "npm run build && npm run desktop:build:server && npx --yes electron-builder@26.0.12 --win nsis --x64 --publish never"
+    "desktop:package": "npm run build && npm run desktop:build:server && npx --yes electron-builder@26.18.0 --win nsis --x64 --publish never"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",
