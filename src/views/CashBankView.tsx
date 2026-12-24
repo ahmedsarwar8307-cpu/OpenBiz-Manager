@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowLeftRight, Landmark, Plus, RefreshCw, Wallet, X } from 'lucide-react';
 import type { OpenBizRepository } from '../data/repository';
-import { formatCurrency } from '../lib/currency';
+import { CURRENCIES, formatCurrency } from '../lib/currency';
 import { calculateCashAccountBalance, type CashAccountMovement } from '../lib/returnsAndCashBank';
 import type {
   BusinessWorkspaceSnapshot,
@@ -18,7 +18,7 @@ interface CashBankViewProps {
   snapshot: BusinessWorkspaceSnapshot;
 }
 
-type EntryMode = 'movement' | 'transfer' | null;
+type EntryMode = 'account' | 'movement' | 'transfer' | null;
 
 const MANUAL_MOVEMENT_TYPES: Array<{ value: CashBankMovementInput['movementType']; label: string }> = [
   { value: 'customer_receipt', label: 'Money received' },
@@ -277,8 +277,14 @@ export const CashBankView: React.FC<CashBankViewProps> = ({ repo, snapshot }) =>
 
       {entryMode ? <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
         <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900">
-          <div className="mb-4 flex items-center justify-between"><h3 className="text-sm font-semibold">{entryMode === 'transfer' ? 'Transfer between accounts' : 'Cash / bank entry'}</h3><button type="button" onClick={() => setEntryMode(null)} aria-label="Close"><X size={18}/></button></div>
-          {entryMode === 'movement' ? <form onSubmit={submitMovement} className="space-y-3">
+          <div className="mb-4 flex items-center justify-between"><h3 className="text-sm font-semibold">{entryMode === 'account' ? 'Create cash / bank account' : entryMode === 'transfer' ? 'Transfer between accounts' : 'Cash / bank entry'}</h3><button type="button" onClick={() => setEntryMode(null)} aria-label="Close"><X size={18}/></button></div>
+          {entryMode === 'account' ? <form onSubmit={submitAccount} className="space-y-3">
+            <label className="block space-y-1 text-xs">Account name<input required maxLength={120} value={accountForm.name} onChange={(e) => setAccountForm((p) => ({ ...p, name: e.target.value }))} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-950"/></label>
+            <div className="grid grid-cols-2 gap-3"><label className="block space-y-1 text-xs">Account type<select value={accountForm.accountType} onChange={(e) => setAccountForm((p) => ({ ...p, accountType: e.target.value as CashBankAccountInput['accountType'] }))} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-950"><option value="cash">Cash</option><option value="bank">Bank</option><option value="mobile_wallet">Mobile wallet</option><option value="other">Other</option></select></label><label className="block space-y-1 text-xs">Currency<select value={accountForm.currency} onChange={(e) => setAccountForm((p) => ({ ...p, currency: e.target.value }))} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-950">{CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.code} · {c.name}</option>)}</select></label></div>
+            <div className="grid grid-cols-2 gap-3"><label className="block space-y-1 text-xs">Opening balance<input required type="number" min="0" step="0.01" value={accountForm.openingBalance} onChange={(e) => setAccountForm((p) => ({ ...p, openingBalance: e.target.value }))} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-950"/></label><label className="block space-y-1 text-xs">Bank / provider<input maxLength={120} value={accountForm.bankName ?? ''} onChange={(e) => setAccountForm((p) => ({ ...p, bankName: e.target.value }))} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-950"/></label></div>
+            <label className="block space-y-1 text-xs">Masked account number (optional)<input maxLength={32} placeholder="•••• 1234" value={accountForm.accountNumberMasked ?? ''} onChange={(e) => setAccountForm((p) => ({ ...p, accountNumberMasked: e.target.value }))} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-950"/></label>
+            <div className="flex justify-end gap-2"><button type="button" onClick={() => setEntryMode(null)} className="rounded-lg border px-3 py-2 text-xs dark:border-slate-700">Cancel</button><button disabled={busy} className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white disabled:opacity-50 dark:bg-blue-600">{busy ? 'Saving...' : 'Create account'}</button></div>
+          </form> : entryMode === 'movement' ? <form onSubmit={submitMovement} className="space-y-3">
             <label className="block space-y-1 text-xs">Account<select required value={movementForm.accountId} onChange={(e) => setMovementForm((p) => ({ ...p, accountId: e.target.value }))} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-950">{accounts.filter((a) => a.isActive).map((a) => <option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</select></label>
             <label className="block space-y-1 text-xs">Movement type<select required value={movementForm.movementType} onChange={(e) => setMovementForm((p) => ({ ...p, movementType: e.target.value as CashBankMovementInput['movementType'] }))} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-950">{MANUAL_MOVEMENT_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}</select></label>
             <div className="grid grid-cols-2 gap-3"><label className="block space-y-1 text-xs">Date<input required type="date" value={movementForm.movementDate} onChange={(e) => setMovementForm((p) => ({ ...p, movementDate: e.target.value }))} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-950"/></label><label className="block space-y-1 text-xs">Amount<input required type="number" min="0.01" step="0.01" value={movementForm.amount} onChange={(e) => setMovementForm((p) => ({ ...p, amount: e.target.value }))} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-950"/></label></div>
