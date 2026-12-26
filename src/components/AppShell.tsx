@@ -11,6 +11,7 @@ import {
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  Landmark,
   LayoutDashboard,
   Loader2,
   LogOut,
@@ -19,6 +20,7 @@ import {
   Package,
   Plus,
   Receipt,
+  RotateCcw,
   Search,
   Settings,
   ShoppingBag,
@@ -53,6 +55,8 @@ export type NavRoute =
   | 'projects'
   | 'purchases'
   | 'expenses'
+  | 'returns_warehouse'
+  | 'cash_bank'
   | 'salespeople'
   | 'reports'
   | 'documents'
@@ -85,7 +89,9 @@ export const NAV_ITEMS: NavItemConfig[] = [
   { id: 'vendors', label: 'Vendors', icon: Building2, moduleKey: 'core_crm_catalog', section: 'purchases' },
   { id: 'purchases', label: 'Purchases', icon: ShoppingBag, moduleKey: 'purchases', section: 'purchases' },
   { id: 'expenses', label: 'Expenses', icon: Receipt, moduleKey: 'expenses', section: 'purchases' },
+  { id: 'cash_bank', label: 'Cash & Bank', icon: Landmark, moduleKey: 'cash_bank', section: 'purchases' },
   { id: 'products', label: 'Products & Services', icon: Package, moduleKey: 'core_crm_catalog', section: 'operations' },
+  { id: 'returns_warehouse', label: 'Returns & Warehouse', icon: RotateCcw, moduleKey: 'returns_warehouse', section: 'operations' },
   { id: 'projects', label: 'Projects', icon: Briefcase, moduleKey: 'projects', section: 'operations' },
   { id: 'salespeople', label: 'Salespeople', icon: UserCheck, moduleKey: 'salespeople', section: 'operations' },
   { id: 'reports', label: 'Reports', icon: BarChart3, section: 'insights' },

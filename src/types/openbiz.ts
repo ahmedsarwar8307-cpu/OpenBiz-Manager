@@ -11,7 +11,9 @@ export type ModuleKey =
   | 'expenses'
   | 'projects'
   | 'salespeople'
-  | 'employee_rbac';
+  | 'employee_rbac'
+  | 'returns_warehouse'
+  | 'cash_bank';
 
 export type RoleKey = 'owner' | 'admin' | 'manager' | 'salesperson' | 'accountant' | 'viewer';
 
@@ -36,7 +38,12 @@ export type DocumentType =
   | 'purchase_bill'
   | 'vendor_payment'
   | 'expense'
-  | 'project';
+  | 'project'
+  | 'customer_adjustment'
+  | 'vendor_return'
+  | 'stock_dispatch'
+  | 'warehouse_transfer'
+  | 'cash_movement';
 
 export type SalesDocumentType = 'quotation' | 'invoice';
 
@@ -185,6 +192,24 @@ export const MODULE_DEFINITIONS: ModuleDefinition[] = [
     defaultEnabled: false,
     dependsOn: [],
     stage: 6,
+  },
+  {
+    key: 'returns_warehouse',
+    label: 'Returns & Warehouse',
+    description: 'Customer order adjustments, vendor accepted/refused returns, warehouse stock ledgers, dispatches, and COGS.',
+    isCore: false,
+    defaultEnabled: false,
+    dependsOn: ['core_crm_catalog'],
+    stage: 4,
+  },
+  {
+    key: 'cash_bank',
+    label: 'Cash & Bank',
+    description: 'Cash/bank accounts, automatic transaction posting, internal transfers, and statement reconciliation.',
+    isCore: false,
+    defaultEnabled: false,
+    dependsOn: ['payments'],
+    stage: 3,
   },
 ];
 
@@ -854,6 +879,8 @@ export interface CustomerPaymentInput {
   referenceNo?: string | null;
   notes?: string | null;
   allocations: PaymentAllocationInput[];
+  cashAccountId?: string | null;
+  clientRequestId?: string | null;
 }
 
 export interface CustomerPaymentQueryParams {
@@ -911,6 +938,8 @@ export interface PaymentRefundInput {
   referenceNo?: string | null;
   reason: string;
   refundAllocations: RefundAllocationInput[];
+  cashAccountId?: string | null;
+  clientRequestId?: string | null;
 }
 
 export interface CreditNote {
@@ -1108,6 +1137,8 @@ export interface VendorPaymentInput {
   referenceNo?: string | null;
   notes?: string | null;
   allocations: VendorPaymentAllocationInput[];
+  cashAccountId?: string | null;
+  clientRequestId?: string | null;
 }
 
 export interface VendorPaymentQueryParams {
@@ -1165,6 +1196,8 @@ export interface VendorPaymentRefundInput {
   referenceNo?: string | null;
   reason: string;
   refundAllocations: VendorRefundAllocationInput[];
+  cashAccountId?: string | null;
+  clientRequestId?: string | null;
 }
 
 export interface ExpenseCategory {
@@ -1226,6 +1259,8 @@ export interface ExpenseInput {
   receiptFileName?: string | null;
   receiptStoragePath?: string | null;
   receiptFile?: File | null;
+  cashAccountId?: string | null;
+  clientRequestId?: string | null;
 }
 
 export interface ExpenseQueryParams {
@@ -1591,6 +1626,8 @@ export type PermissionKey =
   | 'purchases.write'
   | 'expenses.write'
   | 'projects.write'
+  | 'inventory.write'
+  | 'cash_bank.write'
   | 'reports.export'
   | 'audit.read'
   | 'settings.manage'
@@ -1813,3 +1850,353 @@ export interface InvoicePaymentSummaryData {
   receipts: InvoicePaymentReceiptItem[];
 }
 
+// =========================================================================
+// Phase 1–3 Production Readiness Types:
+// Customer Order Adjustments, Warehouses, Inventory/COGS, Vendor Returns,
+// Cash & Bank Ledger, and Bank Statement Reconciliation
+// =========================================================================
+
+export type CustomerAdjustmentType = 'partial' | 'full_cancellation' | 'price_adjustment';
+
+export interface CustomerOrderAdjustment {
+  id: string;
+  businessId: string;
+  documentNumber: string;
+  invoiceId: string;
+  partyId: string | null;
+  recipientLabel: string | null;
+  adjustmentType: CustomerAdjustmentType;
+  adjustmentDate: string;
+  transactionCurrency: string;
+  baseCurrency: string;
+  exchangeRate: string;
+  originalInvoiceTotal: string;
+  adjustmentAmount: string;
+  baseAdjustmentAmount: string;
+  revisedInvoiceTotal: string;
+  netPaidAtAdjustment: string;
+  excessPaidRefundDue: string;
+  creditNoteId: string | null;
+  reason: string;
+  clientRequestId: string | null;
+  status: 'recorded' | 'voided';
+  voidedAt: string | null;
+  voidReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomerOrderAdjustmentInput {
+  invoiceId: string;
+  adjustmentType: CustomerAdjustmentType;
+  adjustmentDate: string;
+  adjustmentAmount: string;
+  reason: string;
+  issueCreditNote?: boolean;
+  clientRequestId?: string | null;
+}
+
+export interface Warehouse {
+  id: string;
+  businessId: string;
+  code: string;
+  name: string;
+  location: string | null;
+  isDefault: boolean;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WarehouseInput {
+  id?: string;
+  code: string;
+  name: string;
+  location?: string | null;
+  isDefault?: boolean;
+  isActive?: boolean;
+}
+
+export type InventoryMovementType =
+  | 'opening_stock'
+  | 'purchase_receipt'
+  | 'sale_dispatch'
+  | 'warehouse_transfer_out'
+  | 'warehouse_transfer_in'
+  | 'vendor_refusal_receipt'
+  | 'vendor_accepted_return'
+  | 'adjustment_in'
+  | 'adjustment_out'
+  | 'reversal';
+
+export interface InventoryMovement {
+  id: string;
+  businessId: string;
+  warehouseId: string;
+  productId: string;
+  movementDate: string;
+  movementType: InventoryMovementType;
+  quantityDelta: string;
+  unitCostBase: string;
+  totalCostBase: string;
+  sourceType: string | null;
+  sourceId: string | null;
+  transferGroupId: string | null;
+  reversedMovementId: string | null;
+  idempotencyKey: string | null;
+  notes: string | null;
+  status: 'posted' | 'reversed';
+  createdAt: string;
+}
+
+export interface InventoryMovementInput {
+  warehouseId: string;
+  productId: string;
+  movementDate: string;
+  movementType: 'opening_stock' | 'purchase_receipt' | 'adjustment_in' | 'adjustment_out';
+  quantity: string;
+  unitCostBase: string;
+  notes?: string | null;
+  idempotencyKey?: string | null;
+}
+
+export interface WarehouseTransferInput {
+  fromWarehouseId: string;
+  toWarehouseId: string;
+  productId: string;
+  quantity: string;
+  transferDate: string;
+  notes?: string | null;
+  idempotencyKey?: string | null;
+}
+
+export interface InventoryStockBalance {
+  warehouseId: string;
+  warehouseName: string;
+  productId: string;
+  productName: string;
+  sku: string | null;
+  quantityOnHand: string;
+  avgUnitCostBase: string;
+  inventoryValueBase: string;
+}
+
+export interface StockDispatchItem {
+  id: string;
+  businessId: string;
+  dispatchId: string;
+  invoiceItemId: string;
+  productId: string;
+  quantity: string;
+  unitCostBase: string;
+  cogsTotalBase: string;
+  inventoryMovementId: string | null;
+}
+
+export interface StockDispatch {
+  id: string;
+  businessId: string;
+  documentNumber: string;
+  invoiceId: string;
+  warehouseId: string;
+  dispatchDate: string;
+  totalCogsBase: string;
+  notes: string | null;
+  idempotencyKey: string | null;
+  status: 'posted' | 'reversed';
+  reversedAt: string | null;
+  reverseReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+  items: StockDispatchItem[];
+}
+
+export interface StockDispatchInput {
+  invoiceId: string;
+  warehouseId: string;
+  dispatchDate: string;
+  notes?: string | null;
+  idempotencyKey?: string | null;
+  items: Array<{
+    invoiceItemId: string;
+    productId: string;
+    quantity: string;
+  }>;
+}
+
+export type VendorReturnDecision = 'accepted' | 'refused';
+
+export interface VendorReturn {
+  id: string;
+  businessId: string;
+  documentNumber: string;
+  purchaseBillId: string;
+  purchaseBillItemId: string;
+  partyId: string;
+  productId: string;
+  returnDate: string;
+  decision: VendorReturnDecision;
+  quantity: string;
+  transactionCurrency: string;
+  baseCurrency: string;
+  exchangeRate: string;
+  agreedCreditAmount: string;
+  baseCreditAmount: string;
+  unitCostBase: string;
+  warehouseId: string | null;
+  inventoryMovementId: string | null;
+  reason: string;
+  idempotencyKey: string | null;
+  status: 'recorded' | 'reversed';
+  reversedAt: string | null;
+  reverseReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VendorReturnInput {
+  purchaseBillId: string;
+  purchaseBillItemId: string;
+  decision: VendorReturnDecision;
+  quantity: string;
+  agreedCreditAmount?: string;
+  warehouseId?: string | null;
+  returnDate: string;
+  reason: string;
+  idempotencyKey?: string | null;
+}
+
+export type CashBankAccountType = 'cash' | 'bank';
+
+export type CashBankMovementType =
+  | 'opening_balance'
+  | 'receipt'
+  | 'refund_out'
+  | 'vendor_payment'
+  | 'vendor_refund_in'
+  | 'expense'
+  | 'deposit'
+  | 'withdrawal'
+  | 'transfer_out'
+  | 'transfer_in'
+  | 'adjustment';
+
+export type CashBankSourceType =
+  | 'customer_payment'
+  | 'payment_refund'
+  | 'vendor_payment'
+  | 'vendor_refund'
+  | 'expense';
+
+export interface CashBankAccount {
+  id: string;
+  businessId: string;
+  name: string;
+  accountType: CashBankAccountType;
+  currency: string;
+  institutionName: string | null;
+  accountNumberLast4: string | null;
+  openingBalance: string;
+  openingBalanceDate: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CashBankAccountInput {
+  id?: string;
+  name: string;
+  accountType: CashBankAccountType;
+  currency: string;
+  institutionName?: string | null;
+  accountNumberLast4?: string | null;
+  openingBalance: string;
+  openingBalanceDate: string;
+  isActive?: boolean;
+}
+
+export interface CashBankMovement {
+  id: string;
+  businessId: string;
+  accountId: string;
+  documentNumber: string;
+  movementDate: string;
+  movementType: CashBankMovementType;
+  direction: 'in' | 'out';
+  currency: string;
+  amount: string;
+  signedAmount: string;
+  description: string;
+  referenceNo: string | null;
+  sourceType: CashBankSourceType | null;
+  sourceId: string | null;
+  transferGroupId: string | null;
+  idempotencyKey: string | null;
+  status: 'posted' | 'voided';
+  voidedAt: string | null;
+  voidReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CashBankMovementInput {
+  accountId: string;
+  movementDate: string;
+  movementType: 'deposit' | 'withdrawal' | 'adjustment';
+  direction?: 'in' | 'out';
+  amount: string;
+  description: string;
+  referenceNo?: string | null;
+  idempotencyKey?: string | null;
+}
+
+export interface CashBankTransferInput {
+  fromAccountId: string;
+  toAccountId: string;
+  transferDate: string;
+  amount: string;
+  description: string;
+  referenceNo?: string | null;
+  idempotencyKey?: string | null;
+}
+
+export interface BankStatementLine {
+  id: string;
+  businessId: string;
+  sessionId: string;
+  lineDate: string;
+  description: string;
+  referenceNo: string | null;
+  signedAmount: string;
+  matchedMovementId: string | null;
+}
+
+export interface BankReconciliationSession {
+  id: string;
+  businessId: string;
+  accountId: string;
+  statementDate: string;
+  statementClosingBalance: string;
+  bookBalance: string;
+  matchedBalance: string;
+  differenceAmount: string;
+  notes: string | null;
+  status: 'draft' | 'finalized';
+  finalizedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lines: BankStatementLine[];
+}
+
+export interface BankReconciliationInput {
+  accountId: string;
+  statementDate: string;
+  statementClosingBalance: string;
+  notes?: string | null;
+  lines: Array<{
+    lineDate: string;
+    description: string;
+    referenceNo?: string | null;
+    signedAmount: string;
+  }>;
+}

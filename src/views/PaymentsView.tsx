@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { OpenBizRepository } from '../data/repository';
+import { CashAccountSelect } from '../components/CashAccountSelect';
 import { exportRowsToCsv } from '../lib/csvExport';
 import { CURRENCIES, formatCurrency, getEffectiveDecimalPlaces } from '../lib/currency';
 import { getAllocationRefundableRemaining, getCustomerPaymentMetrics } from '../lib/salesMath';
@@ -115,6 +116,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
   const [payFormPartyId, setPayFormPartyId] = useState('');
   const [payFormDate, setPayFormDate] = useState(today);
   const [payFormMethod, setPayFormMethod] = useState<PaymentMethod>('bank_transfer');
+  const [payCashAccountId, setPayCashAccountId] = useState('');
   const [payFormRef, setPayFormRef] = useState('');
   const [payFormNotes, setPayFormNotes] = useState('');
   const [payFormCurrency, setPayFormCurrency] = useState(snapshot.business.defaultCurrency);
@@ -129,6 +131,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
   const [refundType, setRefundType] = useState<RefundType>('refund');
   const [refundDate, setRefundDate] = useState(today);
   const [refundMethod, setRefundMethod] = useState<PaymentMethod>('bank_transfer');
+  const [refundCashAccountId, setRefundCashAccountId] = useState('');
   const [refundRef, setRefundRef] = useState('');
   const [refundAmount, setRefundAmount] = useState('0');
   const [refundReason, setRefundReason] = useState('');
@@ -247,6 +250,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
       setPayFormPartyId(firstCust?.id ?? ONE_TIME_PARTY_OPTION);
       setPayFormDate(today);
       setPayFormMethod('bank_transfer');
+      setPayCashAccountId('');
       setPayFormRef('');
       setPayFormNotes('');
       setPayFormCurrency(firstCust?.defaultCurrency || snapshot.business.defaultCurrency);
@@ -302,6 +306,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
     setPayFormPartyId(firstCust?.id ?? ONE_TIME_PARTY_OPTION);
     setPayFormDate(today);
     setPayFormMethod('bank_transfer');
+    setPayCashAccountId('');
     setPayFormRef('');
     setPayFormNotes('');
     const curr = firstCust?.defaultCurrency || snapshot.business.defaultCurrency;
@@ -384,6 +389,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
         exchangeRate: payFormCurrency === snapshot.business.defaultCurrency ? '1' : payFormRate,
         amount: payFormAmount,
         paymentMethod: payFormMethod,
+        cashAccountId: payCashAccountId || null,
         referenceNo: payFormRef.trim() || null,
         notes: payFormNotes.trim() || null,
         allocations,
@@ -445,6 +451,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
     setRefundType(initialType);
     setRefundDate(today);
     setRefundMethod(payment.paymentMethod);
+    setRefundCashAccountId('');
     setRefundRef('');
     setRefundReason('');
 
@@ -536,6 +543,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
         refundDate,
         amount: refundAmount,
         paymentMethod: refundMethod,
+        cashAccountId: refundCashAccountId || null,
         referenceNo: refundRef.trim() || null,
         reason: refundReason.trim(),
         refundAllocations,
@@ -1464,6 +1472,14 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                 </select>
               </label>
 
+              <CashAccountSelect
+                repo={repo}
+                snapshot={snapshot}
+                currency={payFormCurrency}
+                value={payCashAccountId}
+                onChange={setPayCashAccountId}
+              />
+
               {payFormCurrency !== snapshot.business.defaultCurrency ? (
                 <label className="block space-y-1">
                   <span className="font-medium text-slate-700 dark:text-slate-300">Exchange Rate</span>
@@ -1776,6 +1792,17 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                   ))}
                 </select>
               </label>
+
+              <div className="sm:col-span-2">
+                <CashAccountSelect
+                  repo={repo}
+                  snapshot={snapshot}
+                  currency={refundingPayment.transactionCurrency}
+                  value={refundCashAccountId}
+                  onChange={setRefundCashAccountId}
+                  label="Refund from Cash / Bank Account (optional)"
+                />
+              </div>
             </div>
 
             {refundingPayment.allocations.length > 0 ? (

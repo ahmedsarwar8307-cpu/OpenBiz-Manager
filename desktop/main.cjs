@@ -302,7 +302,7 @@ app.whenReady().then(async () => {
     const message = error instanceof Error ? error.message : String(error);
     console.error('OpenBiz Manager startup failed:', message);
     if (isSmokeTest) {
-      process.stderr.write('OPENBIZ_DESKTOP_SMOKE_TEST_FAIL: ' + message + '\\n');
+      process.stderr.write('OPENBIZ_DESKTOP_SMOKE_TEST_FAIL: ' + message + '\n');
       process.exitCode = 1;
     } else {
       dialog.showErrorBox('OpenBiz Manager could not start', message);

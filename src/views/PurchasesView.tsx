@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { PurchaseBillModal } from '../components/PurchaseBillModal';
+import { CashAccountSelect } from '../components/CashAccountSelect';
 import type { OpenBizRepository } from '../data/repository';
 import { exportRowsToCsv } from '../lib/csvExport';
 import { CURRENCIES, formatCurrency, getEffectiveDecimalPlaces } from '../lib/currency';
@@ -121,6 +122,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
   const [vpFormPartyId, setVpFormPartyId] = useState('');
   const [vpFormDate, setVpFormDate] = useState(today);
   const [vpFormMethod, setVpFormMethod] = useState<PaymentMethod>('bank_transfer');
+  const [vpCashAccountId, setVpCashAccountId] = useState('');
   const [vpFormRef, setVpFormRef] = useState('');
   const [vpFormNotes, setVpFormNotes] = useState('');
   const [vpFormCurrency, setVpFormCurrency] = useState(snapshot.business.defaultCurrency);
@@ -135,6 +137,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
   const [vrType, setVrType] = useState<RefundType>('refund');
   const [vrDate, setVrDate] = useState(today);
   const [vrMethod, setVrMethod] = useState<PaymentMethod>('bank_transfer');
+  const [vrCashAccountId, setVrCashAccountId] = useState('');
   const [vrAmount, setVrAmount] = useState('0');
   const [vrReason, setVrReason] = useState('');
   const [vrAllocMap, setVrAllocMap] = useState<Record<string, string>>({});
@@ -339,6 +342,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
     }
     setVpFormDate(today);
     setVpFormMethod('bank_transfer');
+    setVpCashAccountId('');
     setVpFormRef('');
     setVpFormNotes('');
     setError(null);
@@ -416,6 +420,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
         exchangeRate: vpFormCurrency === snapshot.business.defaultCurrency ? '1' : vpFormRate,
         amount: vpFormAmount,
         paymentMethod: vpFormMethod,
+        cashAccountId: vpCashAccountId || null,
         referenceNo: vpFormRef.trim() || null,
         notes: vpFormNotes.trim() || null,
         allocations,
@@ -474,6 +479,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
     setVrType('refund');
     setVrDate(today);
     setVrMethod(vp.paymentMethod);
+    setVrCashAccountId('');
     setVrAmount(metrics.availableToRefund);
     setVrReason('');
     const init: Record<string, string> = {};
@@ -528,6 +534,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
         refundDate: vrDate,
         amount: vrAmount,
         paymentMethod: vrMethod,
+        cashAccountId: vrCashAccountId || null,
         reason: vrReason.trim(),
         refundAllocations,
       });
@@ -1636,6 +1643,14 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                 </select>
               </label>
 
+              <CashAccountSelect
+                repo={repo}
+                snapshot={snapshot}
+                currency={vpFormCurrency}
+                value={vpCashAccountId}
+                onChange={setVpCashAccountId}
+              />
+
               {vpFormCurrency !== snapshot.business.defaultCurrency ? (
                 <label className="block space-y-1">
                   <span className="font-medium text-slate-700 dark:text-slate-300">Exchange Rate</span>
@@ -1901,6 +1916,17 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                   ))}
                 </select>
               </label>
+
+              <div className="sm:col-span-2">
+                <CashAccountSelect
+                  repo={repo}
+                  snapshot={snapshot}
+                  currency={refundingVp.transactionCurrency}
+                  value={vrCashAccountId}
+                  onChange={setVrCashAccountId}
+                  label="Deposit Refund to Cash / Bank Account (optional)"
+                />
+              </div>
             </div>
 
             {refundingVp.allocations.length > 0 ? (

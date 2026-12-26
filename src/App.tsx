@@ -18,6 +18,8 @@ import { ProjectsView } from './views/ProjectsView';
 import { PurchasesView } from './views/PurchasesView';
 import { QuotationsView } from './views/QuotationsView';
 import { ReportsView } from './views/ReportsView';
+import { ReturnsWarehouseView } from './views/ReturnsWarehouseView';
+import { CashBankView } from './views/CashBankView';
 import { SalespeopleView } from './views/SalespeopleView';
 import { SettingsView, type SettingsTab } from './views/SettingsView';
 import { StageRoadmapView } from './views/StageRoadmapView';
@@ -415,6 +417,23 @@ export const App: React.FC = () => {
             snapshot={snapshot}
             onRefreshSnapshot={refreshSnapshot}
             navigationIntent={navigationIntent}
+          />
+        );
+      case 'returns_warehouse':
+        return (
+          <ReturnsWarehouseView
+            key={bizKey}
+            repo={repo}
+            snapshot={snapshot}
+            onRefreshSnapshot={refreshSnapshot}
+          />
+        );
+      case 'cash_bank':
+        return (
+          <CashBankView
+            key={bizKey}
+            repo={repo}
+            snapshot={snapshot}
           />
         );
       case 'projects':

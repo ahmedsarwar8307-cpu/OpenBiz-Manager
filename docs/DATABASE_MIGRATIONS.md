@@ -56,6 +56,17 @@ This project keeps all PostgreSQL schema definitions, currency rounding function
 
 18. `supabase/migrations/018_daily_expense_registers.sql` — Forward-only upgrade creating `daily_expense_registers` (batch header with `client_request_id` partial unique index for idempotency, forced RLS, and 4 explicit policies gated by `expenses` module and `expenses.write`), adding backward-compatible columns `source` (`'general' | 'daily_register'`, default `'general'`), `daily_register_id` (composite FK), `payee_name`, and `notes` to `expenses` with indexes, and adding atomic, idempotent `rpc_save_daily_expense_register` (`SET search_path = ''`, explicit `REVOKE`/`GRANT`, two-pass validate-then-insert, `next_document_number`, `round_currency`, and audit logging).
 
+## Production Readiness Forward-Only Migrations (2026-12-23 to 2026-12-26)
+
+To avoid any numbering collision with discarded unmerged PR #8/#9 migrations (`019`/`020`/`021`), all post-`018` production-readiness migrations use timestamped filenames sorting strictly after `20261223130829_fix_invoice_cancellation_trim.sql`:
+
+19. `supabase/migrations/20261223130829_fix_invoice_cancellation_trim.sql` — Existing baseline migration on `main`. *(Note: accidentally removed payment/credit-note guards from `rpc_cancel_invoice`; restored forward-only in `20261226000100`.)*
+20. `supabase/migrations/20261226000100_phase1_restore_guards_and_customer_adjustments.sql` — Phase 1 forward-only fix: replaces `pg_catalog.trim` with `pg_catalog.btrim` in `rpc_create_business`, restores `rpc_cancel_invoice` guards blocking active payments/credit notes/customer adjustments, extends `document_sequences` / `audit_logs` checks, adds forced-RLS `customer_order_adjustments` table (4 policies, partial unique idempotency index), and adds `rpc_record_customer_adjustment` + `rpc_void_customer_adjustment` (`SECURITY DEFINER`, `SET search_path = ''`, explicit `REVOKE`/`GRANT`).
+21. `supabase/migrations/20261226000200_phase2_warehouses_inventory_and_vendor_returns.sql` — Phase 2 forward-only upgrade: forced-RLS tables `warehouses`, `inventory_movements`, `stock_dispatches`, `stock_dispatch_items`, and `vendor_returns` (strict CHECK enforcing `accepted` reduces payable with zero stock receipt while `refused` leaves payable unchanged and receives stock into a warehouse). Adds `v_warehouse_stock_balances`, `v_sales_cogs_summary`, updates `v_purchase_bill_balances` to subtract active `accepted` vendor returns only, and defines atomic RPCs (`rpc_upsert_warehouse`, `rpc_record_inventory_movement`, `rpc_transfer_warehouse_stock`, `rpc_reverse_inventory_movement`, `rpc_create_stock_dispatch`, `rpc_reverse_stock_dispatch`, `rpc_record_vendor_return`, `rpc_reverse_vendor_return`). **Invoices never auto-deduct inventory.**
+22. `supabase/migrations/20261226000300_phase3_cash_bank_and_reconciliation.sql` — Phase 3 forward-only upgrade: forced-RLS tables `cash_bank_accounts`, `cash_bank_movements` (partial unique indexes on `idempotency_key` and `(business_id, source_type, source_id) WHERE status = 'posted'`), `bank_reconciliation_sessions`, and `bank_statement_lines`, plus `v_cash_bank_account_balances`. Adds atomic RPCs (`rpc_upsert_cash_bank_account`, `rpc_record_cash_bank_movement`, `rpc_sync_source_cash_movement` reading **`expenses.total_amount`**, `rpc_transfer_cash_bank` same-currency paired legs, `rpc_void_cash_bank_movement` blocking manual void while linked source is active, `rpc_create_bank_reconciliation`, `rpc_match_statement_line`, `rpc_finalize_bank_reconciliation`).
+
+**Do NOT apply** unmerged PR #8/#9 migrations (`019`, `020`, `021`) on top of this sequence. Never edit already-applied migration files.
+
 ## Applying Migrations via Supabase CLI
 
 ```powershell
@@ -69,5 +80,5 @@ npx supabase@latest db push --remote
 **Important:** Supabase CLI v3 uses the local database by default for database commands. The --remote flag explicitly targets the linked hosted Supabase project. Always inspect migration history and dry-run output before applying migrations.
 ## Security Verification Note
 
-- Stage 1–6 and Final Upgrade static SQL & client/server unit checks in `tests/` verify forced RLS across all business-owned tables, `SET search_path = ''` on all `SECURITY DEFINER` RPCs, zero floating-point financial columns, multi-tax arithmetic, and `security_invoker = true` reporting views.
+- Stage 1–6, Final Upgrade, and Phase 1–3 static SQL & client/server unit checks in `tests/` verify forced RLS across all business-owned tables, `SET search_path = ''` on all `SECURITY DEFINER` RPCs, zero floating-point financial columns, multi-tax arithmetic, and `security_invoker = true` reporting views.
 - Live PostgreSQL execution tests and `pg_dump`/`pg_restore` disaster-recovery drills require a real Supabase / PostgreSQL 15+ instance (see `BACKUP_AND_RECOVERY.md`).

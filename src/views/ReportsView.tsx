@@ -8,6 +8,7 @@ import { buildReportTabExport, type ReportTab } from '../lib/reportExport';
 import type { Stage4BusinessReport } from '../lib/salesMath';
 import type {
   BusinessWorkspaceSnapshot,
+  InventoryStockBalance,
   Party,
   Product,
   Project,
@@ -45,6 +46,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ repo, snapshot }) => {
   );
   const projectsEnabled = snapshot.modules.some((m) => m.moduleKey === 'projects' && m.isEnabled);
   const salespeopleEnabled = snapshot.modules.some((m) => m.moduleKey === 'salespeople' && m.isEnabled);
+  const inventoryEnabled = snapshot.modules.some((m) => m.moduleKey === 'returns_warehouse' && m.isEnabled);
 
   const [activeTab, setActiveTab] = useState<ReportTab>('sales');
   const [dateFrom, setDateFrom] = useState('');
@@ -76,6 +78,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ repo, snapshot }) => {
       salespeople: Salesperson[];
       projects?: Project[];
     };
+  } | null>(null);
+  const [stockSummary, setStockSummary] = useState<{
+    rows: InventoryStockBalance[];
+    totalValueBase: string;
+    totalUnits: string;
+  } | null>(null);
+  const [cogsSummary, setCogsSummary] = useState<{
+    dispatchCount: number;
+    totalCogsBase: string;
   } | null>(null);
 
   const activeFilters: Stage5ReportFilters = useMemo(
@@ -128,18 +139,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ repo, snapshot }) => {
     setLoading(true);
     setError(null);
     try {
-      const [data, presets] = await Promise.all([
+      const [data, presets, stockData, cogs] = await Promise.all([
         repo.getBusinessReport(snapshot.business.id, activeFilters),
         repo.listSavedFilters(snapshot.business.id, 'reports'),
+        inventoryEnabled ? repo.getInventoryStockBalances(snapshot.business.id).catch(() => null) : Promise.resolve(null),
+        inventoryEnabled
+          ? repo.getCogsSummary(snapshot.business.id, activeFilters.dateFrom, activeFilters.dateTo).catch(() => null)
+          : Promise.resolve(null),
       ]);
       setReportData(data);
       setSavedFilters(presets);
+      setStockSummary(stockData);
+      setCogsSummary(cogs);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to generate business report.');
     } finally {
       setLoading(false);
     }
-  }, [repo, snapshot.business.id, activeFilters]);
+  }, [repo, snapshot.business.id, activeFilters, inventoryEnabled]);
 
   useEffect(() => {
     loadReport();
@@ -660,6 +677,46 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ repo, snapshot }) => {
               </div>
             </div>
           </div>
+
+          {inventoryEnabled && (stockSummary || cogsSummary) ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                <div className="text-xs text-slate-500 dark:text-slate-400">Inventory Valuation ({baseCurrency})</div>
+                <div className="mt-1.5 text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
+                  {formatCurrency(stockSummary?.totalValueBase ?? '0', baseCurrency, currencyOpts)}
+                </div>
+                <div className="mt-1 text-[11px] text-slate-500 tabular-nums-mono">
+                  {stockSummary?.totalUnits ?? '0'} units across {stockSummary?.rows.length ?? 0} stocked SKU/warehouse row{(stockSummary?.rows.length ?? 0) === 1 ? '' : 's'}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                <div className="text-xs text-slate-500 dark:text-slate-400">Dispatched COGS ({baseCurrency})</div>
+                <div className="mt-1.5 text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums-mono">
+                  {formatCurrency(cogsSummary?.totalCogsBase ?? '0', baseCurrency, currencyOpts)}
+                </div>
+                <div className="mt-1 text-[11px] text-slate-500 tabular-nums-mono">
+                  {cogsSummary?.dispatchCount ?? 0} active stock dispatch{(cogsSummary?.dispatchCount ?? 0) === 1 ? '' : 'es'}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                <div className="text-xs text-slate-500 dark:text-slate-400">Est. Gross Profit (Ex-Tax − COGS)</div>
+                <div className="mt-1.5 text-lg font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums-mono">
+                  {formatCurrency(
+                    new Decimal(reportData.report.sales.revenueExTaxBase || 0)
+                      .minus(cogsSummary?.totalCogsBase ?? '0')
+                      .toString(),
+                    baseCurrency,
+                    currencyOpts,
+                  )}
+                </div>
+                <div className="mt-1 text-[11px] text-slate-500">
+                  Based on explicit stock dispatches only
+                </div>
+              </div>
+            </div>
+          ) : null}
 
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2 text-xs font-semibold">

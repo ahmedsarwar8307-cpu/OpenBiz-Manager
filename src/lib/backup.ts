@@ -75,6 +75,26 @@ export const ALL_V1_BACKUP_DATASETS = [
 export const ALL_LIVE_BACKUP_DATASETS = [...ALL_V1_BACKUP_DATASETS, 'customFields'] as const;
 
 /**
+ * Extended datasets introduced in forward-only migrations 20261226000100–20261226000300.
+ * Kept backward-compatible so pre-Phase-1 openbiz-backup-v1 bundles remain verifiable.
+ */
+export const PHASE1_EXTENDED_BACKUP_DATASETS = [
+  'customerOrderAdjustments',
+  'warehouses',
+  'inventoryMovements',
+  'stockDispatches',
+  'vendorReturns',
+  'cashBankAccounts',
+  'cashBankMovements',
+  'bankReconciliations',
+] as const;
+
+export const ALL_PHASE1_BACKUP_DATASETS = [
+  ...ALL_V1_BACKUP_DATASETS,
+  ...PHASE1_EXTENDED_BACKUP_DATASETS,
+] as const;
+
+/**
  * Datasets where rows may legitimately omit a single `id` column in legacy Demo backups
  * and use a composite natural key instead.
  */

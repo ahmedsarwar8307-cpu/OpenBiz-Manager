@@ -41,6 +41,14 @@ import {
   getVendorPaymentMetrics,
   type Stage4BusinessReport,
 } from '../lib/salesMath';
+import {
+  assertValidCashMovement,
+  assertValidVendorReturnDecision,
+  deriveCashAccountBalance,
+  deriveCogsSummary,
+  deriveReconciliationSummary,
+  deriveWarehouseStockBalances,
+} from '../lib/phase1Math';
 import type { PdfRenderPayload } from '../../server/pdfRenderer';
 import {
   MODULE_DEFINITIONS,
@@ -154,6 +162,27 @@ import {
   type VendorPaymentQueryParams,
   type VendorPaymentRefund,
   type VendorPaymentRefundInput,
+  type BankReconciliationInput,
+  type BankReconciliationSession,
+  type BankStatementLine,
+  type CashBankAccount,
+  type CashBankAccountInput,
+  type CashBankMovement,
+  type CashBankMovementInput,
+  type CashBankSourceType,
+  type CashBankTransferInput,
+  type CustomerOrderAdjustment,
+  type CustomerOrderAdjustmentInput,
+  type InventoryMovement,
+  type InventoryMovementInput,
+  type InventoryStockBalance,
+  type StockDispatch,
+  type StockDispatchInput,
+  type VendorReturn,
+  type VendorReturnInput,
+  type Warehouse,
+  type WarehouseInput,
+  type WarehouseTransferInput,
 } from '../types/openbiz';
 
 const DEMO_STORAGE_KEY = 'openbiz_demo_v1';
@@ -197,6 +226,14 @@ interface DemoDatabaseState {
   invitations: BusinessInvitationRecord[];
   rolePermissions: RolePermissionRule[];
   demoActorRoleByBusiness: Record<string, RoleKey>;
+  customerOrderAdjustments: CustomerOrderAdjustment[];
+  warehouses: Warehouse[];
+  inventoryMovements: InventoryMovement[];
+  stockDispatches: StockDispatch[];
+  vendorReturns: VendorReturn[];
+  cashBankAccounts: CashBankAccount[];
+  cashBankMovements: CashBankMovement[];
+  bankReconciliations: BankReconciliationSession[];
 }
 
 function makeId(): string {
@@ -216,8 +253,12 @@ function nowIso(): string {
 
 function buildDefaultModulesForBusiness(businessId: string, createdAt: string): BusinessModule[] {
   return MODULE_DEFINITIONS.map((def) => {
-    // Enable Salespeople by default in Demo workspaces only (keeps MODULE_DEFINITIONS defaultEnabled = false for Live).
-    const isEnabled = def.key === 'salespeople' ? true : def.defaultEnabled;
+    // Enable Salespeople, Returns & Warehouse, and Cash & Bank by default in Demo workspaces only
+    // (keeps MODULE_DEFINITIONS defaultEnabled = false for Live opt-in safety).
+    const isEnabled =
+      def.key === 'salespeople' || def.key === 'returns_warehouse' || def.key === 'cash_bank'
+        ? true
+        : def.defaultEnabled;
     return {
       id: makeId(),
       businessId,
@@ -235,10 +276,15 @@ function buildDefaultSequencesForBusiness(businessId: string): DocumentSequence[
     { type: 'invoice', prefix: 'INV-', reset: 'yearly' },
     { type: 'payment', prefix: 'PAY-', reset: 'yearly' },
     { type: 'credit_note', prefix: 'CN-', reset: 'yearly' },
+    { type: 'customer_adjustment', prefix: 'CADJ-', reset: 'yearly' },
     { type: 'purchase_bill', prefix: 'BILL-', reset: 'yearly' },
     { type: 'vendor_payment', prefix: 'VPAY-', reset: 'yearly' },
+    { type: 'vendor_return', prefix: 'VRET-', reset: 'yearly' },
     { type: 'expense', prefix: 'EXP-', reset: 'yearly' },
     { type: 'project', prefix: 'PRJ-', reset: 'never' },
+    { type: 'stock_dispatch', prefix: 'DSP-', reset: 'yearly' },
+    { type: 'warehouse_transfer', prefix: 'WTRF-', reset: 'yearly' },
+    { type: 'cash_movement', prefix: 'CASH-', reset: 'yearly' },
   ];
   return specs.map((s) => ({
     id: makeId(),
@@ -250,6 +296,104 @@ function buildDefaultSequencesForBusiness(businessId: string): DocumentSequence[
     resetPolicy: s.reset,
     lastResetPeriod: null,
   }));
+}
+
+function syncDemoCashMovementForSource(
+  state: DemoDatabaseState,
+  businessId: string,
+  accountId: string,
+  params: {
+    sourceType: CashBankSourceType;
+    sourceId: string;
+    movementDate: string;
+    movementType: CashBankMovement['movementType'];
+    direction: 'in' | 'out';
+    currency: string;
+    amount: string;
+    description: string;
+    referenceNo?: string | null;
+    clientRequestId?: string | null;
+  },
+): CashBankMovement {
+  const existing = state.cashBankMovements.find(
+    (m) =>
+      m.businessId === businessId &&
+      m.sourceType === params.sourceType &&
+      m.sourceId === params.sourceId &&
+      m.status === 'posted',
+  );
+  if (existing) return existing;
+
+  const account = state.cashBankAccounts.find(
+    (a) => a.id === accountId && a.businessId === businessId && a.isActive,
+  );
+  if (!account) {
+    throw new Error('Selected Cash & Bank account was not found or is inactive.');
+  }
+  if (account.currency !== params.currency) {
+    throw new Error(
+      `Currency mismatch: transaction currency (${params.currency}) does not match account currency (${account.currency}).`,
+    );
+  }
+  const set = state.settings.find((s) => s.businessId === businessId);
+  const decimals = getEffectiveDecimalPlaces(params.currency, set?.decimalPlacesOverride);
+  const amtDec = new Decimal(params.amount || 0);
+  if (amtDec.lte(0)) {
+    throw new Error('Cash movement amount must be greater than zero.');
+  }
+  const amtStr = roundToStorageString(amtDec, decimals, set?.roundingMode ?? 'half_up');
+  const signedStr = params.direction === 'in' ? amtStr : new Decimal(amtStr).neg().toFixed(decimals);
+  const docNo = consumeNextDocumentNumber(state, businessId, 'cash_movement');
+  const ts = nowIso();
+  const mov: CashBankMovement = {
+    id: makeId(),
+    businessId,
+    accountId: account.id,
+    documentNumber: docNo,
+    movementDate: params.movementDate,
+    movementType: params.movementType,
+    direction: params.direction,
+    currency: params.currency,
+    amount: amtStr,
+    signedAmount: signedStr,
+    description: params.description.trim(),
+    referenceNo: params.referenceNo?.trim() || null,
+    sourceType: params.sourceType,
+    sourceId: params.sourceId,
+    transferGroupId: null,
+    idempotencyKey: params.clientRequestId?.trim() || `${params.sourceType}:${params.sourceId}`,
+    status: 'posted',
+    voidedAt: null,
+    voidReason: null,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  assertValidCashMovement(mov);
+  state.cashBankMovements.unshift(mov);
+  return mov;
+}
+
+function voidDemoCashMovementForSource(
+  state: DemoDatabaseState,
+  businessId: string,
+  sourceType: CashBankSourceType,
+  sourceId: string,
+  reason: string,
+): void {
+  const ts = nowIso();
+  for (const m of state.cashBankMovements) {
+    if (
+      m.businessId === businessId &&
+      m.sourceType === sourceType &&
+      m.sourceId === sourceId &&
+      m.status === 'posted'
+    ) {
+      m.status = 'voided';
+      m.voidedAt = ts;
+      m.voidReason = reason;
+      m.updatedAt = ts;
+    }
+  }
 }
 
 function defaultHeaderConfig(): DocumentHeaderConfig {
@@ -1820,6 +1964,14 @@ export function createSeedDemoState(): DemoDatabaseState {
       [biz1Id]: 'owner',
       [biz2Id]: 'owner',
     },
+    customerOrderAdjustments: [],
+    warehouses: [],
+    inventoryMovements: [],
+    stockDispatches: [],
+    vendorReturns: [],
+    cashBankAccounts: [],
+    cashBankMovements: [],
+    bankReconciliations: [],
   };
 }
 
@@ -1860,6 +2012,8 @@ export function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState 
   const demoUpgradeTargets: Array<{ moduleKey: ModuleKey; auditPattern: RegExp; dependsOn: ModuleKey[] }> = [
     { moduleKey: 'projects', auditPattern: /\bprojects\b/i, dependsOn: [] },
     { moduleKey: 'salespeople', auditPattern: /\bsalespeople\b/i, dependsOn: ['sales_invoices'] },
+    { moduleKey: 'returns_warehouse', auditPattern: /\breturns[_\s&]+warehouse\b/i, dependsOn: [] },
+    { moduleKey: 'cash_bank', auditPattern: /\bcash[_\s&]+bank\b/i, dependsOn: [] },
   ];
   for (const biz of raw.businesses ?? []) {
     for (const target of demoUpgradeTargets) {
@@ -2068,6 +2222,72 @@ export function hydrateStageDefaults(raw: DemoDatabaseState): DemoDatabaseState 
   if (!Array.isArray(raw.projectCosts)) raw.projectCosts = [];
   if (!Array.isArray(raw.projectExpenses)) raw.projectExpenses = [];
   if (!Array.isArray(raw.projectDocuments)) raw.projectDocuments = [];
+  if (!Array.isArray(raw.customerOrderAdjustments)) raw.customerOrderAdjustments = [];
+  if (!Array.isArray(raw.warehouses)) raw.warehouses = [];
+  if (!Array.isArray(raw.inventoryMovements)) raw.inventoryMovements = [];
+  if (!Array.isArray(raw.stockDispatches)) raw.stockDispatches = [];
+  if (!Array.isArray(raw.vendorReturns)) raw.vendorReturns = [];
+  if (!Array.isArray(raw.cashBankAccounts)) raw.cashBankAccounts = [];
+  if (!Array.isArray(raw.cashBankMovements)) raw.cashBankMovements = [];
+  if (!Array.isArray(raw.bankReconciliations)) raw.bankReconciliations = [];
+  if (!Array.isArray(raw.sequences)) raw.sequences = [];
+
+  for (const biz of raw.businesses ?? []) {
+    const seqDefaults = buildDefaultSequencesForBusiness(biz.id);
+    for (const defSeq of seqDefaults) {
+      if (!raw.sequences.some((s) => s.businessId === biz.id && s.documentType === defSeq.documentType)) {
+        raw.sequences.push(defSeq);
+      }
+    }
+    if (!raw.warehouses.some((w) => w.businessId === biz.id)) {
+      const ts = biz.createdAt || nowIso();
+      raw.warehouses.push({
+        id: makeId(),
+        businessId: biz.id,
+        code: 'MAIN',
+        name: 'Main Warehouse',
+        location: 'Primary Facility',
+        isDefault: true,
+        isActive: true,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+    }
+    if (!raw.cashBankAccounts.some((a) => a.businessId === biz.id)) {
+      const ts = biz.createdAt || nowIso();
+      const dateStr = ts.slice(0, 10);
+      raw.cashBankAccounts.push(
+        {
+          id: makeId(),
+          businessId: biz.id,
+          name: 'Petty Cash',
+          accountType: 'cash',
+          currency: biz.defaultCurrency,
+          institutionName: null,
+          accountNumberLast4: null,
+          openingBalance: '0.00',
+          openingBalanceDate: dateStr,
+          isActive: true,
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        {
+          id: makeId(),
+          businessId: biz.id,
+          name: 'Business Bank Account',
+          accountType: 'bank',
+          currency: biz.defaultCurrency,
+          institutionName: 'Primary Commercial Bank',
+          accountNumberLast4: '0001',
+          openingBalance: '0.00',
+          openingBalanceDate: dateStr,
+          isActive: true,
+          createdAt: ts,
+          updatedAt: ts,
+        },
+      );
+    }
+  }
   if (!Array.isArray(raw.memberships)) {
     raw.memberships = [];
     for (const biz of raw.businesses) {
@@ -2128,7 +2348,7 @@ function readState(): DemoDatabaseState {
       }
     }
   }
-  activeDemoState = createSeedDemoState();
+  activeDemoState = hydrateStageDefaults(createSeedDemoState());
   return activeDemoState;
 }
 
@@ -2472,7 +2692,7 @@ export const demoStore = {
       throw new Error('Unsupported recovery action.');
     }
     await clearDemoIdbStorage(DEMO_STORAGE_KEY);
-    const seeded = createSeedDemoState();
+    const seeded = hydrateStageDefaults(createSeedDemoState());
     const ts = new Date().toISOString();
     activeDemoState = seeded;
     storageHealth = {
@@ -2493,7 +2713,7 @@ export const demoStore = {
   },
 
   reset(): DemoDatabaseState {
-    const seeded = createSeedDemoState();
+    const seeded = hydrateStageDefaults(createSeedDemoState());
     const ts = new Date().toISOString();
     activeDemoState = seeded;
     storageHealth = {
@@ -4237,9 +4457,12 @@ export const demoStore = {
       undefined,
       set?.decimalPlacesOverride,
     );
-    if (new Decimal(bal.netAmountPaid).gt(0) || new Decimal(bal.creditApplied).gt(0)) {
+    const activeAdj = (state.customerOrderAdjustments ?? []).some(
+      (a) => a.businessId === businessId && a.invoiceId === invoiceId && a.status === 'recorded',
+    );
+    if (new Decimal(bal.netAmountPaid).gt(0) || new Decimal(bal.creditApplied).gt(0) || activeAdj) {
       throw new Error(
-        'Cannot cancel an invoice with active net payments or applied credit notes. Refund/reverse payments or void credit notes first.',
+        'Cannot cancel an invoice with active net payments, applied credit notes, or recorded adjustments. Refund/reverse payments, void credit notes, or void adjustments first.',
       );
     }
 
@@ -4694,6 +4917,20 @@ export const demoStore = {
     };
 
     state.payments.unshift(payment);
+    if (input.cashAccountId) {
+      syncDemoCashMovementForSource(state, businessId, input.cashAccountId, {
+        sourceType: 'customer_payment',
+        sourceId: payment.id,
+        movementDate: payment.paymentDate,
+        movementType: 'receipt',
+        direction: 'in',
+        currency: payment.transactionCurrency,
+        amount: payment.amount,
+        description: `Customer Payment ${docNumber}`,
+        referenceNo: payment.referenceNo,
+        clientRequestId: input.clientRequestId,
+      });
+    }
     const payerName = party?.displayName || resolvedRecipientLabel || 'One-Time Recipient';
     appendAudit(
       state,
@@ -4898,6 +5135,20 @@ export const demoStore = {
     };
 
     state.paymentRefunds.unshift(refund);
+    if (input.cashAccountId) {
+      syncDemoCashMovementForSource(state, businessId, input.cashAccountId, {
+        sourceType: 'payment_refund',
+        sourceId: refund.id,
+        movementDate: refund.refundDate,
+        movementType: 'refund_out',
+        direction: 'out',
+        currency: pay.transactionCurrency,
+        amount: refund.amount,
+        description: `Customer Refund ${refundNumber}`,
+        referenceNo: refund.referenceNo,
+        clientRequestId: input.clientRequestId,
+      });
+    }
     if (input.refundType === 'reversal' && refundAmt.eq(metrics.availableToRefund)) {
       pay.status = 'reversed';
       pay.updatedAt = ts;
@@ -4937,6 +5188,8 @@ export const demoStore = {
       pay.status = 'recorded';
       pay.updatedAt = ts;
     }
+
+    voidDemoCashMovementForSource(state, businessId, 'payment_refund', refund.id, `Source refund voided: ${cleanReason}`);
 
     appendAudit(state, businessId, 'void_payment_refund', 'payment_refunds', refund.id, `Voided ${refund.refundNumber}: ${cleanReason}`);
     writeState(state);
@@ -5133,6 +5386,7 @@ export const demoStore = {
     const ledger = {
       vendorPayments: state.vendorPayments.filter((p) => p.businessId === businessId),
       vendorRefunds: state.vendorPaymentRefunds.filter((r) => r.businessId === businessId),
+      vendorReturns: (state.vendorReturns ?? []).filter((r) => r.businessId === businessId),
     };
     const result: Record<string, DerivedPurchaseBillBalance> = {};
     for (const bill of state.purchaseBills) {
@@ -5319,6 +5573,7 @@ export const demoStore = {
       {
         vendorPayments: state.vendorPayments.filter((p) => p.businessId === businessId),
         vendorRefunds: state.vendorPaymentRefunds.filter((r) => r.businessId === businessId),
+        vendorReturns: (state.vendorReturns ?? []).filter((r) => r.businessId === businessId),
       },
       undefined,
       set?.decimalPlacesOverride,
@@ -5416,6 +5671,7 @@ export const demoStore = {
     const ledger = {
       vendorPayments: state.vendorPayments.filter((p) => p.businessId === businessId),
       vendorRefunds: state.vendorPaymentRefunds.filter((r) => r.businessId === businessId),
+      vendorReturns: (state.vendorReturns ?? []).filter((r) => r.businessId === businessId),
     };
     const seenBills = new Set<string>();
     const ts = nowIso();
@@ -5482,6 +5738,20 @@ export const demoStore = {
     };
 
     state.vendorPayments.unshift(vp);
+    if (input.cashAccountId) {
+      syncDemoCashMovementForSource(state, businessId, input.cashAccountId, {
+        sourceType: 'vendor_payment',
+        sourceId: vp.id,
+        movementDate: vp.paymentDate,
+        movementType: 'vendor_payment',
+        direction: 'out',
+        currency: vp.transactionCurrency,
+        amount: vp.amount,
+        description: `Vendor Payment ${docNumber}`,
+        referenceNo: vp.referenceNo,
+        clientRequestId: input.clientRequestId,
+      });
+    }
     appendAudit(
       state,
       businessId,
@@ -5517,6 +5787,7 @@ export const demoStore = {
     const ledger = {
       vendorPayments: state.vendorPayments.filter((p) => p.businessId === businessId),
       vendorRefunds: state.vendorPaymentRefunds.filter((r) => r.businessId === businessId),
+      vendorReturns: (state.vendorReturns ?? []).filter((r) => r.businessId === businessId),
     };
 
     const ts = nowIso();
@@ -5674,6 +5945,20 @@ export const demoStore = {
     };
 
     state.vendorPaymentRefunds.unshift(refund);
+    if (input.cashAccountId) {
+      syncDemoCashMovementForSource(state, businessId, input.cashAccountId, {
+        sourceType: 'vendor_refund',
+        sourceId: refund.id,
+        movementDate: refund.refundDate,
+        movementType: 'vendor_refund_in',
+        direction: 'in',
+        currency: vp.transactionCurrency,
+        amount: refund.amount,
+        description: `Vendor Refund ${refundNumber}`,
+        referenceNo: refund.referenceNo,
+        clientRequestId: input.clientRequestId,
+      });
+    }
     if (input.refundType === 'reversal' && refundAmt.eq(metrics.availableToRefund)) {
       vp.status = 'reversed';
       vp.updatedAt = ts;
@@ -5713,6 +5998,8 @@ export const demoStore = {
       vp.status = 'recorded';
       vp.updatedAt = ts;
     }
+
+    voidDemoCashMovementForSource(state, businessId, 'vendor_refund', refund.id, `Source vendor refund voided: ${cleanReason}`);
 
     appendAudit(state, businessId, 'void_vendor_refund', 'vendor_payment_refunds', refund.id, `Voided ${refund.refundNumber}: ${cleanReason}`);
     writeState(state);
@@ -5850,6 +6137,20 @@ export const demoStore = {
     };
 
     state.expenses.unshift(exp);
+    if (input.cashAccountId) {
+      syncDemoCashMovementForSource(state, businessId, input.cashAccountId, {
+        sourceType: 'expense',
+        sourceId: exp.id,
+        movementDate: exp.expenseDate,
+        movementType: 'expense',
+        direction: 'out',
+        currency: exp.transactionCurrency,
+        amount: exp.totalAmount,
+        description: `Expense ${docNumber}: ${cleanDesc}`,
+        referenceNo: exp.referenceNo,
+        clientRequestId: input.clientRequestId,
+      });
+    }
     appendAudit(state, businessId, 'record_expense', 'expenses', exp.id, `Recorded expense ${docNumber} (${currency} ${tot}): ${cleanDesc}`);
     writeState(state);
     return exp;
@@ -5871,6 +6172,8 @@ export const demoStore = {
     exp.voidedAt = ts;
     exp.voidReason = cleanReason;
     exp.updatedAt = ts;
+
+    voidDemoCashMovementForSource(state, businessId, 'expense', exp.id, `Source expense voided: ${cleanReason}`);
 
     appendAudit(state, businessId, 'void_expense', 'expenses', exp.id, `Voided expense ${exp.documentNumber}: ${cleanReason}`);
     writeState(state);
@@ -7497,6 +7800,14 @@ export const demoStore = {
       invitations: state.invitations.filter((i) => i.businessId === businessId),
       rolePermissions: state.rolePermissions.filter((r) => r.businessId === businessId),
       auditLogs: state.auditLogs.filter((a) => a.businessId === businessId),
+      customerOrderAdjustments: (state.customerOrderAdjustments ?? []).filter((x) => x.businessId === businessId),
+      warehouses: (state.warehouses ?? []).filter((x) => x.businessId === businessId),
+      inventoryMovements: (state.inventoryMovements ?? []).filter((x) => x.businessId === businessId),
+      stockDispatches: (state.stockDispatches ?? []).filter((x) => x.businessId === businessId),
+      vendorReturns: (state.vendorReturns ?? []).filter((x) => x.businessId === businessId),
+      cashBankAccounts: (state.cashBankAccounts ?? []).filter((x) => x.businessId === businessId),
+      cashBankMovements: (state.cashBankMovements ?? []).filter((x) => x.businessId === businessId),
+      bankReconciliations: (state.bankReconciliations ?? []).filter((x) => x.businessId === businessId),
     };
 
     const storageManifest: BackupStorageManifestEntry[] = [
@@ -7705,6 +8016,32 @@ export const demoStore = {
     nextState.invitations = [...keepOther(nextState.invitations), ...arr<BusinessInvitationRecord>('invitations')];
     nextState.rolePermissions = [...keepOther(nextState.rolePermissions), ...arr<RolePermissionRule>('rolePermissions')];
     nextState.auditLogs = [...keepOther(nextState.auditLogs), ...arr<AuditLogEntry>('auditLogs')];
+    nextState.customerOrderAdjustments = [
+      ...keepOther(nextState.customerOrderAdjustments ?? []),
+      ...arr<CustomerOrderAdjustment>('customerOrderAdjustments'),
+    ];
+    nextState.warehouses = [...keepOther(nextState.warehouses ?? []), ...arr<Warehouse>('warehouses')];
+    nextState.inventoryMovements = [
+      ...keepOther(nextState.inventoryMovements ?? []),
+      ...arr<InventoryMovement>('inventoryMovements'),
+    ];
+    nextState.stockDispatches = [
+      ...keepOther(nextState.stockDispatches ?? []),
+      ...arr<StockDispatch>('stockDispatches'),
+    ];
+    nextState.vendorReturns = [...keepOther(nextState.vendorReturns ?? []), ...arr<VendorReturn>('vendorReturns')];
+    nextState.cashBankAccounts = [
+      ...keepOther(nextState.cashBankAccounts ?? []),
+      ...arr<CashBankAccount>('cashBankAccounts'),
+    ];
+    nextState.cashBankMovements = [
+      ...keepOther(nextState.cashBankMovements ?? []),
+      ...arr<CashBankMovement>('cashBankMovements'),
+    ];
+    nextState.bankReconciliations = [
+      ...keepOther(nextState.bankReconciliations ?? []),
+      ...arr<BankReconciliationSession>('bankReconciliations'),
+    ];
 
     // Hydrate safely to fill any defaults absent in older legacy backups without overwriting restored records
     const hydratedNext = hydrateStageDefaults(nextState);
@@ -7731,6 +8068,1258 @@ export const demoStore = {
       storageWarnings,
       validation,
     };
+  },
+
+  // =========================================================================
+  // Phase 1–3 Demo Store Methods (Full parity with Live SQL RPCs)
+  // =========================================================================
+
+  listCustomerAdjustments(businessId: string, invoiceId?: string): CustomerOrderAdjustment[] {
+    const state = readState();
+    return (state.customerOrderAdjustments ?? [])
+      .filter((a) => a.businessId === businessId && (!invoiceId || a.invoiceId === invoiceId))
+      .sort((a, b) => b.adjustmentDate.localeCompare(a.adjustmentDate) || b.createdAt.localeCompare(a.createdAt));
+  },
+
+  recordCustomerAdjustment(businessId: string, input: CustomerOrderAdjustmentInput): CustomerOrderAdjustment {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'returns_warehouse');
+    assertDemoPermission(state, businessId, 'sales.write');
+
+    const reqId = input.clientRequestId?.trim() || null;
+    if (reqId) {
+      const existing = (state.customerOrderAdjustments ?? []).find(
+        (a) => a.businessId === businessId && a.clientRequestId === reqId,
+      );
+      if (existing) return existing;
+    }
+
+    const cleanReason = input.reason.trim();
+    if (!cleanReason) throw new Error('Adjustment reason is required.');
+
+    const inv = state.invoices.find((i) => i.id === input.invoiceId && i.businessId === businessId);
+    if (!inv || inv.status !== 'issued') {
+      throw new Error('Customer adjustments require an issued invoice.');
+    }
+
+    const biz = state.businesses.find((b) => b.id === businessId)!;
+    const set = state.settings.find((s) => s.businessId === businessId)!;
+    const txDecimals = getEffectiveDecimalPlaces(inv.transactionCurrency, set.decimalPlacesOverride);
+    const baseDecimals = getEffectiveDecimalPlaces(biz.defaultCurrency);
+
+    const priorAdjusted = (state.customerOrderAdjustments ?? [])
+      .filter((a) => a.businessId === businessId && a.invoiceId === inv.id && a.status === 'recorded')
+      .reduce((acc, a) => acc.plus(a.adjustmentAmount), new Decimal(0));
+
+    const maxRemaining = new Decimal(inv.grandTotal).minus(priorAdjusted);
+    const amtStr =
+      input.adjustmentType === 'full_cancellation'
+        ? roundToStorageString(maxRemaining, txDecimals, set.roundingMode)
+        : roundToStorageString(input.adjustmentAmount || '0', txDecimals, set.roundingMode);
+    const amt = new Decimal(amtStr);
+    if (amt.lte(0)) throw new Error('Adjustment amount must be greater than zero.');
+    if (amt.gt(maxRemaining)) {
+      throw new Error(`Adjustment (${amtStr}) exceeds remaining adjustable invoice value (${maxRemaining.toFixed(txDecimals)}).`);
+    }
+
+    const bal = deriveInvoiceBalanceDetails(
+      inv,
+      {
+        payments: state.payments.filter((p) => p.businessId === businessId),
+        refunds: state.paymentRefunds.filter((r) => r.businessId === businessId),
+        creditNotes: state.creditNotes.filter((c) => c.businessId === businessId),
+      },
+      undefined,
+      set.decimalPlacesOverride,
+    );
+    const netPaid = new Decimal(bal.netAmountPaid);
+    const revised = Decimal.max(0, maxRemaining.minus(amt));
+    const excessRefundDue = Decimal.max(0, netPaid.minus(revised));
+    const baseAmt = roundToStorageString(amt.times(inv.exchangeRate), baseDecimals, set.roundingMode);
+    const ts = nowIso();
+    const docNo = consumeNextDocumentNumber(state, businessId, 'customer_adjustment');
+
+    let creditNoteId: string | null = null;
+    if (input.issueCreditNote) {
+      const cnDoc = consumeNextDocumentNumber(state, businessId, 'credit_note');
+      const cn: CreditNote = {
+        id: makeId(),
+        businessId,
+        documentNumber: cnDoc,
+        status: 'issued',
+        partyId: inv.partyId,
+        recipientLabel: inv.partyId ? null : inv.partySnapshot?.displayName || inv.recipientSnapshot?.displayName || 'One-Time Recipient',
+        invoiceId: inv.id,
+        issueDate: input.adjustmentDate,
+        transactionCurrency: inv.transactionCurrency,
+        baseCurrency: inv.baseCurrency,
+        exchangeRate: inv.exchangeRate,
+        totalAmount: amtStr,
+        baseTotalAmount: baseAmt,
+        reason: `Customer adjustment ${docNo}: ${cleanReason}`,
+        lockedAt: ts,
+        voidedAt: null,
+        voidReason: null,
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      state.creditNotes.unshift(cn);
+      creditNoteId = cn.id;
+    }
+
+    const adj: CustomerOrderAdjustment = {
+      id: makeId(),
+      businessId,
+      documentNumber: docNo,
+      invoiceId: inv.id,
+      partyId: inv.partyId,
+      recipientLabel: inv.partyId ? null : inv.partySnapshot?.displayName || inv.recipientSnapshot?.displayName || 'One-Time Recipient',
+      adjustmentType: input.adjustmentType,
+      adjustmentDate: input.adjustmentDate,
+      transactionCurrency: inv.transactionCurrency,
+      baseCurrency: inv.baseCurrency,
+      exchangeRate: inv.exchangeRate,
+      originalInvoiceTotal: inv.grandTotal,
+      adjustmentAmount: amtStr,
+      baseAdjustmentAmount: baseAmt,
+      revisedInvoiceTotal: revised.toFixed(txDecimals),
+      netPaidAtAdjustment: netPaid.toFixed(txDecimals),
+      excessPaidRefundDue: excessRefundDue.toFixed(txDecimals),
+      creditNoteId,
+      reason: cleanReason,
+      clientRequestId: reqId,
+      status: 'recorded',
+      voidedAt: null,
+      voidReason: null,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+
+    state.customerOrderAdjustments.unshift(adj);
+    appendAudit(
+      state,
+      businessId,
+      'record_customer_adjustment',
+      'customer_order_adjustments',
+      adj.id,
+      `Recorded ${docNo} on ${inv.documentNumber} (${inv.transactionCurrency} ${amtStr})`,
+    );
+    writeState(state);
+    return adj;
+  },
+
+  voidCustomerAdjustment(businessId: string, adjustmentId: string, reason: string): CustomerOrderAdjustment {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'returns_warehouse');
+    assertDemoPermission(state, businessId, 'sales.write');
+    const cleanReason = reason.trim();
+    if (!cleanReason) throw new Error('Void reason is required.');
+
+    const adj = (state.customerOrderAdjustments ?? []).find(
+      (a) => a.id === adjustmentId && a.businessId === businessId,
+    );
+    if (!adj) throw new Error('Customer adjustment not found.');
+    if (adj.status !== 'recorded') throw new Error('Customer adjustment is already voided.');
+
+    const ts = nowIso();
+    adj.status = 'voided';
+    adj.voidedAt = ts;
+    adj.voidReason = cleanReason;
+    adj.updatedAt = ts;
+
+    if (adj.creditNoteId) {
+      const cn = state.creditNotes.find((c) => c.id === adj.creditNoteId && c.businessId === businessId);
+      if (cn && cn.status === 'issued') {
+        cn.status = 'voided';
+        cn.voidedAt = ts;
+        cn.voidReason = `Linked adjustment ${adj.documentNumber} voided: ${cleanReason}`;
+        cn.updatedAt = ts;
+      }
+    }
+
+    appendAudit(state, businessId, 'void_customer_adjustment', 'customer_order_adjustments', adj.id, `Voided ${adj.documentNumber}: ${cleanReason}`);
+    writeState(state);
+    return adj;
+  },
+
+  listWarehouses(businessId: string): Warehouse[] {
+    return (readState().warehouses ?? [])
+      .filter((w) => w.businessId === businessId)
+      .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name));
+  },
+
+  upsertWarehouse(businessId: string, input: WarehouseInput): Warehouse {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'returns_warehouse');
+    assertDemoPermission(state, businessId, 'inventory.write');
+
+    const code = input.code.trim().toUpperCase();
+    const name = input.name.trim();
+    if (!code || !name) throw new Error('Warehouse code and name are required.');
+
+    const dup = (state.warehouses ?? []).find(
+      (w) => w.businessId === businessId && w.code.toUpperCase() === code && w.id !== input.id,
+    );
+    if (dup) throw new Error(`Warehouse code "${code}" already exists.`);
+
+    const ts = nowIso();
+    if (input.isDefault) {
+      for (const w of state.warehouses) {
+        if (w.businessId === businessId) w.isDefault = false;
+      }
+    }
+
+    let wh: Warehouse;
+    if (input.id) {
+      const existing = state.warehouses.find((w) => w.id === input.id && w.businessId === businessId);
+      if (!existing) throw new Error('Warehouse not found.');
+      existing.code = code;
+      existing.name = name;
+      existing.location = input.location?.trim() || null;
+      existing.isDefault = input.isDefault ?? existing.isDefault;
+      existing.isActive = input.isActive ?? existing.isActive;
+      existing.updatedAt = ts;
+      wh = existing;
+    } else {
+      wh = {
+        id: makeId(),
+        businessId,
+        code,
+        name,
+        location: input.location?.trim() || null,
+        isDefault: Boolean(input.isDefault ?? !state.warehouses.some((w) => w.businessId === businessId)),
+        isActive: input.isActive ?? true,
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      state.warehouses.push(wh);
+    }
+
+    appendAudit(state, businessId, 'upsert_warehouse', 'warehouses', wh.id, `Saved warehouse ${wh.code} — ${wh.name}`);
+    writeState(state);
+    return wh;
+  },
+
+  listInventoryMovements(businessId: string, warehouseId?: string, productId?: string): InventoryMovement[] {
+    return (readState().inventoryMovements ?? [])
+      .filter(
+        (m) =>
+          m.businessId === businessId &&
+          (!warehouseId || m.warehouseId === warehouseId) &&
+          (!productId || m.productId === productId),
+      )
+      .sort((a, b) => b.movementDate.localeCompare(a.movementDate) || b.createdAt.localeCompare(a.createdAt));
+  },
+
+  getInventoryStockBalances(businessId: string): {
+    rows: InventoryStockBalance[];
+    totalValueBase: string;
+    totalUnits: string;
+  } {
+    const state = readState();
+    const biz = state.businesses.find((b) => b.id === businessId);
+    const set = state.settings.find((s) => s.businessId === businessId);
+    const baseDecimals = getEffectiveDecimalPlaces(biz?.defaultCurrency ?? 'USD');
+    return deriveWarehouseStockBalances(
+      (state.warehouses ?? []).filter((w) => w.businessId === businessId),
+      state.products.filter((p) => p.businessId === businessId),
+      (state.inventoryMovements ?? []).filter((m) => m.businessId === businessId),
+      baseDecimals,
+      set?.roundingMode ?? 'half_up',
+    );
+  },
+
+  recordInventoryMovement(businessId: string, input: InventoryMovementInput): InventoryMovement {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'returns_warehouse');
+    assertDemoPermission(state, businessId, 'inventory.write');
+
+    const reqId = input.idempotencyKey?.trim() || null;
+    if (reqId) {
+      const existing = state.inventoryMovements.find(
+        (m) => m.businessId === businessId && m.idempotencyKey === reqId,
+      );
+      if (existing) return existing;
+    }
+
+    const wh = state.warehouses.find((w) => w.id === input.warehouseId && w.businessId === businessId && w.isActive);
+    if (!wh) throw new Error('Active warehouse not found.');
+    const prod = state.products.find((p) => p.id === input.productId && p.businessId === businessId);
+    if (!prod) throw new Error('Product not found.');
+
+    const qty = new Decimal(input.quantity || 0);
+    if (qty.lte(0)) throw new Error('Movement quantity must be greater than zero.');
+
+    const relevant = state.inventoryMovements.filter(
+      (m) => m.businessId === businessId && m.warehouseId === wh.id && m.productId === prod.id,
+    );
+    const onHand = relevant.reduce((acc, m) => acc.plus(m.quantityDelta), new Decimal(0));
+    const val = relevant.reduce((acc, m) => acc.plus(m.totalCostBase), new Decimal(0));
+
+    let qtyDelta: Decimal;
+    let unitCost: Decimal;
+    let totalCost: Decimal;
+    if (input.movementType === 'adjustment_out') {
+      if (qty.gt(onHand)) {
+        throw new Error(`Insufficient stock: requested ${qty.toFixed(4)}, available ${onHand.toFixed(4)}.`);
+      }
+      qtyDelta = qty.neg();
+      unitCost = onHand.gt(0) ? val.div(onHand) : new Decimal(0);
+      totalCost = qty.times(unitCost).neg();
+    } else {
+      qtyDelta = qty;
+      unitCost = Decimal.max(0, new Decimal(input.unitCostBase || 0));
+      totalCost = qty.times(unitCost);
+    }
+
+    const mov: InventoryMovement = {
+      id: makeId(),
+      businessId,
+      warehouseId: wh.id,
+      productId: prod.id,
+      movementDate: input.movementDate,
+      movementType: input.movementType,
+      quantityDelta: qtyDelta.toFixed(4),
+      unitCostBase: unitCost.toFixed(6),
+      totalCostBase: totalCost.toFixed(4),
+      sourceType: null,
+      sourceId: null,
+      transferGroupId: null,
+      reversedMovementId: null,
+      idempotencyKey: reqId,
+      notes: input.notes?.trim() || null,
+      status: 'posted',
+      createdAt: nowIso(),
+    };
+    state.inventoryMovements.unshift(mov);
+    appendAudit(state, businessId, 'record_inventory_movement', 'inventory_movements', mov.id, `${input.movementType}: ${qtyDelta.toFixed(2)} ${prod.name}`);
+    writeState(state);
+    return mov;
+  },
+
+  transferWarehouseStock(businessId: string, input: WarehouseTransferInput): string {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'returns_warehouse');
+    assertDemoPermission(state, businessId, 'inventory.write');
+
+    if (input.fromWarehouseId === input.toWarehouseId) {
+      throw new Error('Source and destination warehouses must differ.');
+    }
+    const qty = new Decimal(input.quantity || 0);
+    if (qty.lte(0)) throw new Error('Transfer quantity must be greater than zero.');
+
+    const reqId = input.idempotencyKey?.trim() || null;
+    if (reqId) {
+      const existing = state.inventoryMovements.find(
+        (m) => m.businessId === businessId && m.idempotencyKey === `${reqId}:out`,
+      );
+      if (existing?.transferGroupId) return existing.transferGroupId;
+    }
+
+    const fromWh = state.warehouses.find((w) => w.id === input.fromWarehouseId && w.businessId === businessId && w.isActive);
+    const toWh = state.warehouses.find((w) => w.id === input.toWarehouseId && w.businessId === businessId && w.isActive);
+    if (!fromWh || !toWh) throw new Error('Both source and destination warehouses must be active.');
+
+    const prod = state.products.find((p) => p.id === input.productId && p.businessId === businessId);
+    if (!prod) throw new Error('Product not found.');
+
+    const srcMovs = state.inventoryMovements.filter(
+      (m) => m.businessId === businessId && m.warehouseId === fromWh.id && m.productId === prod.id,
+    );
+    const onHand = srcMovs.reduce((acc, m) => acc.plus(m.quantityDelta), new Decimal(0));
+    const val = srcMovs.reduce((acc, m) => acc.plus(m.totalCostBase), new Decimal(0));
+    if (qty.gt(onHand)) {
+      throw new Error(`Insufficient stock in ${fromWh.name}: requested ${qty.toFixed(4)}, available ${onHand.toFixed(4)}.`);
+    }
+
+    const unitCost = onHand.gt(0) ? val.div(onHand) : new Decimal(0);
+    const totalCost = qty.times(unitCost);
+    const groupId = makeId();
+    const ts = nowIso();
+
+    state.inventoryMovements.unshift(
+      {
+        id: makeId(),
+        businessId,
+        warehouseId: fromWh.id,
+        productId: prod.id,
+        movementDate: input.transferDate,
+        movementType: 'warehouse_transfer_out',
+        quantityDelta: qty.neg().toFixed(4),
+        unitCostBase: unitCost.toFixed(6),
+        totalCostBase: totalCost.neg().toFixed(4),
+        sourceType: null,
+        sourceId: null,
+        transferGroupId: groupId,
+        reversedMovementId: null,
+        idempotencyKey: reqId ? `${reqId}:out` : null,
+        notes: input.notes?.trim() || `Transfer to ${toWh.name}`,
+        status: 'posted',
+        createdAt: ts,
+      },
+      {
+        id: makeId(),
+        businessId,
+        warehouseId: toWh.id,
+        productId: prod.id,
+        movementDate: input.transferDate,
+        movementType: 'warehouse_transfer_in',
+        quantityDelta: qty.toFixed(4),
+        unitCostBase: unitCost.toFixed(6),
+        totalCostBase: totalCost.toFixed(4),
+        sourceType: null,
+        sourceId: null,
+        transferGroupId: groupId,
+        reversedMovementId: null,
+        idempotencyKey: reqId ? `${reqId}:in` : null,
+        notes: input.notes?.trim() || `Transfer from ${fromWh.name}`,
+        status: 'posted',
+        createdAt: ts,
+      },
+    );
+
+    appendAudit(state, businessId, 'transfer_warehouse_stock', 'inventory_movements', groupId, `Transferred ${qty.toFixed(2)} ${prod.name}: ${fromWh.name} → ${toWh.name}`);
+    writeState(state);
+    return groupId;
+  },
+
+  reverseInventoryMovement(businessId: string, movementId: string, reason: string): InventoryMovement {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'returns_warehouse');
+    assertDemoPermission(state, businessId, 'inventory.write');
+    const cleanReason = reason.trim();
+    if (!cleanReason) throw new Error('Reversal reason is required.');
+
+    const orig = state.inventoryMovements.find((m) => m.id === movementId && m.businessId === businessId);
+    if (!orig) throw new Error('Inventory movement not found.');
+    if (orig.status === 'reversed') throw new Error('Inventory movement is already reversed.');
+    if (orig.movementType === 'reversal') throw new Error('A reversal movement cannot be reversed again.');
+    if (orig.sourceType === 'stock_dispatch' || orig.sourceType === 'vendor_return') {
+      throw new Error(`Reverse the linked ${orig.sourceType} record instead of manually reversing this ledger line.`);
+    }
+
+    const ts = nowIso();
+    const dateStr = ts.slice(0, 10);
+    let lastRev!: InventoryMovement;
+
+    const legs = orig.transferGroupId
+      ? state.inventoryMovements.filter(
+          (m) => m.businessId === businessId && m.transferGroupId === orig.transferGroupId && m.status === 'posted',
+        )
+      : [orig];
+
+    for (const leg of legs) {
+      if (new Decimal(leg.quantityDelta).gt(0)) {
+        const onHand = state.inventoryMovements
+          .filter((m) => m.businessId === businessId && m.warehouseId === leg.warehouseId && m.productId === leg.productId)
+          .reduce((acc, m) => acc.plus(m.quantityDelta), new Decimal(0));
+        if (onHand.minus(leg.quantityDelta).lt(0)) {
+          throw new Error('Cannot reverse movement: insufficient remaining stock in warehouse.');
+        }
+      }
+    }
+
+    for (const leg of legs) {
+      leg.status = 'reversed';
+      const rev: InventoryMovement = {
+        id: makeId(),
+        businessId,
+        warehouseId: leg.warehouseId,
+        productId: leg.productId,
+        movementDate: dateStr,
+        movementType: 'reversal',
+        quantityDelta: new Decimal(leg.quantityDelta).neg().toFixed(4),
+        unitCostBase: leg.unitCostBase,
+        totalCostBase: new Decimal(leg.totalCostBase).neg().toFixed(4),
+        sourceType: null,
+        sourceId: null,
+        transferGroupId: leg.transferGroupId,
+        reversedMovementId: leg.id,
+        idempotencyKey: null,
+        notes: `Reversal: ${cleanReason}`,
+        status: 'posted',
+        createdAt: ts,
+      };
+      state.inventoryMovements.unshift(rev);
+      lastRev = rev;
+    }
+
+    appendAudit(state, businessId, 'reverse_inventory_movement', 'inventory_movements', lastRev.id, `Reversed movement ${orig.id}: ${cleanReason}`);
+    writeState(state);
+    return lastRev;
+  },
+
+  listStockDispatches(businessId: string): StockDispatch[] {
+    return (readState().stockDispatches ?? [])
+      .filter((d) => d.businessId === businessId)
+      .sort((a, b) => b.dispatchDate.localeCompare(a.dispatchDate) || b.createdAt.localeCompare(a.createdAt));
+  },
+
+  createStockDispatch(businessId: string, input: StockDispatchInput): StockDispatch {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'returns_warehouse');
+    assertDemoPermission(state, businessId, 'inventory.write');
+
+    const reqId = input.idempotencyKey?.trim() || null;
+    if (reqId) {
+      const existing = state.stockDispatches.find(
+        (d) => d.businessId === businessId && d.idempotencyKey === reqId,
+      );
+      if (existing) return existing;
+    }
+
+    const inv = state.invoices.find((i) => i.id === input.invoiceId && i.businessId === businessId);
+    if (!inv || inv.status !== 'issued') throw new Error('Stock dispatch requires an issued invoice.');
+    const wh = state.warehouses.find((w) => w.id === input.warehouseId && w.businessId === businessId && w.isActive);
+    if (!wh) throw new Error('Active warehouse not found.');
+    if (!input.items.length) throw new Error('At least one dispatch line item is required.');
+
+    const docNo = consumeNextDocumentNumber(state, businessId, 'stock_dispatch');
+    const dispatchId = makeId();
+    const ts = nowIso();
+    let totalCogs = new Decimal(0);
+    const builtItems: StockDispatch['items'] = [];
+
+    for (const itemIn of input.items) {
+      const qty = new Decimal(itemIn.quantity || 0);
+      if (qty.lte(0)) throw new Error('Dispatch quantity must be greater than zero.');
+      const invItem = inv.items.find((li) => li.id === itemIn.invoiceItemId && li.productId);
+      if (!invItem || !invItem.productId) throw new Error('Matching product invoice line not found.');
+
+      const alreadyDispatched = state.stockDispatches
+        .filter((d) => d.businessId === businessId && d.status === 'posted')
+        .flatMap((d) => d.items)
+        .filter((di) => di.invoiceItemId === invItem.id)
+        .reduce((acc, di) => acc.plus(di.quantity), new Decimal(0));
+
+      if (alreadyDispatched.plus(qty).gt(invItem.quantity)) {
+        throw new Error(`Dispatch quantity exceeds remaining undispatched quantity on ${inv.documentNumber}.`);
+      }
+
+      const movs = state.inventoryMovements.filter(
+        (m) => m.businessId === businessId && m.warehouseId === wh.id && m.productId === invItem.productId,
+      );
+      const onHand = movs.reduce((acc, m) => acc.plus(m.quantityDelta), new Decimal(0));
+      const val = movs.reduce((acc, m) => acc.plus(m.totalCostBase), new Decimal(0));
+      if (qty.gt(onHand)) {
+        throw new Error(`Insufficient stock in ${wh.name}: requested ${qty.toFixed(4)}, available ${onHand.toFixed(4)}.`);
+      }
+
+      const unitCost = onHand.gt(0) ? val.div(onHand) : new Decimal(0);
+      const cogs = qty.times(unitCost);
+      totalCogs = totalCogs.plus(cogs);
+
+      const movId = makeId();
+      state.inventoryMovements.unshift({
+        id: movId,
+        businessId,
+        warehouseId: wh.id,
+        productId: invItem.productId,
+        movementDate: input.dispatchDate,
+        movementType: 'sale_dispatch',
+        quantityDelta: qty.neg().toFixed(4),
+        unitCostBase: unitCost.toFixed(6),
+        totalCostBase: cogs.neg().toFixed(4),
+        sourceType: 'stock_dispatch',
+        sourceId: dispatchId,
+        transferGroupId: null,
+        reversedMovementId: null,
+        idempotencyKey: null,
+        notes: `Dispatch ${docNo} for ${inv.documentNumber}`,
+        status: 'posted',
+        createdAt: ts,
+      });
+
+      builtItems.push({
+        id: makeId(),
+        businessId,
+        dispatchId,
+        invoiceItemId: invItem.id,
+        productId: invItem.productId,
+        quantity: qty.toFixed(4),
+        unitCostBase: unitCost.toFixed(6),
+        cogsTotalBase: cogs.toFixed(4),
+        inventoryMovementId: movId,
+      });
+    }
+
+    const dispatch: StockDispatch = {
+      id: dispatchId,
+      businessId,
+      documentNumber: docNo,
+      invoiceId: inv.id,
+      warehouseId: wh.id,
+      dispatchDate: input.dispatchDate,
+      totalCogsBase: totalCogs.toFixed(4),
+      notes: input.notes?.trim() || null,
+      idempotencyKey: reqId,
+      status: 'posted',
+      reversedAt: null,
+      reverseReason: null,
+      createdAt: ts,
+      updatedAt: ts,
+      items: builtItems,
+    };
+    state.stockDispatches.unshift(dispatch);
+    appendAudit(state, businessId, 'create_stock_dispatch', 'stock_dispatches', dispatch.id, `Created dispatch ${docNo} for ${inv.documentNumber} (COGS ${totalCogs.toFixed(2)})`);
+    writeState(state);
+    return dispatch;
+  },
+
+  reverseStockDispatch(businessId: string, dispatchId: string, reason: string): StockDispatch {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'returns_warehouse');
+    assertDemoPermission(state, businessId, 'inventory.write');
+    const cleanReason = reason.trim();
+    if (!cleanReason) throw new Error('Reversal reason is required.');
+
+    const dispatch = state.stockDispatches.find((d) => d.id === dispatchId && d.businessId === businessId);
+    if (!dispatch) throw new Error('Stock dispatch not found.');
+    if (dispatch.status === 'reversed') throw new Error('Stock dispatch is already reversed.');
+
+    const ts = nowIso();
+    const dateStr = ts.slice(0, 10);
+    for (const item of dispatch.items) {
+      if (!item.inventoryMovementId) continue;
+      const orig = state.inventoryMovements.find((m) => m.id === item.inventoryMovementId && m.businessId === businessId);
+      if (orig && orig.status === 'posted') {
+        orig.status = 'reversed';
+        state.inventoryMovements.unshift({
+          id: makeId(),
+          businessId,
+          warehouseId: orig.warehouseId,
+          productId: orig.productId,
+          movementDate: dateStr,
+          movementType: 'reversal',
+          quantityDelta: new Decimal(orig.quantityDelta).neg().toFixed(4),
+          unitCostBase: orig.unitCostBase,
+          totalCostBase: new Decimal(orig.totalCostBase).neg().toFixed(4),
+          sourceType: 'stock_dispatch',
+          sourceId: dispatch.id,
+          transferGroupId: null,
+          reversedMovementId: orig.id,
+          idempotencyKey: null,
+          notes: `Dispatch reversal ${dispatch.documentNumber}: ${cleanReason}`,
+          status: 'posted',
+          createdAt: ts,
+        });
+      }
+    }
+
+    dispatch.status = 'reversed';
+    dispatch.reversedAt = ts;
+    dispatch.reverseReason = cleanReason;
+    dispatch.updatedAt = ts;
+    appendAudit(state, businessId, 'reverse_stock_dispatch', 'stock_dispatches', dispatch.id, `Reversed ${dispatch.documentNumber}: ${cleanReason}`);
+    writeState(state);
+    return dispatch;
+  },
+
+  getCogsSummary(businessId: string, dateFrom?: string, dateTo?: string): { dispatchCount: number; totalCogsBase: string } {
+    const state = readState();
+    const biz = state.businesses.find((b) => b.id === businessId);
+    const set = state.settings.find((s) => s.businessId === businessId);
+    return deriveCogsSummary(
+      (state.stockDispatches ?? []).filter((d) => d.businessId === businessId),
+      dateFrom,
+      dateTo,
+      getEffectiveDecimalPlaces(biz?.defaultCurrency ?? 'USD'),
+      set?.roundingMode ?? 'half_up',
+    );
+  },
+
+  listVendorReturns(businessId: string): VendorReturn[] {
+    return (readState().vendorReturns ?? [])
+      .filter((r) => r.businessId === businessId)
+      .sort((a, b) => b.returnDate.localeCompare(a.returnDate) || b.createdAt.localeCompare(a.createdAt));
+  },
+
+  recordVendorReturn(businessId: string, input: VendorReturnInput): VendorReturn {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'returns_warehouse');
+    assertDemoPermission(state, businessId, 'purchases.write');
+    assertValidVendorReturnDecision(input.decision);
+
+    const reqId = input.idempotencyKey?.trim() || null;
+    if (reqId) {
+      const existing = state.vendorReturns.find((r) => r.businessId === businessId && r.idempotencyKey === reqId);
+      if (existing) return existing;
+    }
+
+    const cleanReason = input.reason.trim();
+    if (!cleanReason) throw new Error('Vendor return reason is required.');
+
+    const bill = state.purchaseBills.find((b) => b.id === input.purchaseBillId && b.businessId === businessId);
+    if (!bill || bill.status !== 'issued') throw new Error('Vendor return requires an issued purchase bill.');
+    const billItem = bill.items.find((i) => i.id === input.purchaseBillItemId && i.productId);
+    if (!billItem || !billItem.productId) throw new Error('Matching purchase bill product line not found.');
+
+    const qty = new Decimal(input.quantity || 0);
+    const returnedQty = state.vendorReturns
+      .filter((r) => r.businessId === businessId && r.purchaseBillItemId === billItem.id && r.status === 'recorded')
+      .reduce((acc, r) => acc.plus(r.quantity), new Decimal(0));
+    if (qty.lte(0) || returnedQty.plus(qty).gt(billItem.quantity)) {
+      throw new Error(`Return quantity exceeds eligible remaining billed quantity.`);
+    }
+
+    const set = state.settings.find((s) => s.businessId === businessId)!;
+    const biz = state.businesses.find((b) => b.id === businessId)!;
+    const txDecimals = getEffectiveDecimalPlaces(bill.transactionCurrency, set.decimalPlacesOverride);
+    const baseDecimals = getEffectiveDecimalPlaces(biz.defaultCurrency);
+    const unitCostBase = new Decimal(billItem.quantity).gt(0)
+      ? new Decimal(billItem.lineSubtotal).div(billItem.quantity).times(bill.exchangeRate)
+      : new Decimal(0);
+
+    let agreedCredit: string;
+    let baseCredit: string;
+    let warehouseId: string | null = null;
+    let movId: string | null = null;
+    const ts = nowIso();
+    const retId = makeId();
+
+    if (input.decision === 'accepted') {
+      if (input.warehouseId) {
+        throw new Error('Accepted vendor return must not add returned goods into available warehouse stock.');
+      }
+      const bal = derivePurchaseBillBalance(
+        bill,
+        {
+          vendorPayments: state.vendorPayments.filter((p) => p.businessId === businessId),
+          vendorRefunds: state.vendorPaymentRefunds.filter((r) => r.businessId === businessId),
+          vendorReturns: state.vendorReturns.filter((r) => r.businessId === businessId),
+        },
+        undefined,
+        set.decimalPlacesOverride,
+      );
+      const credDec = new Decimal(input.agreedCreditAmount || 0);
+      if (credDec.lte(0) || credDec.gt(bal.balanceDue)) {
+        throw new Error(`Accepted vendor credit must be > 0 and <= remaining bill payable (${bal.balanceDue}).`);
+      }
+      agreedCredit = roundToStorageString(credDec, txDecimals, set.roundingMode);
+      baseCredit = roundToStorageString(credDec.times(bill.exchangeRate), baseDecimals, set.roundingMode);
+    } else {
+      if (!input.warehouseId) {
+        throw new Error('Refused vendor return requires a destination warehouse to receive returned goods.');
+      }
+      const wh = state.warehouses.find((w) => w.id === input.warehouseId && w.businessId === businessId && w.isActive);
+      if (!wh) throw new Error('Destination warehouse not found.');
+      warehouseId = wh.id;
+      agreedCredit = roundToStorageString(0, txDecimals, set.roundingMode);
+      baseCredit = roundToStorageString(0, baseDecimals, set.roundingMode);
+      movId = makeId();
+      state.inventoryMovements.unshift({
+        id: movId,
+        businessId,
+        warehouseId: wh.id,
+        productId: billItem.productId,
+        movementDate: input.returnDate,
+        movementType: 'vendor_refusal_receipt',
+        quantityDelta: qty.toFixed(4),
+        unitCostBase: unitCostBase.toFixed(6),
+        totalCostBase: qty.times(unitCostBase).toFixed(4),
+        sourceType: 'vendor_return',
+        sourceId: retId,
+        transferGroupId: null,
+        reversedMovementId: null,
+        idempotencyKey: reqId ? `${reqId}:refusal_in` : null,
+        notes: `Refused vendor return received: ${cleanReason}`,
+        status: 'posted',
+        createdAt: ts,
+      });
+    }
+
+    const docNo = consumeNextDocumentNumber(state, businessId, 'vendor_return');
+    const vret: VendorReturn = {
+      id: retId,
+      businessId,
+      documentNumber: docNo,
+      purchaseBillId: bill.id,
+      purchaseBillItemId: billItem.id,
+      partyId: bill.partyId,
+      productId: billItem.productId,
+      returnDate: input.returnDate,
+      decision: input.decision,
+      quantity: qty.toFixed(4),
+      transactionCurrency: bill.transactionCurrency,
+      baseCurrency: bill.baseCurrency,
+      exchangeRate: bill.exchangeRate,
+      agreedCreditAmount: agreedCredit,
+      baseCreditAmount: baseCredit,
+      unitCostBase: unitCostBase.toFixed(6),
+      warehouseId,
+      inventoryMovementId: movId,
+      reason: cleanReason,
+      idempotencyKey: reqId,
+      status: 'recorded',
+      reversedAt: null,
+      reverseReason: null,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+
+    state.vendorReturns.unshift(vret);
+    appendAudit(state, businessId, 'record_vendor_return', 'vendor_returns', vret.id, `Recorded ${input.decision} vendor return ${docNo} on ${bill.documentNumber}`);
+    writeState(state);
+    return vret;
+  },
+
+  reverseVendorReturn(businessId: string, vendorReturnId: string, reason: string): VendorReturn {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'returns_warehouse');
+    assertDemoPermission(state, businessId, 'purchases.write');
+    const cleanReason = reason.trim();
+    if (!cleanReason) throw new Error('Reversal reason is required.');
+
+    const vret = state.vendorReturns.find((r) => r.id === vendorReturnId && r.businessId === businessId);
+    if (!vret) throw new Error('Vendor return not found.');
+    if (vret.status === 'reversed') throw new Error('Vendor return is already reversed.');
+
+    const ts = nowIso();
+    if (vret.decision === 'refused' && vret.inventoryMovementId) {
+      const orig = state.inventoryMovements.find((m) => m.id === vret.inventoryMovementId && m.businessId === businessId);
+      if (orig && orig.status === 'posted') {
+        const onHand = state.inventoryMovements
+          .filter((m) => m.businessId === businessId && m.warehouseId === orig.warehouseId && m.productId === orig.productId)
+          .reduce((acc, m) => acc.plus(m.quantityDelta), new Decimal(0));
+        if (onHand.minus(orig.quantityDelta).lt(0)) {
+          throw new Error('Cannot reverse refused vendor return: returned goods have already been moved or dispatched.');
+        }
+        orig.status = 'reversed';
+        state.inventoryMovements.unshift({
+          id: makeId(),
+          businessId,
+          warehouseId: orig.warehouseId,
+          productId: orig.productId,
+          movementDate: ts.slice(0, 10),
+          movementType: 'reversal',
+          quantityDelta: new Decimal(orig.quantityDelta).neg().toFixed(4),
+          unitCostBase: orig.unitCostBase,
+          totalCostBase: new Decimal(orig.totalCostBase).neg().toFixed(4),
+          sourceType: 'vendor_return',
+          sourceId: vret.id,
+          transferGroupId: null,
+          reversedMovementId: orig.id,
+          idempotencyKey: null,
+          notes: `Vendor return reversal ${vret.documentNumber}: ${cleanReason}`,
+          status: 'posted',
+          createdAt: ts,
+        });
+      }
+    }
+
+    vret.status = 'reversed';
+    vret.reversedAt = ts;
+    vret.reverseReason = cleanReason;
+    vret.updatedAt = ts;
+    appendAudit(state, businessId, 'reverse_vendor_return', 'vendor_returns', vret.id, `Reversed ${vret.documentNumber}: ${cleanReason}`);
+    writeState(state);
+    return vret;
+  },
+
+  listCashBankAccounts(businessId: string): Array<CashBankAccount & { movementNet: string; currentBalance: string }> {
+    const state = readState();
+    const set = state.settings.find((s) => s.businessId === businessId);
+    const movs = (state.cashBankMovements ?? []).filter((m) => m.businessId === businessId);
+    return (state.cashBankAccounts ?? [])
+      .filter((a) => a.businessId === businessId)
+      .sort((a, b) => a.accountType.localeCompare(b.accountType) || a.name.localeCompare(b.name))
+      .map((acc) => {
+        const bal = deriveCashAccountBalance(acc, movs, set?.decimalPlacesOverride, set?.roundingMode ?? 'half_up');
+        return { ...acc, movementNet: bal.movementNet, currentBalance: bal.currentBalance };
+      });
+  },
+
+  upsertCashBankAccount(businessId: string, input: CashBankAccountInput): CashBankAccount {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'cash_bank');
+    assertDemoPermission(state, businessId, 'cash_bank.write');
+    const name = input.name.trim();
+    if (!name) throw new Error('Account name is required.');
+    const currency = input.currency.trim().toUpperCase();
+    const set = state.settings.find((s) => s.businessId === businessId);
+    const decimals = getEffectiveDecimalPlaces(currency, set?.decimalPlacesOverride);
+    const opening = roundToStorageString(input.openingBalance || '0', decimals, set?.roundingMode ?? 'half_up');
+    const ts = nowIso();
+
+    let acc: CashBankAccount;
+    if (input.id) {
+      const existing = state.cashBankAccounts.find((a) => a.id === input.id && a.businessId === businessId);
+      if (!existing) throw new Error('Cash & Bank account not found.');
+      existing.name = name;
+      existing.accountType = input.accountType;
+      existing.institutionName = input.institutionName?.trim() || null;
+      existing.accountNumberLast4 = input.accountNumberLast4?.trim() || null;
+      existing.openingBalance = opening;
+      existing.openingBalanceDate = input.openingBalanceDate;
+      existing.isActive = input.isActive ?? existing.isActive;
+      existing.updatedAt = ts;
+      acc = existing;
+    } else {
+      const dup = state.cashBankAccounts.find(
+        (a) => a.businessId === businessId && a.name.toLowerCase() === name.toLowerCase(),
+      );
+      if (dup) throw new Error(`Account "${name}" already exists.`);
+      acc = {
+        id: makeId(),
+        businessId,
+        name,
+        accountType: input.accountType,
+        currency,
+        institutionName: input.institutionName?.trim() || null,
+        accountNumberLast4: input.accountNumberLast4?.trim() || null,
+        openingBalance: opening,
+        openingBalanceDate: input.openingBalanceDate,
+        isActive: input.isActive ?? true,
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      state.cashBankAccounts.push(acc);
+    }
+    appendAudit(state, businessId, 'upsert_cash_bank_account', 'cash_bank_accounts', acc.id, `Saved ${acc.accountType} account ${acc.name} (${acc.currency})`);
+    writeState(state);
+    return acc;
+  },
+
+  listCashBankMovements(businessId: string, accountId?: string): CashBankMovement[] {
+    return (readState().cashBankMovements ?? [])
+      .filter((m) => m.businessId === businessId && (!accountId || m.accountId === accountId))
+      .sort((a, b) => b.movementDate.localeCompare(a.movementDate) || b.createdAt.localeCompare(a.createdAt));
+  },
+
+  recordCashBankMovement(businessId: string, input: CashBankMovementInput): CashBankMovement {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'cash_bank');
+    assertDemoPermission(state, businessId, 'cash_bank.write');
+
+    const reqId = input.idempotencyKey?.trim() || null;
+    if (reqId) {
+      const existing = state.cashBankMovements.find((m) => m.businessId === businessId && m.idempotencyKey === reqId);
+      if (existing) return existing;
+    }
+
+    const acc = state.cashBankAccounts.find((a) => a.id === input.accountId && a.businessId === businessId && a.isActive);
+    if (!acc) throw new Error('Active Cash & Bank account not found.');
+    const set = state.settings.find((s) => s.businessId === businessId);
+    const decimals = getEffectiveDecimalPlaces(acc.currency, set?.decimalPlacesOverride);
+    const amtStr = roundToStorageString(input.amount || '0', decimals, set?.roundingMode ?? 'half_up');
+    if (new Decimal(amtStr).lte(0)) throw new Error('Movement amount must be greater than zero.');
+    const cleanDesc = input.description.trim();
+    if (!cleanDesc) throw new Error('Description is required.');
+
+    const dir: 'in' | 'out' =
+      input.movementType === 'deposit'
+        ? 'in'
+        : input.movementType === 'withdrawal'
+          ? 'out'
+          : input.direction ?? 'in';
+    const docNo = consumeNextDocumentNumber(state, businessId, 'cash_movement');
+    const ts = nowIso();
+    const mov: CashBankMovement = {
+      id: makeId(),
+      businessId,
+      accountId: acc.id,
+      documentNumber: docNo,
+      movementDate: input.movementDate,
+      movementType: input.movementType,
+      direction: dir,
+      currency: acc.currency,
+      amount: amtStr,
+      signedAmount: dir === 'in' ? amtStr : new Decimal(amtStr).neg().toFixed(decimals),
+      description: cleanDesc,
+      referenceNo: input.referenceNo?.trim() || null,
+      sourceType: null,
+      sourceId: null,
+      transferGroupId: null,
+      idempotencyKey: reqId,
+      status: 'posted',
+      voidedAt: null,
+      voidReason: null,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    assertValidCashMovement(mov);
+    state.cashBankMovements.unshift(mov);
+    appendAudit(state, businessId, 'record_cash_bank_movement', 'cash_bank_movements', mov.id, `${docNo}: ${input.movementType} ${acc.currency} ${amtStr}`);
+    writeState(state);
+    return mov;
+  },
+
+  transferCashBank(businessId: string, input: CashBankTransferInput): string {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'cash_bank');
+    assertDemoPermission(state, businessId, 'cash_bank.write');
+
+    if (input.fromAccountId === input.toAccountId) {
+      throw new Error('Source and destination accounts must differ.');
+    }
+    const reqId = input.idempotencyKey?.trim() || null;
+    if (reqId) {
+      const existing = state.cashBankMovements.find((m) => m.businessId === businessId && m.idempotencyKey === `${reqId}:out`);
+      if (existing?.transferGroupId) return existing.transferGroupId;
+    }
+
+    const from = state.cashBankAccounts.find((a) => a.id === input.fromAccountId && a.businessId === businessId && a.isActive);
+    const to = state.cashBankAccounts.find((a) => a.id === input.toAccountId && a.businessId === businessId && a.isActive);
+    if (!from || !to) throw new Error('Both source and destination accounts must be active.');
+    if (from.currency !== to.currency) {
+      throw new Error(`Cross-currency transfers require explicit FX conversion (${from.currency} vs ${to.currency}).`);
+    }
+
+    const set = state.settings.find((s) => s.businessId === businessId);
+    const decimals = getEffectiveDecimalPlaces(from.currency, set?.decimalPlacesOverride);
+    const amtStr = roundToStorageString(input.amount || '0', decimals, set?.roundingMode ?? 'half_up');
+    if (new Decimal(amtStr).lte(0)) throw new Error('Transfer amount must be greater than zero.');
+    const cleanDesc = input.description.trim() || `Transfer ${from.name} → ${to.name}`;
+
+    const groupId = makeId();
+    const outNo = consumeNextDocumentNumber(state, businessId, 'cash_movement');
+    const inNo = consumeNextDocumentNumber(state, businessId, 'cash_movement');
+    const ts = nowIso();
+
+    state.cashBankMovements.unshift(
+      {
+        id: makeId(),
+        businessId,
+        accountId: from.id,
+        documentNumber: outNo,
+        movementDate: input.transferDate,
+        movementType: 'transfer_out',
+        direction: 'out',
+        currency: from.currency,
+        amount: amtStr,
+        signedAmount: new Decimal(amtStr).neg().toFixed(decimals),
+        description: cleanDesc,
+        referenceNo: input.referenceNo?.trim() || null,
+        sourceType: null,
+        sourceId: null,
+        transferGroupId: groupId,
+        idempotencyKey: reqId ? `${reqId}:out` : null,
+        status: 'posted',
+        voidedAt: null,
+        voidReason: null,
+        createdAt: ts,
+        updatedAt: ts,
+      },
+      {
+        id: makeId(),
+        businessId,
+        accountId: to.id,
+        documentNumber: inNo,
+        movementDate: input.transferDate,
+        movementType: 'transfer_in',
+        direction: 'in',
+        currency: to.currency,
+        amount: amtStr,
+        signedAmount: amtStr,
+        description: cleanDesc,
+        referenceNo: input.referenceNo?.trim() || null,
+        sourceType: null,
+        sourceId: null,
+        transferGroupId: groupId,
+        idempotencyKey: reqId ? `${reqId}:in` : null,
+        status: 'posted',
+        voidedAt: null,
+        voidReason: null,
+        createdAt: ts,
+        updatedAt: ts,
+      },
+    );
+
+    appendAudit(state, businessId, 'transfer_cash_bank', 'cash_bank_movements', groupId, `Transferred ${from.currency} ${amtStr}: ${from.name} → ${to.name}`);
+    writeState(state);
+    return groupId;
+  },
+
+  voidCashBankMovement(businessId: string, movementId: string, reason: string): CashBankMovement {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'cash_bank');
+    assertDemoPermission(state, businessId, 'cash_bank.write');
+    const cleanReason = reason.trim();
+    if (!cleanReason) throw new Error('Void reason is required.');
+
+    const mov = state.cashBankMovements.find((m) => m.id === movementId && m.businessId === businessId);
+    if (!mov) throw new Error('Cash & Bank movement not found.');
+    if (mov.status === 'voided') throw new Error('Cash & Bank movement is already voided.');
+
+    if (mov.sourceType && mov.sourceId) {
+      let sourceActive = false;
+      if (mov.sourceType === 'customer_payment') {
+        sourceActive = state.payments.some((p) => p.id === mov.sourceId && p.businessId === businessId && p.status === 'recorded');
+      } else if (mov.sourceType === 'payment_refund') {
+        sourceActive = state.paymentRefunds.some((r) => r.id === mov.sourceId && r.businessId === businessId && r.status === 'recorded');
+      } else if (mov.sourceType === 'vendor_payment') {
+        sourceActive = state.vendorPayments.some((vp) => vp.id === mov.sourceId && vp.businessId === businessId && vp.status === 'recorded');
+      } else if (mov.sourceType === 'vendor_refund') {
+        sourceActive = state.vendorPaymentRefunds.some((vr) => vr.id === mov.sourceId && vr.businessId === businessId && vr.status === 'recorded');
+      } else if (mov.sourceType === 'expense') {
+        sourceActive = state.expenses.some((e) => e.id === mov.sourceId && e.businessId === businessId && e.status === 'recorded');
+      }
+      if (sourceActive) {
+        throw new Error(
+          `Cannot manually void a source-linked cash movement while the source ${mov.sourceType} is still active. Void/reverse the source transaction first.`,
+        );
+      }
+    }
+
+    const ts = nowIso();
+    if (mov.transferGroupId) {
+      for (const leg of state.cashBankMovements) {
+        if (leg.businessId === businessId && leg.transferGroupId === mov.transferGroupId && leg.status === 'posted') {
+          leg.status = 'voided';
+          leg.voidedAt = ts;
+          leg.voidReason = cleanReason;
+          leg.updatedAt = ts;
+        }
+      }
+    } else {
+      mov.status = 'voided';
+      mov.voidedAt = ts;
+      mov.voidReason = cleanReason;
+      mov.updatedAt = ts;
+    }
+
+    appendAudit(state, businessId, 'void_cash_bank_movement', 'cash_bank_movements', mov.id, `Voided ${mov.documentNumber}: ${cleanReason}`);
+    writeState(state);
+    return mov;
+  },
+
+  listBankReconciliations(businessId: string, accountId?: string): BankReconciliationSession[] {
+    return (readState().bankReconciliations ?? [])
+      .filter((s) => s.businessId === businessId && (!accountId || s.accountId === accountId))
+      .sort((a, b) => b.statementDate.localeCompare(a.statementDate) || b.createdAt.localeCompare(a.createdAt));
+  },
+
+  createBankReconciliation(businessId: string, input: BankReconciliationInput): BankReconciliationSession {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'cash_bank');
+    assertDemoPermission(state, businessId, 'cash_bank.write');
+
+    const acc = state.cashBankAccounts.find((a) => a.id === input.accountId && a.businessId === businessId);
+    if (!acc) throw new Error('Cash & Bank account not found.');
+    const set = state.settings.find((s) => s.businessId === businessId);
+    const decimals = getEffectiveDecimalPlaces(acc.currency, set?.decimalPlacesOverride);
+    const sessId = makeId();
+    const ts = nowIso();
+
+    const lines: BankStatementLine[] = input.lines.map((l) => ({
+      id: makeId(),
+      businessId,
+      sessionId: sessId,
+      lineDate: l.lineDate,
+      description: l.description.trim() || 'Statement Line',
+      referenceNo: l.referenceNo?.trim() || null,
+      signedAmount: roundToStorageString(l.signedAmount || '0', decimals, set?.roundingMode ?? 'half_up'),
+      matchedMovementId: null,
+    }));
+
+    const summary = deriveReconciliationSummary(
+      acc,
+      state.cashBankMovements.filter((m) => m.businessId === businessId),
+      {
+        statementDate: input.statementDate,
+        statementClosingBalance: input.statementClosingBalance,
+        lines,
+      },
+      set?.decimalPlacesOverride,
+      set?.roundingMode ?? 'half_up',
+    );
+
+    const session: BankReconciliationSession = {
+      id: sessId,
+      businessId,
+      accountId: acc.id,
+      statementDate: input.statementDate,
+      statementClosingBalance: roundToStorageString(input.statementClosingBalance || '0', decimals, set?.roundingMode ?? 'half_up'),
+      bookBalance: summary.bookBalance,
+      matchedBalance: summary.matchedBalance,
+      differenceAmount: summary.differenceAmount,
+      notes: input.notes?.trim() || null,
+      status: 'draft',
+      finalizedAt: null,
+      createdAt: ts,
+      updatedAt: ts,
+      lines,
+    };
+
+    state.bankReconciliations.unshift(session);
+    appendAudit(state, businessId, 'create_bank_reconciliation', 'bank_reconciliation_sessions', session.id, `Started reconciliation for ${acc.name} (${input.statementDate})`);
+    writeState(state);
+    return session;
+  },
+
+  matchStatementLine(
+    businessId: string,
+    sessionId: string,
+    lineId: string,
+    movementId: string | null,
+  ): BankReconciliationSession {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'cash_bank');
+    assertDemoPermission(state, businessId, 'cash_bank.write');
+
+    const sess = state.bankReconciliations.find((s) => s.id === sessionId && s.businessId === businessId);
+    if (!sess) throw new Error('Reconciliation session not found.');
+    if (sess.status === 'finalized') throw new Error('Finalized reconciliation session cannot be modified.');
+
+    const line = sess.lines.find((l) => l.id === lineId);
+    if (!line) throw new Error('Statement line not found.');
+    if (movementId) {
+      const mov = state.cashBankMovements.find(
+        (m) => m.id === movementId && m.businessId === businessId && m.accountId === sess.accountId && m.status === 'posted',
+      );
+      if (!mov) throw new Error('Matching posted movement not found in this account.');
+    }
+    line.matchedMovementId = movementId;
+
+    const acc = state.cashBankAccounts.find((a) => a.id === sess.accountId)!;
+    const set = state.settings.find((s) => s.businessId === businessId);
+    const summary = deriveReconciliationSummary(
+      acc,
+      state.cashBankMovements.filter((m) => m.businessId === businessId),
+      sess,
+      set?.decimalPlacesOverride,
+      set?.roundingMode ?? 'half_up',
+    );
+    sess.bookBalance = summary.bookBalance;
+    sess.matchedBalance = summary.matchedBalance;
+    sess.differenceAmount = summary.differenceAmount;
+    sess.updatedAt = nowIso();
+    writeState(state);
+    return sess;
+  },
+
+  finalizeBankReconciliation(businessId: string, sessionId: string): BankReconciliationSession {
+    const state = readState();
+    assertModuleEnabled(state, businessId, 'cash_bank');
+    assertDemoPermission(state, businessId, 'cash_bank.write');
+
+    const sess = state.bankReconciliations.find((s) => s.id === sessionId && s.businessId === businessId);
+    if (!sess) throw new Error('Reconciliation session not found.');
+    if (sess.status === 'finalized') throw new Error('Reconciliation session is already finalized.');
+
+    const acc = state.cashBankAccounts.find((a) => a.id === sess.accountId)!;
+    const set = state.settings.find((s) => s.businessId === businessId);
+    const summary = deriveReconciliationSummary(
+      acc,
+      state.cashBankMovements.filter((m) => m.businessId === businessId),
+      sess,
+      set?.decimalPlacesOverride,
+      set?.roundingMode ?? 'half_up',
+    );
+    if (summary.unmatchedCount > 0) {
+      throw new Error(`All statement lines must be matched before finalizing (${summary.unmatchedCount} unmatched).`);
+    }
+    if (!new Decimal(summary.differenceAmount).isZero()) {
+      throw new Error(`Statement closing balance does not equal book balance (difference ${summary.differenceAmount}).`);
+    }
+
+    const ts = nowIso();
+    sess.status = 'finalized';
+    sess.finalizedAt = ts;
+    sess.updatedAt = ts;
+    appendAudit(state, businessId, 'finalize_bank_reconciliation', 'bank_reconciliation_sessions', sess.id, `Finalized reconciliation for ${acc.name} (${sess.statementDate})`);
+    writeState(state);
+    return sess;
   },
 };
 

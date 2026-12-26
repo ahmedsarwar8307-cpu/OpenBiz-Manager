@@ -37,6 +37,7 @@ import type {
   VendorPayment,
   VendorPaymentAllocation,
   VendorPaymentRefund,
+  VendorReturn,
 } from '../types/openbiz';
 
 export interface CalculatedLineResult {
@@ -462,6 +463,7 @@ export interface InvoiceLedgerInputs {
 export interface PurchaseBillLedgerInputs {
   vendorPayments?: VendorPayment[];
   vendorRefunds?: VendorPaymentRefund[];
+  vendorReturns?: VendorReturn[];
 }
 
 /**
@@ -605,6 +607,17 @@ export function derivePurchaseBillBalance(
     }
   }
 
+  let acceptedCreditDec = new Decimal(0);
+  for (const vret of ledger?.vendorReturns || []) {
+    if (vret.purchaseBillId !== bill.id || vret.status !== 'recorded') continue;
+    if (vret.decision !== 'accepted' && vret.decision !== 'refused') {
+      throw new Error(`Invalid vendor return decision: ${String(vret.decision)}`);
+    }
+    if (vret.decision === 'accepted') {
+      acceptedCreditDec = acceptedCreditDec.plus(vret.agreedCreditAmount || 0);
+    }
+  }
+
   const netPaidDec = Decimal.max(0, grossPaidDec.minus(refundedAllocDec));
 
   if (bill.status === 'cancelled') {
@@ -628,13 +641,13 @@ export function derivePurchaseBillBalance(
     };
   }
 
-  const balanceDueDec = grand.minus(netPaidDec);
+  const balanceDueDec = grand.minus(netPaidDec).minus(acceptedCreditDec);
   let paymentStatus: DerivedPaymentStatus;
   if (balanceDueDec.lte(0)) {
     paymentStatus = 'paid';
   } else if (bill.dueDate && bill.dueDate < today) {
     paymentStatus = 'overdue';
-  } else if (netPaidDec.gt(0)) {
+  } else if (netPaidDec.gt(0) || acceptedCreditDec.gt(0)) {
     paymentStatus = 'partially_paid';
   } else {
     paymentStatus = 'unpaid';

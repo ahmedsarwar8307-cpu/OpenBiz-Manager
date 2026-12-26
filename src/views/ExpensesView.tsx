@@ -5,6 +5,7 @@ import type { OpenBizRepository } from '../data/repository';
 import { exportRowsToCsv } from '../lib/csvExport';
 import { CURRENCIES, formatCurrency, getEffectiveDecimalPlaces, roundToStorageString } from '../lib/currency';
 import { DailyExpensesRegister } from '../components/DailyExpensesRegister';
+import { CashAccountSelect } from '../components/CashAccountSelect';
 import type {
   BusinessWorkspaceSnapshot,
   Expense,
@@ -73,6 +74,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   const [expPartyId, setExpPartyId] = useState('');
   const [expDate, setExpDate] = useState(today);
   const [expMethod, setExpMethod] = useState<PaymentMethod>('bank_transfer');
+  const [expCashAccountId, setExpCashAccountId] = useState('');
   const [expRef, setExpRef] = useState('');
   const [expCurrency, setExpCurrency] = useState(snapshot.business.defaultCurrency);
   const [expRate, setExpRate] = useState('1');
@@ -221,6 +223,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         partyId: expPartyId || null,
         expenseDate: expDate,
         paymentMethod: expMethod,
+        cashAccountId: expCashAccountId || null,
         referenceNo: expRef.trim() || null,
         transactionCurrency: expCurrency,
         exchangeRate: expCurrency === snapshot.business.defaultCurrency ? '1' : expRate,
@@ -232,6 +235,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         receiptFile: expFile,
       });
       setRecordOpen(false);
+      setExpCashAccountId('');
       setExpDescription('');
       setExpRef('');
       setExpSubtotal('0');
@@ -801,6 +805,14 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                   ))}
                 </select>
               </label>
+
+              <CashAccountSelect
+                repo={repo}
+                snapshot={snapshot}
+                currency={expCurrency}
+                value={expCashAccountId}
+                onChange={setExpCashAccountId}
+              />
 
               <label className="block space-y-1">
                 <span className="font-medium text-slate-700 dark:text-slate-300">Currency</span>

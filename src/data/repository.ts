@@ -129,6 +129,25 @@ import type {
   VendorPaymentRefundInput,
   VendorRefundAllocation,
   WorkspaceMode,
+  BankReconciliationInput,
+  BankReconciliationSession,
+  CashBankAccount,
+  CashBankAccountInput,
+  CashBankMovement,
+  CashBankMovementInput,
+  CashBankTransferInput,
+  CustomerOrderAdjustment,
+  CustomerOrderAdjustmentInput,
+  InventoryMovement,
+  InventoryMovementInput,
+  InventoryStockBalance,
+  StockDispatch,
+  StockDispatchInput,
+  VendorReturn,
+  VendorReturnInput,
+  Warehouse,
+  WarehouseInput,
+  WarehouseTransferInput,
 } from '../types/openbiz';
 
 function requireSupabase() {
@@ -1100,6 +1119,57 @@ export function createRepository(mode: WorkspaceMode) {
         demoStore.verifyBusinessBackupBundle(bundle),
       restoreBusinessBackup: async (bundle: BackupExportBundle) =>
         demoStore.restoreBusinessBackup(bundle),
+      // Phase 1–3 Demo delegation
+      listCustomerAdjustments: async (businessId: string, invoiceId?: string) =>
+        demoStore.listCustomerAdjustments(businessId, invoiceId),
+      recordCustomerAdjustment: async (businessId: string, input: CustomerOrderAdjustmentInput) =>
+        demoStore.recordCustomerAdjustment(businessId, input),
+      voidCustomerAdjustment: async (businessId: string, adjustmentId: string, reason: string) =>
+        demoStore.voidCustomerAdjustment(businessId, adjustmentId, reason),
+      listWarehouses: async (businessId: string) => demoStore.listWarehouses(businessId),
+      upsertWarehouse: async (businessId: string, input: WarehouseInput) =>
+        demoStore.upsertWarehouse(businessId, input),
+      listInventoryMovements: async (businessId: string, warehouseId?: string, productId?: string) =>
+        demoStore.listInventoryMovements(businessId, warehouseId, productId),
+      getInventoryStockBalances: async (businessId: string) =>
+        demoStore.getInventoryStockBalances(businessId),
+      recordInventoryMovement: async (businessId: string, input: InventoryMovementInput) =>
+        demoStore.recordInventoryMovement(businessId, input),
+      transferWarehouseStock: async (businessId: string, input: WarehouseTransferInput) =>
+        demoStore.transferWarehouseStock(businessId, input),
+      reverseInventoryMovement: async (businessId: string, movementId: string, reason: string) =>
+        demoStore.reverseInventoryMovement(businessId, movementId, reason),
+      listStockDispatches: async (businessId: string) => demoStore.listStockDispatches(businessId),
+      createStockDispatch: async (businessId: string, input: StockDispatchInput) =>
+        demoStore.createStockDispatch(businessId, input),
+      reverseStockDispatch: async (businessId: string, dispatchId: string, reason: string) =>
+        demoStore.reverseStockDispatch(businessId, dispatchId, reason),
+      getCogsSummary: async (businessId: string, dateFrom?: string, dateTo?: string) =>
+        demoStore.getCogsSummary(businessId, dateFrom, dateTo),
+      listVendorReturns: async (businessId: string) => demoStore.listVendorReturns(businessId),
+      recordVendorReturn: async (businessId: string, input: VendorReturnInput) =>
+        demoStore.recordVendorReturn(businessId, input),
+      reverseVendorReturn: async (businessId: string, vendorReturnId: string, reason: string) =>
+        demoStore.reverseVendorReturn(businessId, vendorReturnId, reason),
+      listCashBankAccounts: async (businessId: string) => demoStore.listCashBankAccounts(businessId),
+      upsertCashBankAccount: async (businessId: string, input: CashBankAccountInput) =>
+        demoStore.upsertCashBankAccount(businessId, input),
+      listCashBankMovements: async (businessId: string, accountId?: string) =>
+        demoStore.listCashBankMovements(businessId, accountId),
+      recordCashBankMovement: async (businessId: string, input: CashBankMovementInput) =>
+        demoStore.recordCashBankMovement(businessId, input),
+      transferCashBank: async (businessId: string, input: CashBankTransferInput) =>
+        demoStore.transferCashBank(businessId, input),
+      voidCashBankMovement: async (businessId: string, movementId: string, reason: string) =>
+        demoStore.voidCashBankMovement(businessId, movementId, reason),
+      listBankReconciliations: async (businessId: string, accountId?: string) =>
+        demoStore.listBankReconciliations(businessId, accountId),
+      createBankReconciliation: async (businessId: string, input: BankReconciliationInput) =>
+        demoStore.createBankReconciliation(businessId, input),
+      matchStatementLine: async (businessId: string, sessionId: string, lineId: string, movementId: string | null) =>
+        demoStore.matchStatementLine(businessId, sessionId, lineId, movementId),
+      finalizeBankReconciliation: async (businessId: string, sessionId: string) =>
+        demoStore.finalizeBankReconciliation(businessId, sessionId),
     };
   }
 
@@ -2985,6 +3055,16 @@ export function createRepository(mode: WorkspaceMode) {
         .eq('business_id', businessId)
         .single();
       if (fErr) throw new Error(fErr.message);
+      if (input.cashAccountId) {
+        const { error: cbErr } = await sb.rpc('rpc_sync_source_cash_movement', {
+          p_business_id: businessId,
+          p_account_id: input.cashAccountId,
+          p_source_type: 'customer_payment',
+          p_source_id: paymentId,
+          p_idempotency_key: input.clientRequestId || null,
+        });
+        if (cbErr) throw new Error(cbErr.message);
+      }
       return mapCustomerPaymentRow(row as Record<string, unknown>);
     },
 
@@ -3032,6 +3112,16 @@ export function createRepository(mode: WorkspaceMode) {
         .eq('business_id', businessId)
         .single();
       if (fErr) throw new Error(fErr.message);
+      if (input.cashAccountId) {
+        const { error: cbErr } = await sb.rpc('rpc_sync_source_cash_movement', {
+          p_business_id: businessId,
+          p_account_id: input.cashAccountId,
+          p_source_type: 'payment_refund',
+          p_source_id: refundId,
+          p_idempotency_key: input.clientRequestId || null,
+        });
+        if (cbErr) throw new Error(cbErr.message);
+      }
       return mapPaymentRefundRow(row as Record<string, unknown>);
     },
 
@@ -3449,6 +3539,16 @@ export function createRepository(mode: WorkspaceMode) {
         .eq('business_id', businessId)
         .single();
       if (fErr) throw new Error(fErr.message);
+      if (input.cashAccountId) {
+        const { error: cbErr } = await sb.rpc('rpc_sync_source_cash_movement', {
+          p_business_id: businessId,
+          p_account_id: input.cashAccountId,
+          p_source_type: 'vendor_payment',
+          p_source_id: vpId,
+          p_idempotency_key: input.clientRequestId || null,
+        });
+        if (cbErr) throw new Error(cbErr.message);
+      }
       return mapVendorPaymentRow(row as Record<string, unknown>);
     },
 
@@ -3496,6 +3596,16 @@ export function createRepository(mode: WorkspaceMode) {
         .eq('business_id', businessId)
         .single();
       if (fErr) throw new Error(fErr.message);
+      if (input.cashAccountId) {
+        const { error: cbErr } = await sb.rpc('rpc_sync_source_cash_movement', {
+          p_business_id: businessId,
+          p_account_id: input.cashAccountId,
+          p_source_type: 'vendor_refund',
+          p_source_id: refundId,
+          p_idempotency_key: input.clientRequestId || null,
+        });
+        if (cbErr) throw new Error(cbErr.message);
+      }
       return mapVendorRefundRow(row as Record<string, unknown>);
     },
 
@@ -3625,7 +3735,18 @@ export function createRepository(mode: WorkspaceMode) {
         p_receipt_storage_path: receiptStoragePath,
       });
       if (error) throw new Error(error.message);
-      return mapExpenseRow(data as Record<string, unknown>);
+      const expense = mapExpenseRow(data as Record<string, unknown>);
+      if (input.cashAccountId) {
+        const { error: cbErr } = await sb.rpc('rpc_sync_source_cash_movement', {
+          p_business_id: businessId,
+          p_account_id: input.cashAccountId,
+          p_source_type: 'expense',
+          p_source_id: expense.id,
+          p_idempotency_key: input.clientRequestId || null,
+        });
+        if (cbErr) throw new Error(cbErr.message);
+      }
+      return expense;
     },
 
     async voidExpense(businessId: string, expenseId: string, reason: string): Promise<Expense> {
@@ -4934,6 +5055,787 @@ export function createRepository(mode: WorkspaceMode) {
       throw new Error(
         'Live mode backups cannot be restored from the browser. Use scripts/restore_verify.sh, pg_restore, and scripts/backup_storage.mjs as documented in BACKUP_AND_RECOVERY.md.',
       );
+    },
+
+    // Phase 1–3 Live Supabase implementations (RLS + SECURITY DEFINER RPCs)
+    async listCustomerAdjustments(businessId: string, invoiceId?: string): Promise<CustomerOrderAdjustment[]> {
+      const sb = requireSupabase();
+      let q = sb.from('customer_order_adjustments').select('*').eq('business_id', businessId);
+      if (invoiceId) q = q.eq('invoice_id', invoiceId);
+      const { data, error } = await q.order('adjustment_date', { ascending: false }).order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((r: Record<string, unknown>) => ({
+        id: String(r.id),
+        businessId: String(r.business_id),
+        documentNumber: String(r.document_number),
+        invoiceId: String(r.invoice_id),
+        partyId: r.party_id ? String(r.party_id) : null,
+        recipientLabel: r.recipient_label ? String(r.recipient_label) : null,
+        adjustmentType: r.adjustment_type as CustomerOrderAdjustment['adjustmentType'],
+        adjustmentDate: String(r.adjustment_date),
+        transactionCurrency: String(r.transaction_currency),
+        baseCurrency: String(r.base_currency),
+        exchangeRate: String(r.exchange_rate),
+        originalInvoiceTotal: String(r.original_invoice_total),
+        adjustmentAmount: String(r.adjustment_amount),
+        baseAdjustmentAmount: String(r.base_adjustment_amount),
+        revisedInvoiceTotal: String(r.revised_invoice_total),
+        netPaidAtAdjustment: String(r.net_paid_at_adjustment),
+        excessPaidRefundDue: String(r.excess_paid_refund_due),
+        creditNoteId: r.credit_note_id ? String(r.credit_note_id) : null,
+        reason: String(r.reason),
+        clientRequestId: r.client_request_id ? String(r.client_request_id) : null,
+        status: r.status as CustomerOrderAdjustment['status'],
+        voidedAt: r.voided_at ? String(r.voided_at) : null,
+        voidReason: r.void_reason ? String(r.void_reason) : null,
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      }));
+    },
+
+    async recordCustomerAdjustment(businessId: string, input: CustomerOrderAdjustmentInput): Promise<CustomerOrderAdjustment> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_record_customer_adjustment', {
+        p_business_id: businessId,
+        p_invoice_id: input.invoiceId,
+        p_adjustment_type: input.adjustmentType,
+        p_adjustment_date: input.adjustmentDate,
+        p_adjustment_amount: input.adjustmentAmount,
+        p_reason: input.reason,
+        p_issue_credit_note: Boolean(input.issueCreditNote),
+        p_client_request_id: input.clientRequestId || null,
+      });
+      if (error) throw new Error(error.message);
+      const r = data as Record<string, unknown>;
+      return {
+        id: String(r.id),
+        businessId: String(r.business_id),
+        documentNumber: String(r.document_number),
+        invoiceId: String(r.invoice_id),
+        partyId: r.party_id ? String(r.party_id) : null,
+        recipientLabel: r.recipient_label ? String(r.recipient_label) : null,
+        adjustmentType: r.adjustment_type as CustomerOrderAdjustment['adjustmentType'],
+        adjustmentDate: String(r.adjustment_date),
+        transactionCurrency: String(r.transaction_currency),
+        baseCurrency: String(r.base_currency),
+        exchangeRate: String(r.exchange_rate),
+        originalInvoiceTotal: String(r.original_invoice_total),
+        adjustmentAmount: String(r.adjustment_amount),
+        baseAdjustmentAmount: String(r.base_adjustment_amount),
+        revisedInvoiceTotal: String(r.revised_invoice_total),
+        netPaidAtAdjustment: String(r.net_paid_at_adjustment),
+        excessPaidRefundDue: String(r.excess_paid_refund_due),
+        creditNoteId: r.credit_note_id ? String(r.credit_note_id) : null,
+        reason: String(r.reason),
+        clientRequestId: r.client_request_id ? String(r.client_request_id) : null,
+        status: r.status as CustomerOrderAdjustment['status'],
+        voidedAt: r.voided_at ? String(r.voided_at) : null,
+        voidReason: r.void_reason ? String(r.void_reason) : null,
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      };
+    },
+
+    async voidCustomerAdjustment(businessId: string, adjustmentId: string, reason: string): Promise<CustomerOrderAdjustment> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_void_customer_adjustment', {
+        p_business_id: businessId,
+        p_adjustment_id: adjustmentId,
+        p_reason: reason,
+      });
+      if (error) throw new Error(error.message);
+      const r = data as Record<string, unknown>;
+      return {
+        id: String(r.id),
+        businessId: String(r.business_id),
+        documentNumber: String(r.document_number),
+        invoiceId: String(r.invoice_id),
+        partyId: r.party_id ? String(r.party_id) : null,
+        recipientLabel: r.recipient_label ? String(r.recipient_label) : null,
+        adjustmentType: r.adjustment_type as CustomerOrderAdjustment['adjustmentType'],
+        adjustmentDate: String(r.adjustment_date),
+        transactionCurrency: String(r.transaction_currency),
+        baseCurrency: String(r.base_currency),
+        exchangeRate: String(r.exchange_rate),
+        originalInvoiceTotal: String(r.original_invoice_total),
+        adjustmentAmount: String(r.adjustment_amount),
+        baseAdjustmentAmount: String(r.base_adjustment_amount),
+        revisedInvoiceTotal: String(r.revised_invoice_total),
+        netPaidAtAdjustment: String(r.net_paid_at_adjustment),
+        excessPaidRefundDue: String(r.excess_paid_refund_due),
+        creditNoteId: r.credit_note_id ? String(r.credit_note_id) : null,
+        reason: String(r.reason),
+        clientRequestId: r.client_request_id ? String(r.client_request_id) : null,
+        status: r.status as CustomerOrderAdjustment['status'],
+        voidedAt: r.voided_at ? String(r.voided_at) : null,
+        voidReason: r.void_reason ? String(r.void_reason) : null,
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      };
+    },
+
+    async listWarehouses(businessId: string): Promise<Warehouse[]> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.from('warehouses').select('*').eq('business_id', businessId).order('is_default', { ascending: false }).order('name');
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((r: Record<string, unknown>) => ({
+        id: String(r.id),
+        businessId: String(r.business_id),
+        code: String(r.code),
+        name: String(r.name),
+        location: r.location ? String(r.location) : null,
+        isDefault: Boolean(r.is_default),
+        isActive: Boolean(r.is_active),
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      }));
+    },
+
+    async upsertWarehouse(businessId: string, input: WarehouseInput): Promise<Warehouse> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_upsert_warehouse', {
+        p_business_id: businessId,
+        p_warehouse_id: input.id || null,
+        p_code: input.code,
+        p_name: input.name,
+        p_location: input.location || null,
+        p_is_default: input.isDefault ?? false,
+        p_is_active: input.isActive ?? true,
+      });
+      if (error) throw new Error(error.message);
+      const r = data as Record<string, unknown>;
+      return {
+        id: String(r.id),
+        businessId: String(r.business_id),
+        code: String(r.code),
+        name: String(r.name),
+        location: r.location ? String(r.location) : null,
+        isDefault: Boolean(r.is_default),
+        isActive: Boolean(r.is_active),
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      };
+    },
+
+    async listInventoryMovements(businessId: string, warehouseId?: string, productId?: string): Promise<InventoryMovement[]> {
+      const sb = requireSupabase();
+      let q = sb.from('inventory_movements').select('*').eq('business_id', businessId);
+      if (warehouseId) q = q.eq('warehouse_id', warehouseId);
+      if (productId) q = q.eq('product_id', productId);
+      const { data, error } = await q.order('movement_date', { ascending: false }).order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((r: Record<string, unknown>) => ({
+        id: String(r.id),
+        businessId: String(r.business_id),
+        warehouseId: String(r.warehouse_id),
+        productId: String(r.product_id),
+        movementDate: String(r.movement_date),
+        movementType: r.movement_type as InventoryMovement['movementType'],
+        quantityDelta: String(r.quantity_delta),
+        unitCostBase: String(r.unit_cost_base),
+        totalCostBase: String(r.total_cost_base),
+        sourceType: r.source_type ? String(r.source_type) : null,
+        sourceId: r.source_id ? String(r.source_id) : null,
+        transferGroupId: r.transfer_group_id ? String(r.transfer_group_id) : null,
+        reversedMovementId: r.reversed_movement_id ? String(r.reversed_movement_id) : null,
+        idempotencyKey: r.idempotency_key ? String(r.idempotency_key) : null,
+        notes: r.notes ? String(r.notes) : null,
+        status: r.status as InventoryMovement['status'],
+        createdAt: String(r.created_at),
+      }));
+    },
+
+    async getInventoryStockBalances(businessId: string): Promise<{
+      rows: InventoryStockBalance[];
+      totalValueBase: string;
+      totalUnits: string;
+    }> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.from('v_warehouse_stock_balances').select('*').eq('business_id', businessId);
+      if (error) throw new Error(error.message);
+      let totalVal = new Decimal(0);
+      let totalQty = new Decimal(0);
+      const rows: InventoryStockBalance[] = (data ?? []).map((r: Record<string, unknown>) => {
+        totalVal = totalVal.plus(String(r.inventory_value_base ?? 0));
+        totalQty = totalQty.plus(String(r.quantity_on_hand ?? 0));
+        return {
+          warehouseId: String(r.warehouse_id),
+          warehouseName: String(r.warehouse_name),
+          productId: String(r.product_id),
+          productName: String(r.product_name),
+          sku: r.sku ? String(r.sku) : null,
+          quantityOnHand: String(r.quantity_on_hand),
+          avgUnitCostBase: String(r.avg_unit_cost_base),
+          inventoryValueBase: String(r.inventory_value_base),
+        };
+      });
+      return { rows, totalValueBase: totalVal.toFixed(2), totalUnits: totalQty.toFixed(4).replace(/\.?0+$/, '') || '0' };
+    },
+
+    async recordInventoryMovement(businessId: string, input: InventoryMovementInput): Promise<InventoryMovement> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_record_inventory_movement', {
+        p_business_id: businessId,
+        p_warehouse_id: input.warehouseId,
+        p_product_id: input.productId,
+        p_movement_date: input.movementDate,
+        p_movement_type: input.movementType,
+        p_quantity: input.quantity,
+        p_unit_cost_base: input.unitCostBase,
+        p_notes: input.notes || null,
+        p_idempotency_key: input.idempotencyKey || null,
+      });
+      if (error) throw new Error(error.message);
+      const r = data as Record<string, unknown>;
+      return {
+        id: String(r.id),
+        businessId: String(r.business_id),
+        warehouseId: String(r.warehouse_id),
+        productId: String(r.product_id),
+        movementDate: String(r.movement_date),
+        movementType: r.movement_type as InventoryMovement['movementType'],
+        quantityDelta: String(r.quantity_delta),
+        unitCostBase: String(r.unit_cost_base),
+        totalCostBase: String(r.total_cost_base),
+        sourceType: r.source_type ? String(r.source_type) : null,
+        sourceId: r.source_id ? String(r.source_id) : null,
+        transferGroupId: r.transfer_group_id ? String(r.transfer_group_id) : null,
+        reversedMovementId: r.reversed_movement_id ? String(r.reversed_movement_id) : null,
+        idempotencyKey: r.idempotency_key ? String(r.idempotency_key) : null,
+        notes: r.notes ? String(r.notes) : null,
+        status: r.status as InventoryMovement['status'],
+        createdAt: String(r.created_at),
+      };
+    },
+
+    async transferWarehouseStock(businessId: string, input: WarehouseTransferInput): Promise<string> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_transfer_warehouse_stock', {
+        p_business_id: businessId,
+        p_from_warehouse_id: input.fromWarehouseId,
+        p_to_warehouse_id: input.toWarehouseId,
+        p_product_id: input.productId,
+        p_quantity: input.quantity,
+        p_transfer_date: input.transferDate,
+        p_notes: input.notes || null,
+        p_idempotency_key: input.idempotencyKey || null,
+      });
+      if (error) throw new Error(error.message);
+      return String(data);
+    },
+
+    async reverseInventoryMovement(businessId: string, movementId: string, reason: string): Promise<InventoryMovement> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_reverse_inventory_movement', {
+        p_business_id: businessId,
+        p_movement_id: movementId,
+        p_reason: reason,
+      });
+      if (error) throw new Error(error.message);
+      const r = data as Record<string, unknown>;
+      return {
+        id: String(r.id),
+        businessId: String(r.business_id),
+        warehouseId: String(r.warehouse_id),
+        productId: String(r.product_id),
+        movementDate: String(r.movement_date),
+        movementType: r.movement_type as InventoryMovement['movementType'],
+        quantityDelta: String(r.quantity_delta),
+        unitCostBase: String(r.unit_cost_base),
+        totalCostBase: String(r.total_cost_base),
+        sourceType: r.source_type ? String(r.source_type) : null,
+        sourceId: r.source_id ? String(r.source_id) : null,
+        transferGroupId: r.transfer_group_id ? String(r.transfer_group_id) : null,
+        reversedMovementId: r.reversed_movement_id ? String(r.reversed_movement_id) : null,
+        idempotencyKey: r.idempotency_key ? String(r.idempotency_key) : null,
+        notes: r.notes ? String(r.notes) : null,
+        status: r.status as InventoryMovement['status'],
+        createdAt: String(r.created_at),
+      };
+    },
+
+    async listStockDispatches(businessId: string): Promise<StockDispatch[]> {
+      const sb = requireSupabase();
+      const { data, error } = await sb
+        .from('stock_dispatches')
+        .select('*, stock_dispatch_items(*)')
+        .eq('business_id', businessId)
+        .order('dispatch_date', { ascending: false })
+        .order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((r: Record<string, unknown>) => ({
+        id: String(r.id),
+        businessId: String(r.business_id),
+        documentNumber: String(r.document_number),
+        invoiceId: String(r.invoice_id),
+        warehouseId: String(r.warehouse_id),
+        dispatchDate: String(r.dispatch_date),
+        totalCogsBase: String(r.total_cogs_base),
+        notes: r.notes ? String(r.notes) : null,
+        idempotencyKey: r.idempotency_key ? String(r.idempotency_key) : null,
+        status: r.status as StockDispatch['status'],
+        reversedAt: r.reversed_at ? String(r.reversed_at) : null,
+        reverseReason: r.reverse_reason ? String(r.reverse_reason) : null,
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+        items: (Array.isArray(r.stock_dispatch_items) ? (r.stock_dispatch_items as Record<string, unknown>[]) : []).map((i) => ({
+          id: String(i.id),
+          businessId: String(i.business_id),
+          dispatchId: String(i.dispatch_id),
+          invoiceItemId: String(i.invoice_item_id),
+          productId: String(i.product_id),
+          quantity: String(i.quantity),
+          unitCostBase: String(i.unit_cost_base),
+          cogsTotalBase: String(i.cogs_total_base),
+          inventoryMovementId: i.inventory_movement_id ? String(i.inventory_movement_id) : null,
+        })),
+      }));
+    },
+
+    async createStockDispatch(businessId: string, input: StockDispatchInput): Promise<StockDispatch> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_create_stock_dispatch', {
+        p_business_id: businessId,
+        p_invoice_id: input.invoiceId,
+        p_warehouse_id: input.warehouseId,
+        p_dispatch_date: input.dispatchDate,
+        p_items: input.items.map((it) => ({
+          invoice_item_id: it.invoiceItemId,
+          product_id: it.productId,
+          quantity: it.quantity,
+        })),
+        p_notes: input.notes || null,
+        p_idempotency_key: input.idempotencyKey || null,
+      });
+      if (error) throw new Error(error.message);
+      const id = String((data as Record<string, unknown>).id);
+      const list = await this.listStockDispatches(businessId);
+      const found = list.find((d) => d.id === id);
+      if (!found) throw new Error('Stock dispatch created but could not be reloaded.');
+      return found;
+    },
+
+    async reverseStockDispatch(businessId: string, dispatchId: string, reason: string): Promise<StockDispatch> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_reverse_stock_dispatch', {
+        p_business_id: businessId,
+        p_dispatch_id: dispatchId,
+        p_reason: reason,
+      });
+      if (error) throw new Error(error.message);
+      const list = await this.listStockDispatches(businessId);
+      const found = list.find((d) => d.id === dispatchId);
+      if (!found) throw new Error('Stock dispatch reversed but could not be reloaded.');
+      return found;
+    },
+
+    async getCogsSummary(businessId: string, dateFrom?: string, dateTo?: string): Promise<{ dispatchCount: number; totalCogsBase: string }> {
+      const sb = requireSupabase();
+      let q = sb.from('v_sales_cogs_summary').select('*').eq('business_id', businessId);
+      if (dateFrom) q = q.gte('dispatch_date', dateFrom);
+      if (dateTo) q = q.lte('dispatch_date', dateTo);
+      const { data, error } = await q;
+      if (error) throw new Error(error.message);
+      let total = new Decimal(0);
+      for (const row of data ?? []) {
+        total = total.plus(String((row as Record<string, unknown>).total_cogs_base ?? 0));
+      }
+      return { dispatchCount: (data ?? []).length, totalCogsBase: total.toFixed(2) };
+    },
+
+    async listVendorReturns(businessId: string): Promise<VendorReturn[]> {
+      const sb = requireSupabase();
+      const { data, error } = await sb
+        .from('vendor_returns')
+        .select('*')
+        .eq('business_id', businessId)
+        .order('return_date', { ascending: false })
+        .order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((r: Record<string, unknown>) => ({
+        id: String(r.id),
+        businessId: String(r.business_id),
+        documentNumber: String(r.document_number),
+        purchaseBillId: String(r.purchase_bill_id),
+        purchaseBillItemId: String(r.purchase_bill_item_id),
+        partyId: String(r.party_id),
+        productId: String(r.product_id),
+        returnDate: String(r.return_date),
+        decision: r.decision as VendorReturn['decision'],
+        quantity: String(r.quantity),
+        transactionCurrency: String(r.transaction_currency),
+        baseCurrency: String(r.base_currency),
+        exchangeRate: String(r.exchange_rate),
+        agreedCreditAmount: String(r.agreed_credit_amount),
+        baseCreditAmount: String(r.base_credit_amount),
+        unitCostBase: String(r.unit_cost_base),
+        warehouseId: r.warehouse_id ? String(r.warehouse_id) : null,
+        inventoryMovementId: r.inventory_movement_id ? String(r.inventory_movement_id) : null,
+        reason: String(r.reason),
+        idempotencyKey: r.idempotency_key ? String(r.idempotency_key) : null,
+        status: r.status as VendorReturn['status'],
+        reversedAt: r.reversed_at ? String(r.reversed_at) : null,
+        reverseReason: r.reverse_reason ? String(r.reverse_reason) : null,
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      }));
+    },
+
+    async recordVendorReturn(businessId: string, input: VendorReturnInput): Promise<VendorReturn> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_record_vendor_return', {
+        p_business_id: businessId,
+        p_purchase_bill_id: input.purchaseBillId,
+        p_purchase_bill_item_id: input.purchaseBillItemId,
+        p_decision: input.decision,
+        p_quantity: input.quantity,
+        p_agreed_credit_amount: input.agreedCreditAmount || 0,
+        p_warehouse_id: input.warehouseId || null,
+        p_return_date: input.returnDate,
+        p_reason: input.reason,
+        p_idempotency_key: input.idempotencyKey || null,
+      });
+      if (error) throw new Error(error.message);
+      const r = data as Record<string, unknown>;
+      return {
+        id: String(r.id),
+        businessId: String(r.business_id),
+        documentNumber: String(r.document_number),
+        purchaseBillId: String(r.purchase_bill_id),
+        purchaseBillItemId: String(r.purchase_bill_item_id),
+        partyId: String(r.party_id),
+        productId: String(r.product_id),
+        returnDate: String(r.return_date),
+        decision: r.decision as VendorReturn['decision'],
+        quantity: String(r.quantity),
+        transactionCurrency: String(r.transaction_currency),
+        baseCurrency: String(r.base_currency),
+        exchangeRate: String(r.exchange_rate),
+        agreedCreditAmount: String(r.agreed_credit_amount),
+        baseCreditAmount: String(r.base_credit_amount),
+        unitCostBase: String(r.unit_cost_base),
+        warehouseId: r.warehouse_id ? String(r.warehouse_id) : null,
+        inventoryMovementId: r.inventory_movement_id ? String(r.inventory_movement_id) : null,
+        reason: String(r.reason),
+        idempotencyKey: r.idempotency_key ? String(r.idempotency_key) : null,
+        status: r.status as VendorReturn['status'],
+        reversedAt: r.reversed_at ? String(r.reversed_at) : null,
+        reverseReason: r.reverse_reason ? String(r.reverse_reason) : null,
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      };
+    },
+
+    async reverseVendorReturn(businessId: string, vendorReturnId: string, reason: string): Promise<VendorReturn> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_reverse_vendor_return', {
+        p_business_id: businessId,
+        p_vendor_return_id: vendorReturnId,
+        p_reason: reason,
+      });
+      if (error) throw new Error(error.message);
+      const r = data as Record<string, unknown>;
+      return {
+        id: String(r.id),
+        businessId: String(r.business_id),
+        documentNumber: String(r.document_number),
+        purchaseBillId: String(r.purchase_bill_id),
+        purchaseBillItemId: String(r.purchase_bill_item_id),
+        partyId: String(r.party_id),
+        productId: String(r.product_id),
+        returnDate: String(r.return_date),
+        decision: r.decision as VendorReturn['decision'],
+        quantity: String(r.quantity),
+        transactionCurrency: String(r.transaction_currency),
+        baseCurrency: String(r.base_currency),
+        exchangeRate: String(r.exchange_rate),
+        agreedCreditAmount: String(r.agreed_credit_amount),
+        baseCreditAmount: String(r.base_credit_amount),
+        unitCostBase: String(r.unit_cost_base),
+        warehouseId: r.warehouse_id ? String(r.warehouse_id) : null,
+        inventoryMovementId: r.inventory_movement_id ? String(r.inventory_movement_id) : null,
+        reason: String(r.reason),
+        idempotencyKey: r.idempotency_key ? String(r.idempotency_key) : null,
+        status: r.status as VendorReturn['status'],
+        reversedAt: r.reversed_at ? String(r.reversed_at) : null,
+        reverseReason: r.reverse_reason ? String(r.reverse_reason) : null,
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      };
+    },
+
+    async listCashBankAccounts(businessId: string): Promise<Array<CashBankAccount & { movementNet: string; currentBalance: string }>> {
+      const sb = requireSupabase();
+      const [{ data: accs, error: aErr }, { data: bals, error: bErr }] = await Promise.all([
+        sb.from('cash_bank_accounts').select('*').eq('business_id', businessId).order('account_type').order('name'),
+        sb.from('v_cash_bank_account_balances').select('*').eq('business_id', businessId),
+      ]);
+      if (aErr) throw new Error(aErr.message);
+      if (bErr) throw new Error(bErr.message);
+      const balMap = new Map<string, Record<string, unknown>>(
+        (bals ?? []).map((b: Record<string, unknown>) => [String(b.account_id), b]),
+      );
+      return (accs ?? []).map((r: Record<string, unknown>) => {
+        const b = balMap.get(String(r.id));
+        return {
+          id: String(r.id),
+          businessId: String(r.business_id),
+          name: String(r.name),
+          accountType: r.account_type as CashBankAccount['accountType'],
+          currency: String(r.currency),
+          institutionName: r.institution_name ? String(r.institution_name) : null,
+          accountNumberLast4: r.account_number_last4 ? String(r.account_number_last4) : null,
+          openingBalance: String(r.opening_balance),
+          openingBalanceDate: String(r.opening_balance_date),
+          isActive: Boolean(r.is_active),
+          createdAt: String(r.created_at),
+          updatedAt: String(r.updated_at),
+          movementNet: String(b?.movement_net ?? '0.00'),
+          currentBalance: String(b?.current_balance ?? r.opening_balance),
+        };
+      });
+    },
+
+    async upsertCashBankAccount(businessId: string, input: CashBankAccountInput): Promise<CashBankAccount> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_upsert_cash_bank_account', {
+        p_business_id: businessId,
+        p_account_id: input.id || null,
+        p_name: input.name,
+        p_account_type: input.accountType,
+        p_currency: input.currency,
+        p_institution_name: input.institutionName || null,
+        p_account_number_last4: input.accountNumberLast4 || null,
+        p_opening_balance: input.openingBalance,
+        p_opening_balance_date: input.openingBalanceDate,
+        p_is_active: input.isActive ?? true,
+      });
+      if (error) throw new Error(error.message);
+      const r = data as Record<string, unknown>;
+      return {
+        id: String(r.id),
+        businessId: String(r.business_id),
+        name: String(r.name),
+        accountType: r.account_type as CashBankAccount['accountType'],
+        currency: String(r.currency),
+        institutionName: r.institution_name ? String(r.institution_name) : null,
+        accountNumberLast4: r.account_number_last4 ? String(r.account_number_last4) : null,
+        openingBalance: String(r.opening_balance),
+        openingBalanceDate: String(r.opening_balance_date),
+        isActive: Boolean(r.is_active),
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      };
+    },
+
+    async listCashBankMovements(businessId: string, accountId?: string): Promise<CashBankMovement[]> {
+      const sb = requireSupabase();
+      let q = sb.from('cash_bank_movements').select('*').eq('business_id', businessId);
+      if (accountId) q = q.eq('account_id', accountId);
+      const { data, error } = await q.order('movement_date', { ascending: false }).order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((r: Record<string, unknown>) => ({
+        id: String(r.id),
+        businessId: String(r.business_id),
+        accountId: String(r.account_id),
+        documentNumber: String(r.document_number),
+        movementDate: String(r.movement_date),
+        movementType: r.movement_type as CashBankMovement['movementType'],
+        direction: r.direction as CashBankMovement['direction'],
+        currency: String(r.currency),
+        amount: String(r.amount),
+        signedAmount: String(r.signed_amount),
+        description: String(r.description),
+        referenceNo: r.reference_no ? String(r.reference_no) : null,
+        sourceType: (r.source_type as CashBankMovement['sourceType']) ?? null,
+        sourceId: r.source_id ? String(r.source_id) : null,
+        transferGroupId: r.transfer_group_id ? String(r.transfer_group_id) : null,
+        idempotencyKey: r.idempotency_key ? String(r.idempotency_key) : null,
+        status: r.status as CashBankMovement['status'],
+        voidedAt: r.voided_at ? String(r.voided_at) : null,
+        voidReason: r.void_reason ? String(r.void_reason) : null,
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      }));
+    },
+
+    async recordCashBankMovement(businessId: string, input: CashBankMovementInput): Promise<CashBankMovement> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_record_cash_bank_movement', {
+        p_business_id: businessId,
+        p_account_id: input.accountId,
+        p_movement_date: input.movementDate,
+        p_movement_type: input.movementType,
+        p_direction: input.direction || null,
+        p_amount: input.amount,
+        p_description: input.description,
+        p_reference_no: input.referenceNo || null,
+        p_idempotency_key: input.idempotencyKey || null,
+      });
+      if (error) throw new Error(error.message);
+      const r = data as Record<string, unknown>;
+      return {
+        id: String(r.id),
+        businessId: String(r.business_id),
+        accountId: String(r.account_id),
+        documentNumber: String(r.document_number),
+        movementDate: String(r.movement_date),
+        movementType: r.movement_type as CashBankMovement['movementType'],
+        direction: r.direction as CashBankMovement['direction'],
+        currency: String(r.currency),
+        amount: String(r.amount),
+        signedAmount: String(r.signed_amount),
+        description: String(r.description),
+        referenceNo: r.reference_no ? String(r.reference_no) : null,
+        sourceType: (r.source_type as CashBankMovement['sourceType']) ?? null,
+        sourceId: r.source_id ? String(r.source_id) : null,
+        transferGroupId: r.transfer_group_id ? String(r.transfer_group_id) : null,
+        idempotencyKey: r.idempotency_key ? String(r.idempotency_key) : null,
+        status: r.status as CashBankMovement['status'],
+        voidedAt: r.voided_at ? String(r.voided_at) : null,
+        voidReason: r.void_reason ? String(r.void_reason) : null,
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      };
+    },
+
+    async transferCashBank(businessId: string, input: CashBankTransferInput): Promise<string> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_transfer_cash_bank', {
+        p_business_id: businessId,
+        p_from_account_id: input.fromAccountId,
+        p_to_account_id: input.toAccountId,
+        p_transfer_date: input.transferDate,
+        p_amount: input.amount,
+        p_description: input.description,
+        p_reference_no: input.referenceNo || null,
+        p_idempotency_key: input.idempotencyKey || null,
+      });
+      if (error) throw new Error(error.message);
+      return String(data);
+    },
+
+    async voidCashBankMovement(businessId: string, movementId: string, reason: string): Promise<CashBankMovement> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_void_cash_bank_movement', {
+        p_business_id: businessId,
+        p_movement_id: movementId,
+        p_reason: reason,
+      });
+      if (error) throw new Error(error.message);
+      const r = data as Record<string, unknown>;
+      return {
+        id: String(r.id),
+        businessId: String(r.business_id),
+        accountId: String(r.account_id),
+        documentNumber: String(r.document_number),
+        movementDate: String(r.movement_date),
+        movementType: r.movement_type as CashBankMovement['movementType'],
+        direction: r.direction as CashBankMovement['direction'],
+        currency: String(r.currency),
+        amount: String(r.amount),
+        signedAmount: String(r.signed_amount),
+        description: String(r.description),
+        referenceNo: r.reference_no ? String(r.reference_no) : null,
+        sourceType: (r.source_type as CashBankMovement['sourceType']) ?? null,
+        sourceId: r.source_id ? String(r.source_id) : null,
+        transferGroupId: r.transfer_group_id ? String(r.transfer_group_id) : null,
+        idempotencyKey: r.idempotency_key ? String(r.idempotency_key) : null,
+        status: r.status as CashBankMovement['status'],
+        voidedAt: r.voided_at ? String(r.voided_at) : null,
+        voidReason: r.void_reason ? String(r.void_reason) : null,
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      };
+    },
+
+    async listBankReconciliations(businessId: string, accountId?: string): Promise<BankReconciliationSession[]> {
+      const sb = requireSupabase();
+      let q = sb.from('bank_reconciliation_sessions').select('*, bank_statement_lines(*)').eq('business_id', businessId);
+      if (accountId) q = q.eq('account_id', accountId);
+      const { data, error } = await q.order('statement_date', { ascending: false }).order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((r: Record<string, unknown>) => ({
+        id: String(r.id),
+        businessId: String(r.business_id),
+        accountId: String(r.account_id),
+        statementDate: String(r.statement_date),
+        statementClosingBalance: String(r.statement_closing_balance),
+        bookBalance: String(r.book_balance),
+        matchedBalance: String(r.matched_balance),
+        differenceAmount: String(r.difference_amount),
+        notes: r.notes ? String(r.notes) : null,
+        status: r.status as BankReconciliationSession['status'],
+        finalizedAt: r.finalized_at ? String(r.finalized_at) : null,
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+        lines: (Array.isArray(r.bank_statement_lines) ? (r.bank_statement_lines as Record<string, unknown>[]) : []).map((l) => ({
+          id: String(l.id),
+          businessId: String(l.business_id),
+          sessionId: String(l.session_id),
+          lineDate: String(l.line_date),
+          description: String(l.description),
+          referenceNo: l.reference_no ? String(l.reference_no) : null,
+          signedAmount: String(l.signed_amount),
+          matchedMovementId: l.matched_movement_id ? String(l.matched_movement_id) : null,
+        })),
+      }));
+    },
+
+    async createBankReconciliation(businessId: string, input: BankReconciliationInput): Promise<BankReconciliationSession> {
+      const sb = requireSupabase();
+      const { data, error } = await sb.rpc('rpc_create_bank_reconciliation', {
+        p_business_id: businessId,
+        p_account_id: input.accountId,
+        p_statement_date: input.statementDate,
+        p_statement_closing_balance: input.statementClosingBalance,
+        p_lines: input.lines.map((l) => ({
+          line_date: l.lineDate,
+          description: l.description,
+          reference_no: l.referenceNo || null,
+          signed_amount: l.signedAmount,
+        })),
+        p_notes: input.notes || null,
+      });
+      if (error) throw new Error(error.message);
+      const id = String((data as Record<string, unknown>).id);
+      const list = await this.listBankReconciliations(businessId, input.accountId);
+      const found = list.find((s) => s.id === id);
+      if (!found) throw new Error('Reconciliation created but could not be reloaded.');
+      return found;
+    },
+
+    async matchStatementLine(
+      businessId: string,
+      sessionId: string,
+      lineId: string,
+      movementId: string | null,
+    ): Promise<BankReconciliationSession> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_match_statement_line', {
+        p_business_id: businessId,
+        p_session_id: sessionId,
+        p_line_id: lineId,
+        p_movement_id: movementId,
+      });
+      if (error) throw new Error(error.message);
+      const list = await this.listBankReconciliations(businessId);
+      const found = list.find((s) => s.id === sessionId);
+      if (!found) throw new Error('Reconciliation updated but could not be reloaded.');
+      return found;
+    },
+
+    async finalizeBankReconciliation(businessId: string, sessionId: string): Promise<BankReconciliationSession> {
+      const sb = requireSupabase();
+      const { error } = await sb.rpc('rpc_finalize_bank_reconciliation', {
+        p_business_id: businessId,
+        p_session_id: sessionId,
+      });
+      if (error) throw new Error(error.message);
+      const list = await this.listBankReconciliations(businessId);
+      const found = list.find((s) => s.id === sessionId);
+      if (!found) throw new Error('Reconciliation finalized but could not be reloaded.');
+      return found;
     },
   };
 }

@@ -258,7 +258,7 @@ export async function loadOrMigrateDemoState<T>(
       }
     }
     return {
-      state: createSeed(),
+      state: hydrate(createSeed()),
       health: {
         backend: 'memory',
         status: 'ok',
@@ -522,7 +522,7 @@ export async function loadOrMigrateDemoState<T>(
       }
     }
 
-    const seeded = createSeed();
+    const seeded = hydrate(createSeed());
     const seededAt = new Date().toISOString();
     await new Promise<void>((resolve, reject) => {
       const tx = db!.transaction([STORE_STATE, STORE_META], 'readwrite');
@@ -564,7 +564,7 @@ export async function loadOrMigrateDemoState<T>(
         },
       };
     }
-    const seeded = createSeed();
+    const seeded = hydrate(createSeed());
     return {
       state: seeded,
       health: {

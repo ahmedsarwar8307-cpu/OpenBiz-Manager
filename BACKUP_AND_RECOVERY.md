@@ -196,7 +196,8 @@ Demo Mode stores all workspaces locally in browser IndexedDB (`openbiz_demo_db`)
   - Restores **only** that business ID in IndexedDB — other Demo businesses remain untouched.
   - Refuses tampered files, broken foreign keys, missing datasets, or Live-mode backups.
   - Appends a `restore_business_backup` audit log entry.
-  - Supports legacy `openbiz-backup-v1` Demo bundles (missing newer optional arrays are hydrated cleanly without losing data).
+  - Exports and restores the 8 extended Phase 1–3 datasets (`customerOrderAdjustments`, `warehouses`, `inventoryMovements`, `stockDispatches`, `vendorReturns`, `cashBankAccounts`, `cashBankMovements`, `bankReconciliations`) via `PHASE1_EXTENDED_BACKUP_DATASETS` while remaining backward compatible with legacy `openbiz-backup-v1` bundles (`ALL_V1_BACKUP_DATASETS` unchanged for existing Live 52-table export compatibility; missing optional arrays hydrate cleanly to `[]`).
+  - **Live Mode Note**: `server/backupExport.ts` currently exports the 52 core `ALL_V1_BACKUP_DATASETS` tables. Use `scripts/backup_db.sh` (`pg_dump --schema=public`) for full Live backup of the 10 additional Phase 1–3 tables (`customer_order_adjustments`, `warehouses`, `inventory_movements`, `stock_dispatches`, `stock_dispatch_items`, `vendor_returns`, `cash_bank_accounts`, `cash_bank_movements`, `bank_reconciliation_sessions`, `bank_statement_lines`).
 
 ---
 
