@@ -1,4 +1,4 @@
-import { computeSha256Hex } from './rbac';
+import { computeSha256Hex } from './rbac.ts';
 import type {
   BackupExportBundle,
   BackupStorageManifestEntry,
