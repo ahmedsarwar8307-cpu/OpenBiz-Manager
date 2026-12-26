@@ -217,8 +217,8 @@ BEGIN
   VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0012',b,40,DATE '2026-12-24');
   INSERT INTO public.vendor_payment_refunds(id,business_id,original_vendor_payment_id,amount,refund_date)
   VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0013',b,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0012'::uuid,10,DATE '2026-12-24');
-  INSERT INTO public.expenses(id,business_id,total,total_amount,expense_date)
-  VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0014',b,15,15,DATE '2026-12-24');
+  INSERT INTO public.expenses(id,business_id,total_amount,expense_date)
+  VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0014',b,15,DATE '2026-12-24');
   PERFORM public.rpc_link_cash_bank_source(b,'customer_refund','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0011'::uuid,a_cash.id);
   PERFORM public.rpc_link_cash_bank_source(b,'vendor_payment','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0012'::uuid,a_cash.id);
   PERFORM public.rpc_link_cash_bank_source(b,'vendor_refund','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0013'::uuid,a_cash.id);
