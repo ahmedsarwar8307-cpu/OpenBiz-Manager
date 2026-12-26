@@ -59,7 +59,7 @@ CREATE TABLE public.vendor_payment_refunds (
   amount numeric(22,4) NOT NULL, refund_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
 );
 CREATE TABLE public.expenses (
-  id uuid PRIMARY KEY, business_id uuid NOT NULL, total numeric(22,4) NOT NULL DEFAULT 0, total_amount numeric(22,4) NOT NULL DEFAULT 0, transaction_currency char(3) NOT NULL DEFAULT 'PKR',
+  id uuid PRIMARY KEY, business_id uuid NOT NULL, total_amount numeric(22,4) NOT NULL DEFAULT 0, transaction_currency char(3) NOT NULL DEFAULT 'PKR',
   expense_date date NOT NULL, status text NOT NULL DEFAULT 'recorded'
 );
 
