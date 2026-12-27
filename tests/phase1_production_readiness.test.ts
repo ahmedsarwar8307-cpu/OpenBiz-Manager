@@ -532,24 +532,29 @@ describe('OpenBiz Manager — Six-Phase Production Readiness Acceptance Suite', 
       expect(hasRolePermission('owner', 'inventory.write', [], false)).toBe(true);
     });
 
-    it('passes static security invariants across all three forward-only timestamped SQL migrations', () => {
+    it('passes static security invariants across the canonical production 019/020 + 00400 migrations', () => {
       const migDir = path.resolve(process.cwd(), 'supabase/migrations');
-      const m1 = fs.readFileSync(path.join(migDir, '20261226000100_phase1_restore_guards_and_customer_adjustments.sql'), 'utf8');
-      const m2 = fs.readFileSync(path.join(migDir, '20261226000200_phase2_warehouses_inventory_and_vendor_returns.sql'), 'utf8');
-      const m3 = fs.readFileSync(path.join(migDir, '20261226000300_phase3_cash_bank_and_reconciliation.sql'), 'utf8');
-      const allSql = `${m1}\n${m2}\n${m3}`;
+      const m19 = fs.readFileSync(path.join(migDir, '20261224144252_019_cash_bank_ledger.sql'), 'utf8');
+      const m20 = fs.readFileSync(path.join(migDir, '20261224144300_020_returns_warehouse_cash_bank_integration.sql'), 'utf8');
+      const m004 = fs.readFileSync(path.join(migDir, '20261226000400_prod_019_020_compatibility_and_remediation.sql'), 'utf8');
+      const allSql = `${m19}\n${m20}\n${m004}`;
 
-      // Phase 1 fixes
-      expect(m1).toContain('pg_catalog.btrim');
-      expect(m1).not.toMatch(/pg_catalog\.trim\s*\(/);
-      expect(m1).toContain('rpc_cancel_invoice');
-      expect(m1).toMatch(/customer_order_adjustments/i);
+      // Canonical 019/020 schema is used; no parallel table families.
+      expect(m19).toContain('cash_bank_accounts');
+      expect(m19).toContain('cash_bank_movements');
+      expect(m20).toContain('vendor_return_cases');
+      expect(m20).toContain('inventory_movements');
+      expect(allSql).not.toMatch(/CREATE TABLE[^;]*\b(vendor_returns|bank_reconciliation_sessions|bank_statement_lines)\b/i);
 
-      // Phase 3 uses expenses.total_amount (never expenses.total)
-      expect(m3).toContain('total_amount');
-      expect(m3).not.toMatch(/\bv_exp\.total\b/);
+      // 00400 carries the production-specific corrections.
+      expect(m004).toContain('pg_catalog.btrim');
+      expect(m004).not.toMatch(/pg_catalog\.trim\s*\(/);
+      expect(m004).toContain('rpc_cancel_invoice');
+      expect(m004).toContain('credit_note_id');
+      expect(m004).toContain('total_amount');
+      expect(m004).toContain('security_invoker = true');
 
-      // Security invariants across all 3 migrations
+      // Financial and SECURITY DEFINER invariants across the canonical chain.
       expect(allSql).not.toMatch(/\b(FLOAT|REAL|DOUBLE PRECISION)\b/i);
       const secDefCount = (allSql.match(/SECURITY DEFINER/gi) || []).length;
       const searchPathCount = (allSql.match(/SET search_path = ''/gi) || []).length;
@@ -558,18 +563,19 @@ describe('OpenBiz Manager — Six-Phase Production Readiness Acceptance Suite', 
       expect(allSql).toContain('REVOKE ALL ON FUNCTION');
       expect(allSql).toContain('GRANT EXECUTE ON FUNCTION');
 
-      // Every new table enforces FORCE ROW LEVEL SECURITY
+      // Every new business table in the canonical chain enforces FORCE ROW LEVEL SECURITY.
       for (const table of [
-        'customer_order_adjustments',
-        'warehouses',
-        'inventory_movements',
-        'stock_dispatches',
-        'stock_dispatch_items',
-        'vendor_returns',
         'cash_bank_accounts',
         'cash_bank_movements',
-        'bank_reconciliation_sessions',
-        'bank_statement_lines',
+        'cash_bank_source_links',
+        'cash_bank_reconciliations',
+        'cash_bank_reconciliation_items',
+        'warehouses',
+        'inventory_movements',
+        'vendor_return_cases',
+        'customer_order_adjustments',
+        'stock_dispatches',
+        'stock_dispatch_items',
       ]) {
         expect(allSql).toMatch(new RegExp(`ALTER TABLE public\\.${table} FORCE ROW LEVEL SECURITY`, 'i'));
       }
