@@ -80,23 +80,43 @@ Because the sandbox container has no PostgreSQL client/server binaries (`psql`, 
 
 ## 6. Operations Required Before Production Deployment (Release Checklist)
 
-Perform these steps in order outside this environment:
+Perform these steps in order. No production migration or deployment is authorized until all staging checks pass and final release approval is obtained.
 
-1. **Read-Only Production Preflight**: Query `supabase_migrations.schema_migrations` using the SQL in `docs/DATABASE_MIGRATIONS.md` to confirm `019`, `020`, `20261223130829`, `20261224105322`, and check whether `021_fix_expense_cash_bank_source_link.sql` is recorded. Never edit already-applied migration files.
-2. **Take Fresh Production Backups First**: Execute `./scripts/backup_db.sh ./backups` and `node scripts/backup_storage.mjs --mode=backup --dir=./backups/storage`, and verify SHA-256 checksums before any schema change.
-3. **Rehearse in an Isolated Staging Database Matching Production**:
-   - Restore the production snapshot into an isolated staging PostgreSQL/Supabase instance (never point `RESTORE_DB_URL` at production).
-   - Apply **only** `supabase/migrations/20261226000400_prod_019_020_compatibility_and_remediation.sql` explicitly (do **not** apply `20261226000100`–`20261226000300`).
-   - Run `./scripts/restore_verify.sh` and confirm all **64 public tables** have `rowsecurity = true` and `relforcerowsecurity = true`, zero orphan FKs, and expected row counts.
-   - Execute the runtime PostgreSQL RPC, view, RLS, and backup-export checks listed in Sections 4–5.
-4. **Resolve Optional Build/Release Items**:
-   - Review `npm audit --audit-level=low` advisories (previously 4 moderate dev/build-time advisories in `vite-plugin-pwa -> workbox-build -> glob/minimatch`, 0 high/critical).
-   - If distributing the Windows desktop app, run `npm run desktop:package` via `.github/workflows/windows-desktop.yml` (or locally on Windows) and verify startup/setup/logs.
-5. **Production Rollout (Only After Explicit Approval)**:
-   - Apply **only** `20261226000400_prod_019_020_compatibility_and_remediation.sql` (and record it in `supabase_migrations.schema_migrations` if executed via SQL editor rather than selective CLI migration). Never apply `20261226000100`–`20261226000300`.
-   - Deploy application runtime with `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `APP_URL`, and `NODE_ENV=production` (never expose service-role keys to the browser or `server.ts`).
-   - Smoke-check `GET /api/health`, Live sign-in, invoice cancellation guard, standalone customer adjustment balance deduction, PDF export, and in-app Live backup export.
-   - Keep `returns_warehouse` and `cash_bank` disabled per tenant in **Settings → Modules** until each business is ready to enable them.
-6. **GitHub Branch / PR Hygiene (Manual)**:
+1. **Read-Only Production Preflight**
+   - Query `supabase_migrations.schema_migrations` using the SQL in `docs/DATABASE_MIGRATIONS.md`.
+   - Confirm `001`–`018`, `20261223130829`, `20261224142616`, `20261224144252`, `20261224144300`, and the already-applied production-only `20261224105322`.
+   - Confirm whether `021_fix_expense_cash_bank_source_link.sql` exists. Do not edit or reapply any recorded migration.
+
+2. **Take Fresh Production Backups First**
+   - Execute `./scripts/backup_db.sh ./backups` and `node scripts/backup_storage.mjs --mode=backup --dir=./backups/storage`.
+   - Verify database and Storage checksums, bucket/object counts, and Auth user-to-membership mapping before schema changes.
+
+3. **Rehearse in an Isolated Staging Database Matching Production**
+   - Restore the production snapshot into isolated staging. Never point `RESTORE_DB_URL` at production.
+   - Confirm staging has the same 019/020 schema and production migration history.
+   - Apply `20261226000400_prod_019_020_compatibility_and_remediation.sql`, then `20261227000100_restore_rls_auto_enable_event_trigger.sql`, in that order.
+   - Do not apply archived migrations `20261226000100`–`00300` or the archived production-only `20261224105322` hotfix.
+   - Run `./scripts/restore_verify.sh`; verify all 64 business-scope tables, RLS/FORCE RLS, the `ensure_rls` event trigger, function ACLs, row counts, and orphan-FK checks.
+   - Execute SQL/RPC accounting, inventory, Cash & Bank, RLS, tenant-isolation, RBAC, and authenticated backup-export tests.
+
+4. **Complete Application and Desktop Acceptance**
+   - Verify the hosted web build and Live login, invoice cancellation, customer adjustments/refunds, vendor returns, warehouse stock/COGS, Cash & Bank transfers/reconciliation, PDFs, and Live backup export.
+   - Complete the Windows x64 installer, clean installation, first launch, configuration, update and data-preservation tests.
+   - Verify Windows and web clients synchronize against the same Live Supabase project.
+
+5. **Prepare Hosting Separately**
+   - Create a dedicated OpenBiz Vercel project linked only to `ahmedsarwar8307-cpu/OpenBiz-Manager`.
+   - Do not touch the Vercel project named **Steiner Design Interior**.
+   - Configure only non-secret public Supabase settings in the browser and server. Never expose a service-role key to the browser or `server.ts`.
+   - Do not deploy publicly until the staging and desktop acceptance checks pass.
+
+6. **Production Rollout — Explicit Approval Required**
+   - Take and verify a final fresh backup.
+   - Apply only migrations `20261226000400` and `20261227000100` in order after confirming staging results. Never run a blind `supabase db push --remote`.
+   - Deploy the application and smoke-test `GET /api/health`, Live sign-in, financial workflows, PDF export, and backup export.
+   - Keep `returns_warehouse` and `cash_bank` disabled per tenant until each business is ready to enable them.
+
+7. **GitHub Hygiene**
    - Never force-push `main`.
-   - Confirm GitHub default branch is `main` and review/close any superseded unmerged PRs (#6–#9) only when no longer needed for history.
+   - Review and merge the canonical migration/verification PR only after all its checks pass.
+   - Close superseded PRs #6–#9 only after confirming their useful migration history has been preserved in the canonical source files and archive.
