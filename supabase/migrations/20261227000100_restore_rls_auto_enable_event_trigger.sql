@@ -63,7 +63,7 @@ BEGIN
        WHEN TAG IN (''CREATE TABLE'', ''CREATE TABLE AS'', ''SELECT INTO'')
        EXECUTE FUNCTION public.rls_auto_enable()';
   ELSE
-    IF existing_trigger.evtfoid <> 'public.rls_auto_enable()'::REGPROCEDURE
+    IF existing_trigger.evtfoid <> ('public.rls_auto_enable()'::REGPROCEDURE)::OID
       OR existing_trigger.evtevent <> 'ddl_command_end'
       OR existing_trigger.evttags IS DISTINCT FROM
         ARRAY['CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO']::TEXT[]
