@@ -89,6 +89,20 @@ export const PHASE1_EXTENDED_BACKUP_DATASETS = [
   'bankReconciliations',
 ] as const;
 
+export const PROD_019_020_EXTENDED_DATASETS = [
+  'cashBankAccounts',
+  'cashBankMovements',
+  'cashBankSourceLinks',
+  'cashBankReconciliations',
+  'cashBankReconciliationItems',
+  'warehouses',
+  'inventoryMovements',
+  'customerOrderAdjustments',
+  'vendorReturnCases',
+  'stockDispatches',
+  'stockDispatchItems',
+] as const;
+
 export const ALL_PHASE1_BACKUP_DATASETS = [
   ...ALL_V1_BACKUP_DATASETS,
   ...PHASE1_EXTENDED_BACKUP_DATASETS,
@@ -96,7 +110,7 @@ export const ALL_PHASE1_BACKUP_DATASETS = [
 
 /**
  * Datasets where rows may legitimately omit a single `id` column in legacy Demo backups
- * and use a composite natural key instead.
+ * or use a composite natural primary key in PostgreSQL.
  */
 const COMPOSITE_KEY_DATASETS: Record<string, (row: Record<string, unknown>) => string | null> = {
   businessSettings: (row) => pickString(row, 'businessId', 'business_id'),
@@ -104,6 +118,11 @@ const COMPOSITE_KEY_DATASETS: Record<string, (row: Record<string, unknown>) => s
     const pid = pickString(row, 'productId', 'product_id');
     const tid = pickString(row, 'taxRateId', 'tax_rate_id');
     return pid && tid ? `${pid}:${tid}` : null;
+  },
+  cashBankReconciliationItems: (row) => {
+    const rid = pickString(row, 'reconciliationId', 'reconciliation_id');
+    const mid = pickString(row, 'movementId', 'movement_id');
+    return rid && mid ? `${rid}:${mid}` : null;
   },
 };
 

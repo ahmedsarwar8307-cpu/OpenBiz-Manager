@@ -56,16 +56,38 @@ This project keeps all PostgreSQL schema definitions, currency rounding function
 
 18. `supabase/migrations/018_daily_expense_registers.sql` — Forward-only upgrade creating `daily_expense_registers` (batch header with `client_request_id` partial unique index for idempotency, forced RLS, and 4 explicit policies gated by `expenses` module and `expenses.write`), adding backward-compatible columns `source` (`'general' | 'daily_register'`, default `'general'`), `daily_register_id` (composite FK), `payee_name`, and `notes` to `expenses` with indexes, and adding atomic, idempotent `rpc_save_daily_expense_register` (`SET search_path = ''`, explicit `REVOKE`/`GRANT`, two-pass validate-then-insert, `next_document_number`, `round_currency`, and audit logging).
 
-## Production Readiness Forward-Only Migrations (2026-12-23 to 2026-12-26)
+## Production Readiness & Compatibility Remediation (2026-12-23 to 2026-12-26)
 
-To avoid any numbering collision with discarded unmerged PR #8/#9 migrations (`019`/`020`/`021`), all post-`018` production-readiness migrations use timestamped filenames sorting strictly after `20261223130829_fix_invoice_cancellation_trim.sql`:
+19. `supabase/migrations/20261223130829_fix_invoice_cancellation_trim.sql` — Existing baseline migration on `main`. *(Note: accidentally removed payment/credit-note guards from `rpc_cancel_invoice`; restored forward-only in `20261226000400`.)*
+20. **Production `019`/`020` Compatibility Bridge (RECOMMENDED for production):**
+    - `supabase/migrations/20261226000400_prod_019_020_compatibility_and_remediation.sql` — **Forward-only remediation migration** targeting databases that already have `001`–`018`, `019_cash_bank_ledger.sql`, and `020_returns_warehouse_cash_bank_integration.sql` applied. Safe/idempotent whether `021_fix_expense_cash_bank_source_link.sql` or `20261224105322_revoke_public_rls_auto_enable.sql` are already installed.
+      - Reuses and preserves all existing production tables/records (`cash_bank_accounts`, `cash_bank_movements`, `cash_bank_source_links`, `cash_bank_reconciliations`, `cash_bank_reconciliation_items`, `warehouses`, `inventory_movements`, `customer_order_adjustments`, `vendor_return_cases`).
+      - Conditionally revokes `EXECUTE` on `public.rls_auto_enable()` if present.
+      - Non-destructively adds `credit_note_id` (composite FK to `credit_notes`) to `customer_order_adjustments`.
+      - Fixes `rpc_create_business` (`pg_catalog.btrim`, preserves Stage 2 `document_templates` seeding) and restores `rpc_cancel_invoice` payment, credit-note, and posted `customer_order_adjustments` guards.
+      - Updates `v_invoice_balances` (`WITH (security_invoker = true)`) keeping all 15 Stage 3 columns in exact order and appending `adjustment_applied` (subtracts standalone `customer_order_adjustments WHERE status = 'posted' AND credit_note_id IS NULL`).
+      - Preserves `v_purchase_bill_balances` (`WITH (security_invoker = true)`) keeping exact 15-column order of `020` and reading from `public.vendor_return_cases` (`disposition = 'accepted' AND status = 'posted'`).
+      - Reconciles `rpc_link_cash_bank_source` reading canonical `expenses.total_amount` (matching `021`).
+      - Adds `v_cash_bank_account_balances`, `stock_dispatches`, `stock_dispatch_items` (forced RLS), `v_warehouse_stock_balances`, `v_sales_cogs_summary`, `rpc_create_stock_dispatch` (using `public.next_document_number`), and `rpc_void_stock_dispatch` referencing `020`'s exact `warehouses` & `inventory_movements` columns (`quantity`, `unit_cost`, `status`).
+21. **SUPERSEDED for production `019`/`020` databases (DO NOT run on production with `019`/`020` applied):**
+    - `20261226000100_phase1_restore_guards_and_customer_adjustments.sql`
+    - `20261226000200_phase2_warehouses_inventory_and_vendor_returns.sql`
+    - `20261226000300_phase3_cash_bank_and_reconciliation.sql`
+    *(Retained only as historical workspace reference; they define incompatible column shapes and parallel table names `vendor_returns`, `bank_reconciliation_sessions`, `bank_statement_lines`.)*
 
-19. `supabase/migrations/20261223130829_fix_invoice_cancellation_trim.sql` — Existing baseline migration on `main`. *(Note: accidentally removed payment/credit-note guards from `rpc_cancel_invoice`; restored forward-only in `20261226000100`.)*
-20. `supabase/migrations/20261226000100_phase1_restore_guards_and_customer_adjustments.sql` — Phase 1 forward-only fix: replaces `pg_catalog.trim` with `pg_catalog.btrim` in `rpc_create_business`, restores `rpc_cancel_invoice` guards blocking active payments/credit notes/customer adjustments, extends `document_sequences` / `audit_logs` checks, adds forced-RLS `customer_order_adjustments` table (4 policies, partial unique idempotency index), and adds `rpc_record_customer_adjustment` + `rpc_void_customer_adjustment` (`SECURITY DEFINER`, `SET search_path = ''`, explicit `REVOKE`/`GRANT`).
-21. `supabase/migrations/20261226000200_phase2_warehouses_inventory_and_vendor_returns.sql` — Phase 2 forward-only upgrade: forced-RLS tables `warehouses`, `inventory_movements`, `stock_dispatches`, `stock_dispatch_items`, and `vendor_returns` (strict CHECK enforcing `accepted` reduces payable with zero stock receipt while `refused` leaves payable unchanged and receives stock into a warehouse). Adds `v_warehouse_stock_balances`, `v_sales_cogs_summary`, updates `v_purchase_bill_balances` to subtract active `accepted` vendor returns only, and defines atomic RPCs (`rpc_upsert_warehouse`, `rpc_record_inventory_movement`, `rpc_transfer_warehouse_stock`, `rpc_reverse_inventory_movement`, `rpc_create_stock_dispatch`, `rpc_reverse_stock_dispatch`, `rpc_record_vendor_return`, `rpc_reverse_vendor_return`). **Invoices never auto-deduct inventory.**
-22. `supabase/migrations/20261226000300_phase3_cash_bank_and_reconciliation.sql` — Phase 3 forward-only upgrade: forced-RLS tables `cash_bank_accounts`, `cash_bank_movements` (partial unique indexes on `idempotency_key` and `(business_id, source_type, source_id) WHERE status = 'posted'`), `bank_reconciliation_sessions`, and `bank_statement_lines`, plus `v_cash_bank_account_balances`. Adds atomic RPCs (`rpc_upsert_cash_bank_account`, `rpc_record_cash_bank_movement`, `rpc_sync_source_cash_movement` reading **`expenses.total_amount`**, `rpc_transfer_cash_bank` same-currency paired legs, `rpc_void_cash_bank_movement` blocking manual void while linked source is active, `rpc_create_bank_reconciliation`, `rpc_match_statement_line`, `rpc_finalize_bank_reconciliation`).
+### Read-Only Production Preflight Check (Run Before Any Staging/Production Decision)
 
-**Do NOT apply** unmerged PR #8/#9 migrations (`019`, `020`, `021`) on top of this sequence. Never edit already-applied migration files.
+```sql
+SELECT version, name
+FROM supabase_migrations.schema_migrations
+WHERE version IN ('019', '020', '021', '20261223130829', '20261224105322')
+   OR name ILIKE '%cash_bank%'
+   OR name ILIKE '%returns_warehouse%'
+   OR name ILIKE '%rls_auto_enable%'
+ORDER BY version;
+```
+
+Do **not** assume `021_fix_expense_cash_bank_source_link.sql` or `20261224105322_revoke_public_rls_auto_enable.sql` are missing or applied until verified via `supabase_migrations.schema_migrations`. Never edit already-applied migration files.
 
 ## Applying Migrations via Supabase CLI
 

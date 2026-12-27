@@ -145,6 +145,7 @@ export async function createServer() {
       const bundle = await exportLiveBusinessBackup(
         userClient as unknown as BackupSupabaseClient,
         businessId,
+        { includeExtendedTables: true },
       );
 
       const { error: auditErr } = await userClient.from('audit_logs').insert({

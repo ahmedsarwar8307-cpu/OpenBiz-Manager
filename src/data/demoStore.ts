@@ -4453,6 +4453,7 @@ export const demoStore = {
         payments: state.payments.filter((p) => p.businessId === businessId),
         refunds: state.paymentRefunds.filter((r) => r.businessId === businessId),
         creditNotes: state.creditNotes.filter((c) => c.businessId === businessId),
+        customerAdjustments: (state.customerOrderAdjustments ?? []).filter((a) => a.businessId === businessId),
       },
       undefined,
       set?.decimalPlacesOverride,
@@ -4685,9 +4686,11 @@ export const demoStore = {
     const refunds = state.paymentRefunds.filter((r) => r.businessId === businessId && r.status === 'recorded');
     const creditNotes = state.creditNotes.filter((c) => c.businessId === businessId);
 
+    const customerAdjustments = (state.customerOrderAdjustments ?? []).filter((a) => a.businessId === businessId);
+
     const bal = deriveInvoiceBalanceDetails(
       inv,
-      { payments, refunds, creditNotes },
+      { payments, refunds, creditNotes, customerAdjustments },
       undefined,
       set?.decimalPlacesOverride,
     );
@@ -4745,6 +4748,7 @@ export const demoStore = {
       payments: state.payments.filter((p) => p.businessId === businessId),
       refunds: state.paymentRefunds.filter((r) => r.businessId === businessId),
       creditNotes: state.creditNotes.filter((c) => c.businessId === businessId),
+      customerAdjustments: (state.customerOrderAdjustments ?? []).filter((a) => a.businessId === businessId),
     };
     const result: Record<string, DerivedInvoiceBalanceDetails> = {};
     for (const inv of state.invoices) {
@@ -4833,6 +4837,7 @@ export const demoStore = {
       payments: state.payments.filter((p) => p.businessId === businessId),
       refunds: state.paymentRefunds.filter((r) => r.businessId === businessId),
       creditNotes: state.creditNotes.filter((c) => c.businessId === businessId),
+      customerAdjustments: (state.customerOrderAdjustments ?? []).filter((a) => a.businessId === businessId),
     };
 
     const ts = nowIso();
@@ -4968,6 +4973,7 @@ export const demoStore = {
       payments: state.payments.filter((p) => p.businessId === businessId),
       refunds: state.paymentRefunds.filter((r) => r.businessId === businessId),
       creditNotes: state.creditNotes.filter((c) => c.businessId === businessId),
+      customerAdjustments: (state.customerOrderAdjustments ?? []).filter((a) => a.businessId === businessId),
     };
 
     const ts = nowIso();
@@ -5274,6 +5280,7 @@ export const demoStore = {
           payments: state.payments.filter((p) => p.businessId === businessId),
           refunds: state.paymentRefunds.filter((r) => r.businessId === businessId),
           creditNotes: state.creditNotes.filter((c) => c.businessId === businessId),
+          customerAdjustments: (state.customerOrderAdjustments ?? []).filter((a) => a.businessId === businessId),
         },
         undefined,
         set.decimalPlacesOverride,
@@ -8128,6 +8135,7 @@ export const demoStore = {
         payments: state.payments.filter((p) => p.businessId === businessId),
         refunds: state.paymentRefunds.filter((r) => r.businessId === businessId),
         creditNotes: state.creditNotes.filter((c) => c.businessId === businessId),
+        customerAdjustments: (state.customerOrderAdjustments ?? []).filter((a) => a.businessId === businessId),
       },
       undefined,
       set.decimalPlacesOverride,

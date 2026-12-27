@@ -55,11 +55,11 @@ pg_restore \
   --dbname="$RESTORE_DB_URL" \
   "$DUMP_FILE"
 
-echo "Verifying all 52 business-owned tables from migrations 001–018 exist and have RLS enabled..."
+echo "Checking core 53 tables (001–018) and extended 11 tables (019/020 + 20261226000400) with RLS & FORCE RLS..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
 DO $$
 DECLARE
-  expected_tables TEXT[] := ARRAY[
+  core_tables TEXT[] := ARRAY[
     'audit_logs',
     'businesses',
     'business_invitations',
@@ -114,34 +114,77 @@ DECLARE
     'vendor_payments',
     'vendor_refund_allocations'
   ];
+  extended_tables TEXT[] := ARRAY[
+    'cash_bank_accounts',
+    'cash_bank_movements',
+    'cash_bank_reconciliation_items',
+    'cash_bank_reconciliations',
+    'cash_bank_source_links',
+    'customer_order_adjustments',
+    'inventory_movements',
+    'stock_dispatch_items',
+    'stock_dispatches',
+    'vendor_return_cases',
+    'warehouses'
+  ];
   tbl TEXT;
   rls_enabled BOOLEAN;
+  rls_forced BOOLEAN;
   missing TEXT[] := ARRAY[]::TEXT[];
   rls_off TEXT[] := ARRAY[]::TEXT[];
+  force_off TEXT[] := ARRAY[]::TEXT[];
+  ext_missing TEXT[] := ARRAY[]::TEXT[];
 BEGIN
-  FOREACH tbl IN ARRAY expected_tables LOOP
-    SELECT rowsecurity INTO rls_enabled
-    FROM pg_tables
-    WHERE schemaname = 'public' AND tablename = tbl;
+  FOREACH tbl IN ARRAY core_tables LOOP
+    SELECT t.rowsecurity, c.relforcerowsecurity INTO rls_enabled, rls_forced
+    FROM pg_tables t
+    JOIN pg_class c ON c.relname = t.tablename
+    JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = t.schemaname
+    WHERE t.schemaname = 'public' AND t.tablename = tbl;
 
     IF NOT FOUND THEN
       missing := array_append(missing, tbl);
     ELSIF NOT rls_enabled THEN
       rls_off := array_append(rls_off, tbl);
+    ELSIF NOT rls_forced THEN
+      force_off := array_append(force_off, tbl);
+    END IF;
+  END LOOP;
+
+  FOREACH tbl IN ARRAY extended_tables LOOP
+    SELECT t.rowsecurity, c.relforcerowsecurity INTO rls_enabled, rls_forced
+    FROM pg_tables t
+    JOIN pg_class c ON c.relname = t.tablename
+    JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = t.schemaname
+    WHERE t.schemaname = 'public' AND t.tablename = tbl;
+
+    IF NOT FOUND THEN
+      ext_missing := array_append(ext_missing, tbl);
+    ELSIF NOT rls_enabled THEN
+      rls_off := array_append(rls_off, tbl);
+    ELSIF NOT rls_forced THEN
+      force_off := array_append(force_off, tbl);
     END IF;
   END LOOP;
 
   IF array_length(missing, 1) IS NOT NULL THEN
-    RAISE EXCEPTION 'Missing restored table(s): %', array_to_string(missing, ', ');
+    RAISE EXCEPTION 'Missing core restored table(s): %', array_to_string(missing, ', ');
+  END IF;
+  IF array_length(ext_missing, 1) IS NOT NULL THEN
+    RAISE EXCEPTION 'Missing extended 019/020/20261226000400 table(s): %', array_to_string(ext_missing, ', ');
   END IF;
   IF array_length(rls_off, 1) IS NOT NULL THEN
     RAISE EXCEPTION 'Tables with Row Level Security DISABLED: %', array_to_string(rls_off, ', ');
   END IF;
-  RAISE NOTICE 'Verified all % public application tables exist with RLS enabled.', array_length(expected_tables, 1);
+  IF array_length(force_off, 1) IS NOT NULL THEN
+    RAISE EXCEPTION 'Tables with FORCE ROW LEVEL SECURITY DISABLED: %', array_to_string(force_off, ', ');
+  END IF;
+  RAISE NOTICE 'Verified all % core + % extended public tables exist with RLS + FORCE RLS enabled.',
+    array_length(core_tables, 1), array_length(extended_tables, 1);
 END $$;
 SQL
 
-echo "Checking key record counts across migrations 001–018..."
+echo "Checking key record counts across migrations 001–018, 019/020, and 20261226000400..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -c "
   SELECT 'businesses' AS table_name, count(*) FROM public.businesses
   UNION ALL SELECT 'business_memberships', count(*) FROM public.business_memberships
@@ -168,11 +211,22 @@ psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -c "
   UNION ALL SELECT 'project_milestone_invoices', count(*) FROM public.project_milestone_invoices
   UNION ALL SELECT 'project_invoices', count(*) FROM public.project_invoices
   UNION ALL SELECT 'project_expenses', count(*) FROM public.project_expenses
+  UNION ALL SELECT 'cash_bank_accounts', count(*) FROM public.cash_bank_accounts
+  UNION ALL SELECT 'cash_bank_movements', count(*) FROM public.cash_bank_movements
+  UNION ALL SELECT 'cash_bank_source_links', count(*) FROM public.cash_bank_source_links
+  UNION ALL SELECT 'cash_bank_reconciliations', count(*) FROM public.cash_bank_reconciliations
+  UNION ALL SELECT 'cash_bank_reconciliation_items', count(*) FROM public.cash_bank_reconciliation_items
+  UNION ALL SELECT 'warehouses', count(*) FROM public.warehouses
+  UNION ALL SELECT 'inventory_movements', count(*) FROM public.inventory_movements
+  UNION ALL SELECT 'customer_order_adjustments', count(*) FROM public.customer_order_adjustments
+  UNION ALL SELECT 'vendor_return_cases', count(*) FROM public.vendor_return_cases
+  UNION ALL SELECT 'stock_dispatches', count(*) FROM public.stock_dispatches
+  UNION ALL SELECT 'stock_dispatch_items', count(*) FROM public.stock_dispatch_items
   UNION ALL SELECT 'audit_logs', count(*) FROM public.audit_logs
   ORDER BY table_name;
 "
 
-echo "Checking for orphaned relationships..."
+echo "Checking for orphaned relationships across core and 019/020/20261226000400 tables..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
 DO $$
 DECLARE
@@ -199,6 +253,55 @@ BEGIN
     LEFT JOIN public.invoices i ON i.business_id = pa.business_id AND i.id = pa.invoice_id
     WHERE p.id IS NULL OR i.id IS NULL;
   IF cnt > 0 THEN RAISE EXCEPTION 'Found % payment_allocations with broken payment/invoice refs.', cnt; END IF;
+
+  SELECT count(*) INTO cnt FROM public.cash_bank_movements m
+    LEFT JOIN public.cash_bank_accounts a ON a.business_id = m.business_id AND a.id = m.account_id
+    WHERE a.id IS NULL;
+  IF cnt > 0 THEN RAISE EXCEPTION 'Found % cash_bank_movements referencing missing cash_bank_accounts.', cnt; END IF;
+
+  SELECT count(*) INTO cnt FROM public.cash_bank_source_links l
+    LEFT JOIN public.cash_bank_accounts a ON a.business_id = l.business_id AND a.id = l.account_id
+    LEFT JOIN public.cash_bank_movements m ON m.business_id = l.business_id AND m.id = l.movement_id
+    WHERE a.id IS NULL OR m.id IS NULL;
+  IF cnt > 0 THEN RAISE EXCEPTION 'Found % cash_bank_source_links with broken account/movement refs.', cnt; END IF;
+
+  SELECT count(*) INTO cnt FROM public.cash_bank_reconciliation_items ri
+    LEFT JOIN public.cash_bank_reconciliations r ON r.business_id = ri.business_id AND r.id = ri.reconciliation_id
+    LEFT JOIN public.cash_bank_movements m ON m.business_id = ri.business_id AND m.id = ri.movement_id
+    WHERE r.id IS NULL OR m.id IS NULL;
+  IF cnt > 0 THEN RAISE EXCEPTION 'Found % cash_bank_reconciliation_items with broken refs.', cnt; END IF;
+
+  SELECT count(*) INTO cnt FROM public.inventory_movements im
+    LEFT JOIN public.warehouses w ON w.business_id = im.business_id AND w.id = im.warehouse_id
+    LEFT JOIN public.products p ON p.business_id = im.business_id AND p.id = im.product_id
+    WHERE w.id IS NULL OR p.id IS NULL;
+  IF cnt > 0 THEN RAISE EXCEPTION 'Found % inventory_movements with broken warehouse/product refs.', cnt; END IF;
+
+  SELECT count(*) INTO cnt FROM public.customer_order_adjustments coa
+    LEFT JOIN public.invoices i ON i.business_id = coa.business_id AND i.id = coa.invoice_id
+    WHERE i.id IS NULL;
+  IF cnt > 0 THEN RAISE EXCEPTION 'Found % customer_order_adjustments referencing missing invoices.', cnt; END IF;
+
+  SELECT count(*) INTO cnt FROM public.vendor_return_cases vrc
+    LEFT JOIN public.warehouses w ON w.business_id = vrc.business_id AND w.id = vrc.warehouse_id
+    LEFT JOIN public.inventory_movements im ON im.business_id = vrc.business_id AND im.id = vrc.inventory_movement_id
+    WHERE (vrc.warehouse_id IS NOT NULL AND w.id IS NULL)
+       OR (vrc.inventory_movement_id IS NOT NULL AND im.id IS NULL);
+  IF cnt > 0 THEN RAISE EXCEPTION 'Found % vendor_return_cases with broken warehouse/movement refs.', cnt; END IF;
+
+  SELECT count(*) INTO cnt FROM public.stock_dispatches sd
+    LEFT JOIN public.invoices i ON i.business_id = sd.business_id AND i.id = sd.invoice_id
+    LEFT JOIN public.warehouses w ON w.business_id = sd.business_id AND w.id = sd.warehouse_id
+    WHERE i.id IS NULL OR w.id IS NULL;
+  IF cnt > 0 THEN RAISE EXCEPTION 'Found % stock_dispatches with broken invoice/warehouse refs.', cnt; END IF;
+
+  SELECT count(*) INTO cnt FROM public.stock_dispatch_items sdi
+    LEFT JOIN public.stock_dispatches sd ON sd.business_id = sdi.business_id AND sd.id = sdi.dispatch_id
+    LEFT JOIN public.invoice_items ii ON ii.business_id = sdi.business_id AND ii.id = sdi.invoice_item_id
+    LEFT JOIN public.products p ON p.business_id = sdi.business_id AND p.id = sdi.product_id
+    LEFT JOIN public.inventory_movements im ON im.business_id = sdi.business_id AND im.id = sdi.inventory_movement_id
+    WHERE sd.id IS NULL OR ii.id IS NULL OR p.id IS NULL OR (sdi.inventory_movement_id IS NOT NULL AND im.id IS NULL);
+  IF cnt > 0 THEN RAISE EXCEPTION 'Found % stock_dispatch_items with broken refs.', cnt; END IF;
 
   RAISE NOTICE 'Orphan relationship checks passed cleanly.';
 END $$;

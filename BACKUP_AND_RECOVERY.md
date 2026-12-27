@@ -1,16 +1,16 @@
-# Backup and Recovery Runbook (Version 1 — Migrations 001–018)
+# Backup and Recovery Runbook (Migrations 001–018 + Production 019/020 + Compatibility Bridge 20261226000400)
 
 > **Verification Status Disclaimer**
-> Automated backup, validation, pagination-failure, and Demo-mode restore tests pass inside this repository. **Live PostgreSQL `pg_dump`/`pg_restore`, Supabase Storage mirroring, and Auth recovery have NOT yet been executed against a real production/staging Supabase project from this environment.** Do not treat Live disaster recovery as operationally proven until you run a full recovery drill against an isolated Supabase test project.
+> Automated backup, validation, pagination-failure, and Demo-mode restore tests pass inside this repository. **This container has no PostgreSQL client/server binaries (`psql`, `pg_dump`, `pg_restore`, `postgres`, `docker` are absent). Live PostgreSQL `pg_dump`/`pg_restore`, migration execution, Supabase Storage mirroring, and Auth recovery have NOT been executed against a real production/staging Supabase project from this environment.** Do not treat Live disaster recovery as operationally proven until you execute the full isolated rehearsal below.
 
 ---
 
 ## Overview
 
-OpenBiz Manager supports two complementary backup layers covering all **52 business-owned tables** introduced across `supabase/migrations/001` through `018`:
+OpenBiz Manager supports two complementary backup layers covering all **63 business-owned tables** (`52` core tables from `001`–`018` + `9` production `019`/`020` tables + `2` additive tables from `20261226000400`, plus root `public.businesses` = `64` public tables total):
 
 1. **In-App Business JSON Backup + Integrity Verification** (**Settings → Audit Log & Backup**)
-   - **Live Mode**: Calls `GET /api/businesses/:businessId/backup-export` using the signed-in Owner/Admin Bearer JWT (enforces PostgreSQL RLS; **never** uses `SUPABASE_SERVICE_ROLE_KEY`). Fetches every parent and child table flatly via deterministic pagination (`id ASC`) with zero fixed row limits, validates metadata/counts/IDs/foreign keys/storage manifest/SHA-256 before returning HTTP 200, and fails loudly if any query errors or returns inconsistent counts.
+   - **Live Mode**: Calls `GET /api/businesses/:businessId/backup-export` using the signed-in Owner/Admin Bearer JWT (enforces PostgreSQL RLS; **never** uses `SUPABASE_SERVICE_ROLE_KEY`). Passes `{ includeExtendedTables: true }` to export all **63** business-owned tables flatly via deterministic pagination (`id ASC`, or `matched_at ASC` for composite-key `cash_bank_reconciliation_items`) with zero fixed row limits, validates metadata/counts/IDs/foreign keys/storage manifest/SHA-256 before returning HTTP 200, and fails loudly if any table is missing, errors, or returns inconsistent counts.
    - **Demo Mode**: Exports the selected Demo business from IndexedDB (`openbiz_demo_db`) as a single in-memory snapshot with full validation. Also supports validated **Demo-only** restore scoped strictly to the target business ID (other Demo businesses stay untouched).
 2. **Logical PostgreSQL `pg_dump` / `pg_restore` + Private Storage Mirroring** (authoritative full-instance recovery for administrators)
    - `scripts/backup_db.sh` creates a compressed custom-format dump of the `public` schema inside a consistent PostgreSQL MVCC snapshot, verifies archive readability with `pg_restore --list`, and writes a mandatory `.sha256` checksum.
@@ -99,9 +99,19 @@ export RESTORE_DB_URL="postgresql://postgres:<password>@<target-host>:5432/postg
 1. Verifies the `.sha256` checksum (fails if missing unless `--allow-no-checksum` is explicitly passed).
 2. Checks `pg_restore --list` readability.
 3. Restores into `RESTORE_DB_URL` with `--exit-on-error --no-owner --no-privileges`.
-4. Confirms **all 53 public application tables** (`businesses` + 52 business-owned tables from migrations `001`–`018`) exist with `rowsecurity = true`.
-5. Prints row counts across financial, daily-expense, project/milestone, RBAC, and audit tables.
-6. Runs orphan foreign-key checks across `daily_expense_registers`, `project_milestones`, `project_milestone_invoices`, and `payment_allocations`.
+4. Confirms **all 64 public application tables** (`businesses` + `52` core tables from `001`–`018` + `11` tables from `019`/`020` & `20261226000400`) exist with **both** `rowsecurity = true` AND `relforcerowsecurity = true`.
+5. Prints row counts across financial, daily-expense, project/milestone, cash/bank, reconciliation, warehouse, inventory, customer adjustment, vendor return, stock dispatch, RBAC, and audit tables.
+6. Runs orphan foreign-key checks across `daily_expense_registers`, `project_milestones`, `project_milestone_invoices`, `payment_allocations`, `cash_bank_movements`, `cash_bank_source_links`, `cash_bank_reconciliation_items`, `inventory_movements`, `customer_order_adjustments`, `vendor_return_cases`, `stock_dispatches`, and `stock_dispatch_items`.
+
+### Exact Foreign-Key Restore Order for Post-`018` Tables (`019`/`020` + `20261226000400`)
+When restoring JSON or selective SQL snapshots manually, load parent tables before dependent tables:
+1. Core `001`–`018` tables (`businesses`, `parties`, `products`, `invoices`, `invoice_items`, `credit_notes`, `purchase_bills`, `payments`, `payment_refunds`, `vendor_payments`, `vendor_payment_refunds`, `expenses`)
+2. `cash_bank_accounts` → `cash_bank_movements` → `cash_bank_source_links`
+3. `cash_bank_reconciliations` → `cash_bank_reconciliation_items`
+4. `warehouses` → `inventory_movements`
+5. `customer_order_adjustments` (references `invoices`, optional `credit_notes`)
+6. `vendor_return_cases` (references `parties`, `products`, optional `purchase_bills`, `warehouses`, `inventory_movements`)
+7. `stock_dispatches` → `stock_dispatch_items` (references `invoices`, `invoice_items`, `warehouses`, `products`, `inventory_movements`)
 
 > **WARNING**: `restore_verify.sh` passes `--clean --if-exists` to `pg_restore`. Never point `RESTORE_DB_URL` at an active production database!
 

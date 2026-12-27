@@ -829,6 +829,7 @@ export interface DerivedInvoiceBalanceDetails {
   refundedAllocated: string;
   netAmountPaid: string;
   creditApplied: string;
+  adjustmentApplied?: string;
   balanceDue: string;
   paymentStatus: DerivedPaymentStatus;
 }

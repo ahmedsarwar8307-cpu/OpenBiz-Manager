@@ -2,6 +2,7 @@ import Decimal from 'decimal.js';
 import { getCurrencyInfo, getEffectiveDecimalPlaces, roundCurrency, roundToStorageString } from './currency';
 import type {
   CreditNote,
+  CustomerOrderAdjustment,
   CustomerPayment,
   DerivedInvoiceBalance,
   DerivedInvoiceBalanceDetails,
@@ -458,6 +459,7 @@ export interface InvoiceLedgerInputs {
   payments?: CustomerPayment[];
   refunds?: PaymentRefund[];
   creditNotes?: CreditNote[];
+  customerAdjustments?: CustomerOrderAdjustment[];
 }
 
 export interface PurchaseBillLedgerInputs {
@@ -509,6 +511,15 @@ export function deriveInvoiceBalanceDetails(
     }
   }
 
+  // Standalone customer adjustments (no linked credit note) directly reduce receivable balance.
+  // Credit-note-backed adjustments (creditNoteId != null) are already counted in creditApplied above.
+  let adjustmentAppliedDec = new Decimal(0);
+  for (const adj of ledger?.customerAdjustments || []) {
+    if (adj.status === 'recorded' && adj.invoiceId === invoice.id && !adj.creditNoteId) {
+      adjustmentAppliedDec = adjustmentAppliedDec.plus(adj.adjustmentAmount || 0);
+    }
+  }
+
   if (invoice.status === 'cancelled') {
     return {
       invoiceId: invoice.id,
@@ -516,6 +527,7 @@ export function deriveInvoiceBalanceDetails(
       refundedAllocated: refundedAllocDec.toFixed(decimals),
       netAmountPaid: netPaidDec.toFixed(decimals),
       creditApplied: creditAppliedDec.toFixed(decimals),
+      adjustmentApplied: adjustmentAppliedDec.toFixed(decimals),
       balanceDue: zero,
       paymentStatus: 'cancelled',
     };
@@ -527,18 +539,20 @@ export function deriveInvoiceBalanceDetails(
       refundedAllocated: zero,
       netAmountPaid: zero,
       creditApplied: zero,
+      adjustmentApplied: zero,
       balanceDue: grand.toFixed(decimals),
       paymentStatus: 'draft',
     };
   }
 
-  const balanceDueDec = grand.minus(netPaidDec).minus(creditAppliedDec);
+  const settledDec = netPaidDec.plus(creditAppliedDec).plus(adjustmentAppliedDec);
+  const balanceDueDec = grand.minus(settledDec);
   let paymentStatus: DerivedPaymentStatus;
   if (balanceDueDec.lte(0)) {
     paymentStatus = 'paid';
   } else if (invoice.dueDate && invoice.dueDate < today) {
     paymentStatus = 'overdue';
-  } else if (netPaidDec.plus(creditAppliedDec).gt(0)) {
+  } else if (settledDec.gt(0)) {
     paymentStatus = 'partially_paid';
   } else {
     paymentStatus = 'unpaid';
@@ -550,6 +564,7 @@ export function deriveInvoiceBalanceDetails(
     refundedAllocated: refundedAllocDec.toFixed(decimals),
     netAmountPaid: netPaidDec.toFixed(decimals),
     creditApplied: creditAppliedDec.toFixed(decimals),
+    adjustmentApplied: adjustmentAppliedDec.toFixed(decimals),
     balanceDue: Decimal.max(0, balanceDueDec).toFixed(decimals),
     paymentStatus,
   };

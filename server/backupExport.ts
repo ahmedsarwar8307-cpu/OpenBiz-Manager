@@ -50,7 +50,29 @@ export class BackupValidationError extends Error {
 export interface ExportLiveBackupOptions {
   pageSize?: number;
   exportedAt?: string;
+  /**
+   * When true, also exports all 11 tables from production migrations 019/020
+   * and compatibility migration 20261226000400 (63 business-owned tables total).
+   * Fails loudly if any table is missing or errors — never silently omits rows.
+   */
+  includeExtendedTables?: boolean;
 }
+
+export const LIVE_EXTENDED_BACKUP_SCHEMA_VERSION = '20261226000400_prod_019_020_compatibility_and_remediation';
+export const LIVE_EXTENDED_MIGRATION_COUNT = 22;
+export const LIVE_EXTENDED_BACKUP_TABLES = [
+  { table: 'cash_bank_accounts', datasetKey: 'cashBankAccounts', orderColumn: 'id' },
+  { table: 'cash_bank_movements', datasetKey: 'cashBankMovements', orderColumn: 'id' },
+  { table: 'cash_bank_source_links', datasetKey: 'cashBankSourceLinks', orderColumn: 'id' },
+  { table: 'cash_bank_reconciliations', datasetKey: 'cashBankReconciliations', orderColumn: 'id' },
+  { table: 'cash_bank_reconciliation_items', datasetKey: 'cashBankReconciliationItems', orderColumn: 'matched_at' },
+  { table: 'warehouses', datasetKey: 'warehouses', orderColumn: 'id' },
+  { table: 'inventory_movements', datasetKey: 'inventoryMovements', orderColumn: 'id' },
+  { table: 'customer_order_adjustments', datasetKey: 'customerOrderAdjustments', orderColumn: 'id' },
+  { table: 'vendor_return_cases', datasetKey: 'vendorReturnCases', orderColumn: 'id' },
+  { table: 'stock_dispatches', datasetKey: 'stockDispatches', orderColumn: 'id' },
+  { table: 'stock_dispatch_items', datasetKey: 'stockDispatchItems', orderColumn: 'id' },
+] as const;
 
 /**
  * Deterministically fetches ALL rows for a business-owned table without fixed limits.
@@ -451,6 +473,60 @@ export async function exportLiveBusinessBackup(
     auditLogs,
   };
 
+  let exportedTableCount = 52;
+  let schemaVersion: string = BACKUP_SCHEMA_VERSION;
+  let migrationCount: number = BACKUP_MIGRATION_COUNT;
+
+  if (options.includeExtendedTables) {
+    const extResults = await Promise.all(
+      LIVE_EXTENDED_BACKUP_TABLES.map((spec) =>
+        fetchAllBusinessRows(client, spec.table, businessId, {
+          pageSize,
+          orderColumn: spec.orderColumn,
+        }),
+      ),
+    );
+    const extMap = new Map<string, Record<string, unknown>[]>();
+    LIVE_EXTENDED_BACKUP_TABLES.forEach((spec, idx) => {
+      datasets[spec.datasetKey] = extResults[idx];
+      extMap.set(spec.table, extResults[idx]);
+    });
+
+    // Referential integrity checks across 019/020 + 20261226000400 tables
+    const cbAccounts = extMap.get('cash_bank_accounts') ?? [];
+    const cbMovements = extMap.get('cash_bank_movements') ?? [];
+    const cbLinks = extMap.get('cash_bank_source_links') ?? [];
+    const cbRecons = extMap.get('cash_bank_reconciliations') ?? [];
+    const cbReconItems = extMap.get('cash_bank_reconciliation_items') ?? [];
+    const whs = extMap.get('warehouses') ?? [];
+    const invMoves = extMap.get('inventory_movements') ?? [];
+    const custAdj = extMap.get('customer_order_adjustments') ?? [];
+    const vendorReturns = extMap.get('vendor_return_cases') ?? [];
+    const dispatches = extMap.get('stock_dispatches') ?? [];
+    const dispatchItems = extMap.get('stock_dispatch_items') ?? [];
+
+    assertAllParentsPresent('cash_bank_accounts', 'cash_bank_movements', cbAccounts, groupByFk(cbMovements, 'account_id'));
+    assertAllParentsPresent('cash_bank_accounts', 'cash_bank_source_links', cbAccounts, groupByFk(cbLinks, 'account_id'));
+    assertAllParentsPresent('cash_bank_movements', 'cash_bank_source_links', cbMovements, groupByFk(cbLinks, 'movement_id'));
+    assertAllParentsPresent('cash_bank_accounts', 'cash_bank_reconciliations', cbAccounts, groupByFk(cbRecons, 'account_id'));
+    assertAllParentsPresent('cash_bank_reconciliations', 'cash_bank_reconciliation_items', cbRecons, groupByFk(cbReconItems, 'reconciliation_id'));
+    assertAllParentsPresent('cash_bank_movements', 'cash_bank_reconciliation_items', cbMovements, groupByFk(cbReconItems, 'movement_id'));
+    assertAllParentsPresent('warehouses', 'inventory_movements', whs, groupByFk(invMoves, 'warehouse_id'));
+    assertAllParentsPresent('products', 'inventory_movements', products, groupByFk(invMoves, 'product_id'));
+    assertAllParentsPresent('invoices', 'customer_order_adjustments', invoicesRaw, groupByFk(custAdj, 'invoice_id'));
+    assertAllParentsPresent('parties', 'vendor_return_cases', partiesRaw, groupByFk(vendorReturns, 'vendor_id'));
+    assertAllParentsPresent('products', 'vendor_return_cases', products, groupByFk(vendorReturns, 'product_id'));
+    assertAllParentsPresent('invoices', 'stock_dispatches', invoicesRaw, groupByFk(dispatches, 'invoice_id'));
+    assertAllParentsPresent('warehouses', 'stock_dispatches', whs, groupByFk(dispatches, 'warehouse_id'));
+    assertAllParentsPresent('stock_dispatches', 'stock_dispatch_items', dispatches, groupByFk(dispatchItems, 'dispatch_id'));
+    assertAllParentsPresent('invoice_items', 'stock_dispatch_items', invoiceItemsRaw, groupByFk(dispatchItems, 'invoice_item_id'));
+    assertAllParentsPresent('products', 'stock_dispatch_items', products, groupByFk(dispatchItems, 'product_id'));
+
+    exportedTableCount = 52 + LIVE_EXTENDED_BACKUP_TABLES.length;
+    schemaVersion = LIVE_EXTENDED_BACKUP_SCHEMA_VERSION;
+    migrationCount = LIVE_EXTENDED_MIGRATION_COUNT;
+  }
+
   const storageManifest: BackupStorageManifestEntry[] = [
     ...documentAssets.map((a) => ({
       bucket: 'business-assets' as const,
@@ -534,12 +610,12 @@ export async function exportLiveBusinessBackup(
     storageManifest,
     metadata: {
       appVersion: BACKUP_APP_VERSION,
-      schemaVersion: BACKUP_SCHEMA_VERSION,
-      migrationCount: BACKUP_MIGRATION_COUNT,
+      schemaVersion,
+      migrationCount,
       consistencyMode: 'sequential_paginated_read',
       businessId,
       exportedAt,
-      tableCount: 52,
+      tableCount: exportedTableCount,
       childRecordCounts,
     },
     verification: {
