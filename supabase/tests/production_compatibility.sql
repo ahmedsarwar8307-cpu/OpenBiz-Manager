@@ -3,7 +3,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(19);
+SELECT plan(20);
 
 SELECT ok(to_regclass('public.stock_dispatches') IS NOT NULL,
   '00400 creates stock_dispatches');
@@ -95,21 +95,32 @@ SELECT ok(
   AND NOT has_table_privilege('authenticated','public.stock_dispatch_items','INSERT'),
   'extended stock-dispatch writes are RPC-only');
 
+SELECT ok(
+  position('bm.business_id = businesses.id' IN
+    (SELECT qual FROM pg_policies WHERE schemaname='public' AND tablename='businesses' AND policyname='businesses_select')) > 0,
+  'businesses_select fallback is correlated to the outer businesses row');
+
 -- Tenant-isolation smoke test using the same JWT claim mechanism as Supabase Auth.
 INSERT INTO public.businesses
   (id, name, business_type, country_code, timezone, default_currency, created_by)
 VALUES
   ('10000000-0000-4000-8000-000000000001', 'RLS Tenant A', 'general', 'PK', 'Asia/Karachi', 'PKR',
-   '20000000-0000-4000-8000-000000000001'),
+   '20000000-0000-4000-8000-000000000002'),
   ('10000000-0000-4000-8000-000000000002', 'RLS Tenant B', 'general', 'PK', 'Asia/Karachi', 'PKR',
-   '20000000-0000-4000-8000-000000000002');
+   '20000000-0000-4000-8000-000000000001'),
+  ('10000000-0000-4000-8000-000000000003', 'RLS Legacy Tenant', 'general', 'PK', 'Asia/Karachi', 'PKR',
+   '20000000-0000-4000-8000-000000000002'),
+  ('10000000-0000-4000-8000-000000000004', 'RLS Suspended Tenant', 'general', 'PK', 'Asia/Karachi', 'PKR',
+   '20000000-0000-4000-8000-000000000001');
 
 INSERT INTO public.business_memberships (business_id, user_id, role_key, status)
 VALUES
   ('10000000-0000-4000-8000-000000000001',
    '20000000-0000-4000-8000-000000000001', 'owner', 'active'),
   ('10000000-0000-4000-8000-000000000002',
-   '20000000-0000-4000-8000-000000000002', 'owner', 'active');
+   '20000000-0000-4000-8000-000000000001', 'owner', 'active'),
+  ('10000000-0000-4000-8000-000000000004',
+   '20000000-0000-4000-8000-000000000001', 'owner', 'suspended');
 
 SELECT set_config('request.jwt.claim.sub',
   '20000000-0000-4000-8000-000000000001', TRUE);
@@ -119,25 +130,29 @@ DECLARE visible_count integer;
 BEGIN
   SELECT count(*) INTO visible_count FROM public.businesses
   WHERE id IN ('10000000-0000-4000-8000-000000000001',
-               '10000000-0000-4000-8000-000000000002');
-  IF visible_count <> 1 THEN
-    RAISE EXCEPTION 'Tenant isolation failed: user A can see % businesses, expected 1', visible_count;
+               '10000000-0000-4000-8000-000000000002',
+               '10000000-0000-4000-8000-000000000003',
+               '10000000-0000-4000-8000-000000000004');
+  IF visible_count <> 2 THEN
+    RAISE EXCEPTION 'Tenant isolation failed: active member sees % businesses, expected 2', visible_count;
   END IF;
 END $$;
 
 SELECT set_config('request.jwt.claim.sub',
-  '20000000-0000-4000-8000-000000000099', TRUE);
+  '20000000-0000-4000-8000-000000000002', TRUE);
 DO $$
 DECLARE visible_count integer;
 BEGIN
   SELECT count(*) INTO visible_count FROM public.businesses
   WHERE id IN ('10000000-0000-4000-8000-000000000001',
-               '10000000-0000-4000-8000-000000000002');
-  IF visible_count <> 0 THEN
-    RAISE EXCEPTION 'Tenant isolation failed: unrelated user can see % businesses, expected 0', visible_count;
+               '10000000-0000-4000-8000-000000000002',
+               '10000000-0000-4000-8000-000000000003',
+               '10000000-0000-4000-8000-000000000004');
+  IF visible_count <> 1 THEN
+    RAISE EXCEPTION 'Tenant isolation failed: removed creator sees % businesses, expected only legacy orphan 1', visible_count;
   END IF;
 END $$;
-RESET ROLE;
+
 
 SELECT * FROM finish();
 ROLLBACK;
