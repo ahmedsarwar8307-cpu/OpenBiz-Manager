@@ -18,12 +18,13 @@
 | `021_fix_expense_cash_bank_source_link.sql` | **Unconfirmed — verify read-only** | Confirm via `supabase_migrations.schema_migrations` before staging/prod rollout. `20261226000400` reconciles `rpc_link_cash_bank_source` (`expenses.total_amount`) idempotently either way. |
 | `20261226000400_prod_019_020_compatibility_and_remediation.sql` | **Intended next forward-only migration (NOT yet applied)** | Bridges `019`/`020` to the current application without parallel tables or destructive DDL. |
 | `20261227000100_restore_rls_auto_enable_event_trigger.sql` | **Intended follow-up migration (NOT yet applied)** | Recreates/verifies the existing `ensure_rls` event trigger and revokes API-role execution; safe for both fresh installs and production. |
+| `20261227000200_fix_businesses_select_policy.sql` | **Intended security correction (NOT yet applied)** | Fixes a correlated-subquery bug that could let a removed/suspended creator continue seeing the business row. Active membership and the legacy no-membership fallback are tested separately. |
 | `20261226000100_phase1_restore_guards_and_customer_adjustments.sql` | **DO NOT APPLY to this production database** | Superseded historical file with incompatible schema assumptions. |
 | `20261226000200_phase2_warehouses_inventory_and_vendor_returns.sql` | **DO NOT APPLY to this production database** | Superseded historical file with parallel non-canonical vendor-return table / incompatible columns. |
 | `20261226000300_phase3_cash_bank_and_reconciliation.sql` | **DO NOT APPLY to this production database** | Superseded historical file creating parallel reconciliation tables. |
 
 > **CRITICAL SUPABASE CLI SAFETY WARNING**
-> Do **not** run a blind `npx supabase@latest db push --remote` against this production database (or a staging clone of it). The superseded `20261226000100`–`20261226000300` files are archived under `supabase/migrations_archive/` and must stay out of `supabase/migrations/`. They **must NOT be applied** to any database. The intended forward-only release sequence is `20261226000400` followed by `20261227000100`.
+> Do **not** run a blind `npx supabase@latest db push --remote` against this production database (or a staging clone of it). The superseded `20261226000100`–`20261226000300` files are archived under `supabase/migrations_archive/` and must stay out of `supabase/migrations/`. They **must NOT be applied** to any database. The intended forward-only release sequence is `20261226000400` followed by `20261227000100` and `20261227000200`.
 
 ---
 
