@@ -32,10 +32,10 @@ jobs:
         run: supabase start
 
       - name: Apply canonical migrations from an empty database
-        run: supabase db reset --local
+        run: supabase db reset
 
       - name: Run PostgreSQL migration and tenant-isolation tests
-        run: supabase test db --local
+        run: supabase test db
 
       - name: Stop disposable Supabase stack
         if: always() && steps.supabase_cli.outcome == 'success'
