@@ -329,6 +329,38 @@ BEGIN
 END $$;
 SQL
 
+echo "Verifying RLS event trigger and API-role function restrictions..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DO $
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_event_trigger
+    WHERE evtname = 'ensure_rls'
+      AND evtfoid = 'public.rls_auto_enable()'::REGPROCEDURE
+      AND evtevent = 'ddl_command_end'
+      AND evtenabled = 'O'
+      AND evttags = ARRAY['CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO']::TEXT[]
+  ) THEN
+    RAISE EXCEPTION 'ensure_rls event trigger is missing, disabled, or mismatched.';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_proc
+    WHERE oid = 'public.rls_auto_enable()'::REGPROCEDURE
+      AND prosecdef
+      AND proconfig @> ARRAY['search_path=pg_catalog']::TEXT[]
+  ) THEN
+    RAISE EXCEPTION 'rls_auto_enable must be SECURITY DEFINER with search_path=pg_catalog.';
+  END IF;
+
+  IF has_function_privilege('anon', 'public.rls_auto_enable()', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.rls_auto_enable()', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.rls_auto_enable()', 'EXECUTE') THEN
+    RAISE EXCEPTION 'rls_auto_enable is executable by an API role.';
+  END IF;
+END $;
+SQL
+
 echo "Restore verification completed successfully."
 echo "Reminder: verify private Storage objects with scripts/backup_storage.mjs --mode=verify"
 echo "Reminder: verify Auth users & login permissions separately (see BACKUP_AND_RECOVERY.md Sections 5–8)."
