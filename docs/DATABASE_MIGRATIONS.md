@@ -80,7 +80,7 @@ This project keeps all PostgreSQL schema definitions, currency rounding function
 ```sql
 SELECT version, name
 FROM supabase_migrations.schema_migrations
-WHERE version IN ('019', '020', '021', '20261223130829', '20261224105322')
+WHERE version IN ('019', '020', '021', '20261223130829', '20261224105322', '20261224142616', '20261224144252', '20261224144300', '20261226000400', '20261227000100')
    OR name ILIKE '%cash_bank%'
    OR name ILIKE '%returns_warehouse%'
    OR name ILIKE '%rls_auto_enable%'
@@ -94,12 +94,12 @@ Confirm via `supabase_migrations.schema_migrations` whether `021_fix_expense_cas
 > **CRITICAL RELEASE-SAFETY WARNING:** Do **not** run a blind `npx supabase@latest db push --remote` against the production database (or a staging clone of it) because the superseded files `20261226000100`–`20261226000300` have been moved to `supabase/migrations_archive/` and must remain archived. The intended forward-only sequence is migration `20261226000400` followed by `20261227000100`.
 
 1. First run `npx supabase@latest login`, `npx supabase@latest link --project-ref <your-project-ref>`, and `npx supabase@latest migration list --remote` (read-only) to inspect applied vs. local migrations.
-2. Against an isolated staging copy matching production (`001`–`018`, `20261223130829`, `019`, `020`, `20261224105322`), apply **only** `supabase/migrations/20261226000400_prod_019_020_compatibility_and_remediation.sql` explicitly and record its version in `supabase_migrations.schema_migrations` if executed outside selective CLI deployment.
-3. For a brand-new empty database only, review the full migration chain and exclude superseded files `20261226000100`–`20261226000300` before running any push.
+2. Against an isolated staging copy matching production (`001`–`018`, `20261223130829`, `20261224142616`, `019`, `020`, and the already-applied `20261224105322` security state), apply `20261226000400` and then `20261227000100` in order. Never apply the archived `20261224105322` hotfix again.
+3. For a brand-new empty database, use the tracked canonical migration chain. The superseded `20261226000100`–`20261226000300` and production-only `20261224105322` hotfix are archived and are not executable migrations.
 4. See `docs/PRODUCTION_READINESS.md` for the full release-safety checklist.
 ## Security Verification Note
 
-- Stage 1–6, Final Upgrade, and Phase 1–3 static SQL & client/server unit checks in `tests/` verify forced RLS across all business-owned tables, `SET search_path = ''` on all `SECURITY DEFINER` RPCs, zero floating-point financial columns, multi-tax arithmetic, and `security_invoker = true` reporting views.
+- Stage 1–6, Final Upgrade, and Phase 1–3 static SQL & client/server unit checks in `tests/` verify forced RLS across all business-owned tables, pinned search paths (`''` or `pg_catalog`) on `SECURITY DEFINER` functions, zero floating-point financial columns, multi-tax arithmetic, and `security_invoker = true` reporting views.
 - Live PostgreSQL execution tests and `pg_dump`/`pg_restore` disaster-recovery drills require a real Supabase / PostgreSQL 15+ instance (see `BACKUP_AND_RECOVERY.md`).
 
 ## Canonical Production Migration Chain (Verified 2026-12-27)
