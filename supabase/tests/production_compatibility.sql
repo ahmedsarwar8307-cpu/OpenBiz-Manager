@@ -137,7 +137,7 @@ SELECT ok(
     WHERE n.nspname='public' AND p.prosecdef
       AND has_function_privilege('authenticated',p.oid,'EXECUTE')
       AND lower(pg_get_functiondef(p.oid)) !~
-        '(auth\\.uid|auth_has_business_access|auth_has_business_role|auth_has_permission|auth_is_module_enabled)'
+        '(auth[.]uid|auth_has_business_access|auth_has_business_role|auth_has_permission|auth_is_module_enabled)'
   ),
   'authenticated-callable SECURITY DEFINER functions contain an auth or business-access guard');
 
