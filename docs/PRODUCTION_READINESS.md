@@ -95,7 +95,7 @@ Perform these steps in order. No production migration or deployment is authorize
 3. **Rehearse in an Isolated Staging Database Matching Production**
    - Restore the production snapshot into isolated staging. Never point `RESTORE_DB_URL` at production.
    - Confirm staging has the same 019/020 schema and production migration history.
-   - Apply `20261226000400_prod_019_020_compatibility_and_remediation.sql`, then `20261227000100_restore_rls_auto_enable_event_trigger.sql`, in that order.
+   - Apply `20261226000400_prod_019_020_compatibility_and_remediation.sql`, then `20261227000100_restore_rls_auto_enable_event_trigger.sql`, then `20261227000200_fix_businesses_select_policy.sql`.
    - Do not apply archived migrations `20261226000100`–`00300` or the archived production-only `20261224105322` hotfix.
    - Run `./scripts/restore_verify.sh`; verify all 64 business-scope tables, RLS/FORCE RLS, the `ensure_rls` event trigger, function ACLs, row counts, and orphan-FK checks.
    - Execute SQL/RPC accounting, inventory, Cash & Bank, RLS, tenant-isolation, RBAC, and authenticated backup-export tests.
@@ -113,7 +113,7 @@ Perform these steps in order. No production migration or deployment is authorize
 
 6. **Production Rollout — Explicit Approval Required**
    - Take and verify a final fresh backup.
-   - Apply only migrations `20261226000400` and `20261227000100` in order after confirming staging results. Never run a blind `supabase db push --remote`.
+   - Apply only migrations `20261226000400`, `20261227000100`, and `20261227000200` in order after confirming staging results. Never run a blind `supabase db push --remote`.
    - Deploy the application and smoke-test `GET /api/health`, Live sign-in, financial workflows, PDF export, and backup export.
    - Keep `returns_warehouse` and `cash_bank` disabled per tenant until each business is ready to enable them.
 
