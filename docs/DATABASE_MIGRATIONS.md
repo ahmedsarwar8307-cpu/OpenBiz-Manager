@@ -91,7 +91,7 @@ Confirm via `supabase_migrations.schema_migrations` whether `021_fix_expense_cas
 
 ## Applying Migrations Safely
 
-> **CRITICAL RELEASE-SAFETY WARNING:** Do **not** run a blind `npx supabase@latest db push --remote` against the production database (or a staging clone of it) while superseded files `20261226000100`–`20261226000300` remain in `supabase/migrations/`. Those three files must **NOT** be applied to this production database.
+> **CRITICAL RELEASE-SAFETY WARNING:** Do **not** run a blind `npx supabase@latest db push --remote` against the production database (or a staging clone of it) because the superseded files `20261226000100`–`20261226000300` have been moved to `supabase/migrations_archive/` and must remain archived. The intended forward-only sequence is migration `20261226000400` followed by `20261227000100`.
 
 1. First run `npx supabase@latest login`, `npx supabase@latest link --project-ref <your-project-ref>`, and `npx supabase@latest migration list --remote` (read-only) to inspect applied vs. local migrations.
 2. Against an isolated staging copy matching production (`001`–`018`, `20261223130829`, `019`, `020`, `20261224105322`), apply **only** `supabase/migrations/20261226000400_prod_019_020_compatibility_and_remediation.sql` explicitly and record its version in `supabase_migrations.schema_migrations` if executed outside selective CLI deployment.
@@ -101,3 +101,19 @@ Confirm via `supabase_migrations.schema_migrations` whether `021_fix_expense_cas
 
 - Stage 1–6, Final Upgrade, and Phase 1–3 static SQL & client/server unit checks in `tests/` verify forced RLS across all business-owned tables, `SET search_path = ''` on all `SECURITY DEFINER` RPCs, zero floating-point financial columns, multi-tax arithmetic, and `security_invoker = true` reporting views.
 - Live PostgreSQL execution tests and `pg_dump`/`pg_restore` disaster-recovery drills require a real Supabase / PostgreSQL 15+ instance (see `BACKUP_AND_RECOVERY.md`).
+
+## Canonical Production Migration Chain (Verified 2026-12-27)
+
+The tracked executable migration chain now restores the production timestamped sources in order:
+
+1. `001`–`018` and `20261223130829_fix_invoice_cancellation_trim.sql`.
+2. `20261224142616_grant_authenticated_table_access.sql` — reconstructed from the verified production privilege snapshot (53 core tables receive CRUD grants; `currencies` remains read-only; no default privileges are changed).
+3. `20261224144252_019_cash_bank_ledger.sql` and `20261224144300_020_returns_warehouse_cash_bank_integration.sql`.
+4. `20261226000400_prod_019_020_compatibility_and_remediation.sql`.
+5. `20261227000100_restore_rls_auto_enable_event_trigger.sql` — restores the existing `ensure_rls` event trigger for fresh installs and verifies/re-enables it safely on production.
+
+Production already records `20261224105322_revoke_public_rls_auto_enable`. Its source is retained under `supabase/migrations_archive/` because it assumes the production-only event-trigger function already exists. Its security effect is now covered by migration `20261227000100`; do not reapply the archived hotfix on a clean database.
+
+Migrations `20261226000100`–`00300` are archived historical attempts and are not executable migrations. Never move them back into `supabase/migrations/`.
+
+The original SQL source for production migration `20261224142616` was absent from the available branches. The tracked file reconstructs its observed production effect from live grants and is validated by the PostgreSQL acceptance suite. It is already applied on production, so it must not be re-run there.
