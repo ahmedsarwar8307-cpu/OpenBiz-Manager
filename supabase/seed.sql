@@ -1,0 +1,2 @@
+-- Intentionally empty seed for disposable PostgreSQL migration verification.
+-- Test fixtures are created transactionally in supabase/tests/production_compatibility.sql.
