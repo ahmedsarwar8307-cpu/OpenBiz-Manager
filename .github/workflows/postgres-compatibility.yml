@@ -28,9 +28,6 @@ jobs:
         with:
           version: latest
 
-      - name: Generate disposable local Supabase configuration
-        run: supabase init
-
       - name: Start isolated local Supabase stack
         run: supabase start
 
