@@ -534,7 +534,7 @@ describe('OpenBiz Manager — Six-Phase Production Readiness Acceptance Suite', 
 
     it('passes static security invariants across the canonical production 019/020 + 00400 migrations', () => {
       const migDir = path.resolve(process.cwd(), 'supabase/migrations');
-      const mGrant = fs.readFileSync(path.join(migDir, '20261224142616_grant_authenticated_table_access.sql'), 'utf8');
+      const mGrant = fs.readFileSync(path.join(migDir, '20261223142616_grant_authenticated_table_access.sql'), 'utf8');
       const m19 = fs.readFileSync(path.join(migDir, '20261224144252_019_cash_bank_ledger.sql'), 'utf8');
       const m20 = fs.readFileSync(path.join(migDir, '20261224144300_020_returns_warehouse_cash_bank_integration.sql'), 'utf8');
       const m004 = fs.readFileSync(path.join(migDir, '20261226000400_prod_019_020_compatibility_and_remediation.sql'), 'utf8');
