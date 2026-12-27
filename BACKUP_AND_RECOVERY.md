@@ -104,8 +104,8 @@ export RESTORE_DB_URL="postgresql://postgres:<password>@<target-host>:5432/postg
 `restore_verify.sh`:
 1. Verifies the `.sha256` checksum (fails if missing unless `--allow-no-checksum` is explicitly passed).
 2. Checks `pg_restore --list` readability.
-3. Restores into `RESTORE_DB_URL` with `--exit-on-error --no-owner --no-privileges`.
-4. Confirms **all 64 public application tables** (`businesses` + `52` core tables from `001`–`018` + `11` tables from `019`/`020` & `20261226000400`) exist with **both** `rowsecurity = true` AND `relforcerowsecurity = true`.
+3. Restores into `RESTORE_DB_URL` with `--exit-on-error --no-owner`, preserving table and function ACLs from the dump. The restore script then re-applies the recorded core-table grant migration and verifies extended tables remain RPC-write-only.
+4. Confirms **all 64 business-scope public tables** (`businesses` + `52` core tables from `001`–`018` + `9` tables from `019`/`020` + `2` tables from `20261226000400`) exist with **both** `rowsecurity = true` AND `relforcerowsecurity = true`.
 5. Prints row counts across financial, daily-expense, project/milestone, cash/bank, reconciliation, warehouse, inventory, customer adjustment, vendor return, stock dispatch, RBAC, and audit tables.
 6. Runs orphan foreign-key checks across `daily_expense_registers`, `project_milestones`, `project_milestone_invoices`, `payment_allocations`, `cash_bank_movements`, `cash_bank_source_links`, `cash_bank_reconciliation_items`, `inventory_movements`, `customer_order_adjustments`, `vendor_return_cases`, `stock_dispatches`, and `stock_dispatch_items`.
 
