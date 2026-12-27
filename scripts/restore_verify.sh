@@ -397,7 +397,8 @@ BEGIN
     SELECT 1 FROM pg_catalog.pg_policies
     WHERE schemaname='public' AND tablename='businesses'
       AND policyname='businesses_select'
-      AND position('bm.business_id = businesses.id' IN qual) > 0
+      AND position('auth_has_business_access(id)' IN qual) > 0
+      AND position('created_by' IN qual) = 0
   ) THEN
     RAISE EXCEPTION 'businesses_select policy is missing the corrected outer-row correlation.';
   END IF;
