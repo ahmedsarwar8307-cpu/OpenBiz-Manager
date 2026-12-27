@@ -53,9 +53,8 @@ jobs:
       - name: Export disposable local Supabase credentials
         shell: bash
         run: |
-          supabase status --env \
-            --override-name api.url=SUPABASE_URL,db.url=SUPABASE_DB_URL,auth.service_role_key=SUPABASE_SERVICE_ROLE_KEY \
-            --output-format text > /tmp/openbiz-supabase.env
+          supabase status -o env \
+            --override-name api.url=SUPABASE_URL,db.url=SUPABASE_DB_URL,auth.service_role_key=SUPABASE_SERVICE_ROLE_KEY > /tmp/openbiz-supabase.env
           set -a
           source /tmp/openbiz-supabase.env
           set +a
