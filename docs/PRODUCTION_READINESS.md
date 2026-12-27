@@ -13,7 +13,7 @@
 | `019_cash_bank_ledger.sql` | **Already applied** | Owns `cash_bank_accounts`, `cash_bank_movements`, `cash_bank_source_links`, `cash_bank_reconciliations`, `cash_bank_reconciliation_items`. |
 | `020_returns_warehouse_cash_bank_integration.sql` | **Already applied** | Owns `warehouses`, `inventory_movements`, `customer_order_adjustments`, `vendor_return_cases`, and 15-column `v_purchase_bill_balances`. |
 | `20261224105322_revoke_public_rls_auto_enable` | **Already applied; archived from clean-install chain** | Historical production hotfix assumed `rls_auto_enable()` already existed. Its security effect is covered by the new idempotent `20261227000100` migration. |
-| `20261224142616_grant_authenticated_table_access` | **Already applied; source reconstructed** | Reconstructed from the verified production privilege snapshot: CRUD on 53 core tables, currencies read-only, no default grants for future tables. |
+| `20261223142616_grant_authenticated_table_access` | **Already applied; source reconstructed** | Reconstructed from the verified production privilege snapshot: CRUD on 53 core tables, currencies read-only, no default grants for future tables. |
 | `20261224144252` / `20261224144300` (019/020) | **Already applied; canonical sources restored** | Timestamped migration files now exist in the executable migration directory. |
 | `021_fix_expense_cash_bank_source_link.sql` | **Unconfirmed — verify read-only** | Confirm via `supabase_migrations.schema_migrations` before staging/prod rollout. `20261226000400` reconciles `rpc_link_cash_bank_source` (`expenses.total_amount`) idempotently either way. |
 | `20261226000400_prod_019_020_compatibility_and_remediation.sql` | **Intended next forward-only migration (NOT yet applied)** | Bridges `019`/`020` to the current application without parallel tables or destructive DDL. |
@@ -86,7 +86,7 @@ Perform these steps in order. No production migration or deployment is authorize
 
 1. **Read-Only Production Preflight**
    - Query `supabase_migrations.schema_migrations` using the SQL in `docs/DATABASE_MIGRATIONS.md`.
-   - Confirm `001`–`018`, `20261223130829`, `20261224142616`, `20261224144252`, `20261224144300`, and the already-applied production-only `20261224105322`.
+   - Confirm `001`–`018`, `20261223130829`, `20261223142616`, `20261224144252`, `20261224144300`, and the already-applied production-only `20261224105322`.
    - Confirm whether `021_fix_expense_cash_bank_source_link.sql` exists. Do not edit or reapply any recorded migration.
 
 2. **Take Fresh Production Backups First**
