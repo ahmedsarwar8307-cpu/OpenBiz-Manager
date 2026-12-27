@@ -14,6 +14,7 @@ OpenBiz Manager supports two complementary backup layers covering all **63 busin
    - **Demo Mode**: Exports the selected Demo business from IndexedDB (`openbiz_demo_db`) as a single in-memory snapshot with full validation. Also supports validated **Demo-only** restore scoped strictly to the target business ID (other Demo businesses stay untouched).
 2. **Logical PostgreSQL `pg_dump` / `pg_restore` + Private Storage Mirroring** (authoritative full-instance recovery for administrators)
    - `scripts/backup_db.sh` creates a compressed custom-format dump of the `public` schema inside a consistent PostgreSQL MVCC snapshot, verifies archive readability with `pg_restore --list`, and writes a mandatory `.sha256` checksum.
+   - The canonical migration chain includes `20261227000100_restore_rls_auto_enable_event_trigger.sql`, which recreates/verifies the `ensure_rls` event trigger during recovery; the restore drill must verify that trigger remains enabled and its function is not executable by API roles.
    - `scripts/backup_storage.mjs` backs up, verifies (offline or remote), and restores objects from all three private Storage buckets without ever making them public.
 
 > **Important Supabase Free-Tier Caveat**
