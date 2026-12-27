@@ -80,7 +80,7 @@ This project keeps all PostgreSQL schema definitions, currency rounding function
 ```sql
 SELECT version, name
 FROM supabase_migrations.schema_migrations
-WHERE version IN ('019', '020', '021', '20261223130829', '20261224105322', '20261224142616', '20261224144252', '20261224144300', '20261226000400', '20261227000100')
+WHERE version IN ('019', '020', '021', '20261223130829', '20261224105322', '20261223142616', '20261224144252', '20261224144300', '20261226000400', '20261227000100')
    OR name ILIKE '%cash_bank%'
    OR name ILIKE '%returns_warehouse%'
    OR name ILIKE '%rls_auto_enable%'
@@ -94,7 +94,7 @@ Confirm via `supabase_migrations.schema_migrations` whether `021_fix_expense_cas
 > **CRITICAL RELEASE-SAFETY WARNING:** Do **not** run a blind `npx supabase@latest db push --remote` against the production database (or a staging clone of it) because the superseded files `20261226000100`–`20261226000300` have been moved to `supabase/migrations_archive/` and must remain archived. The archived migrations must **NOT** be applied. The intended forward-only sequence is migration `20261226000400`, followed by `20261227000100`, `20261227000200`, and `20261227000300`.
 
 1. First run `npx supabase@latest login`, `npx supabase@latest link --project-ref <your-project-ref>`, and `npx supabase@latest migration list --remote` (read-only) to inspect applied vs. local migrations.
-2. Against an isolated staging copy matching production (`001`–`018`, `20261223130829`, `20261224142616`, `019`, `020`, and the already-applied `20261224105322` security state), apply `20261226000400` and then `20261227000100` in order. Never apply the archived `20261224105322` hotfix again.
+2. Against an isolated staging copy matching production (`001`–`018`, `20261223130829`, `20261223142616`, `019`, `020`, and the already-applied `20261224105322` security state), apply `20261226000400` and then `20261227000100` in order. Never apply the archived `20261224105322` hotfix again.
 3. For a brand-new empty database, use the tracked canonical migration chain. The superseded `20261226000100`–`20261226000300` and production-only `20261224105322` hotfix are archived and are not executable migrations.
 4. See `docs/PRODUCTION_READINESS.md` for the full release-safety checklist.
 ## Security Verification Note
@@ -107,7 +107,7 @@ Confirm via `supabase_migrations.schema_migrations` whether `021_fix_expense_cas
 The tracked executable migration chain now restores the production timestamped sources in order:
 
 1. `001`–`018` and `20261223130829_fix_invoice_cancellation_trim.sql`.
-2. `20261224142616_grant_authenticated_table_access.sql` — reconstructed from the verified production privilege snapshot (53 core tables receive CRUD grants; `currencies` remains read-only; no default privileges are changed).
+2. `20261223142616_grant_authenticated_table_access.sql` — reconstructed from the verified production privilege snapshot (53 core tables receive CRUD grants; `currencies` remains read-only; no default privileges are changed).
 3. `20261224144252_019_cash_bank_ledger.sql` and `20261224144300_020_returns_warehouse_cash_bank_integration.sql`.
 4. `20261226000400_prod_019_020_compatibility_and_remediation.sql`.
 5. `20261227000100_restore_rls_auto_enable_event_trigger.sql` — restores the existing `ensure_rls` event trigger for fresh installs and verifies/re-enables it safely on production.
@@ -118,4 +118,4 @@ Production already records `20261224105322_revoke_public_rls_auto_enable`. Its s
 
 Migrations `20261226000100`–`00300` are archived historical attempts and are not executable migrations. Never move them back into `supabase/migrations/`.
 
-The original SQL source for production migration `20261224142616` was absent from the available branches. The tracked file reconstructs its observed production effect from live grants and is validated by the PostgreSQL acceptance suite. It is already applied on production, so it must not be re-run there.
+The original SQL source for production migration `20261223142616` was absent from the available branches. The tracked file reconstructs its observed production effect from the verified live grant list, is safe to re-run, and is already recorded in production migration history.
