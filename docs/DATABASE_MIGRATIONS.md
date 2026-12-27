@@ -100,7 +100,7 @@ Confirm via `supabase_migrations.schema_migrations` whether `021_fix_expense_cas
 ## Security Verification Note
 
 - Stage 1–6, Final Upgrade, and Phase 1–3 static SQL & client/server unit checks in `tests/` verify forced RLS across all business-owned tables, pinned search paths (`''` or `pg_catalog`) on `SECURITY DEFINER` functions, zero floating-point financial columns, multi-tax arithmetic, and `security_invoker = true` reporting views.
-- Live PostgreSQL execution tests and `pg_dump`/`pg_restore` disaster-recovery drills require a real Supabase / PostgreSQL 15+ instance (see `BACKUP_AND_RECOVERY.md`).
+- GitHub Actions now runs the canonical migration chain on a disposable local Supabase/PostgreSQL 17 stack, including schema, grant, event-trigger, and tenant-isolation tests. A production-shaped staging clone and the full `pg_dump`/`pg_restore` + Storage/Auth recovery drill remain required before production rollout (see `BACKUP_AND_RECOVERY.md`).
 
 ## Canonical Production Migration Chain (Verified 2026-12-27)
 
