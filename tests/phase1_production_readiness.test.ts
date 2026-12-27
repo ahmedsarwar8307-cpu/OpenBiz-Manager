@@ -539,7 +539,8 @@ describe('OpenBiz Manager — Six-Phase Production Readiness Acceptance Suite', 
       const m20 = fs.readFileSync(path.join(migDir, '20261224144300_020_returns_warehouse_cash_bank_integration.sql'), 'utf8');
       const m004 = fs.readFileSync(path.join(migDir, '20261226000400_prod_019_020_compatibility_and_remediation.sql'), 'utf8');
       const m005 = fs.readFileSync(path.join(migDir, '20261227000100_restore_rls_auto_enable_event_trigger.sql'), 'utf8');
-      const allSql = `${mGrant}\n${m19}\n${m20}\n${m004}\n${m005}`;
+      const mPolicy = fs.readFileSync(path.join(migDir, '20261227000200_fix_businesses_select_policy.sql'), 'utf8');
+      const allSql = `${mGrant}\n${m19}\n${m20}\n${m004}\n${m005}\n${mPolicy}`;
 
       // Canonical 019/020 schema is used; no parallel table families.
       expect(m19).toContain('cash_bank_accounts');
@@ -561,6 +562,7 @@ describe('OpenBiz Manager — Six-Phase Production Readiness Acceptance Suite', 
       expect(m005).toContain("SET search_path TO 'pg_catalog'");
       expect(m005).toContain('CREATE EVENT TRIGGER ensure_rls');
       expect(m005).toContain('REVOKE ALL ON FUNCTION public.rls_auto_enable()');
+      expect(mPolicy).toContain('bm.business_id = public.businesses.id');
 
       // Financial and SECURITY DEFINER invariants across the canonical chain.
       expect(allSql).not.toMatch(/\b(FLOAT|REAL|DOUBLE PRECISION)\b/i);
