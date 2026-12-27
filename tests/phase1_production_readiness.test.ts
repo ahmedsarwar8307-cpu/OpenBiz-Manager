@@ -532,7 +532,7 @@ describe('OpenBiz Manager — Six-Phase Production Readiness Acceptance Suite', 
       expect(hasRolePermission('owner', 'inventory.write', [], false)).toBe(true);
     });
 
-    it('passes static security invariants across the canonical production 019/020 + 00400 migrations', () => {
+    it('passes static security invariants across the canonical production migration chain', () => {
       const migDir = path.resolve(process.cwd(), 'supabase/migrations');
       const mGrant = fs.readFileSync(path.join(migDir, '20261223142616_grant_authenticated_table_access.sql'), 'utf8');
       const m19 = fs.readFileSync(path.join(migDir, '20261224144252_019_cash_bank_ledger.sql'), 'utf8');
@@ -558,7 +558,8 @@ describe('OpenBiz Manager — Six-Phase Production Readiness Acceptance Suite', 
       expect(m004).toContain('total_amount');
       expect(m004).toContain('security_invoker = true');
       expect(mGrant).toContain('GRANT SELECT, INSERT, UPDATE, DELETE');
-      expect(mGrant).toContain("c.relname <> 'currencies'");
+      expect(mGrant).toContain('GRANT SELECT ON TABLE public.currencies TO authenticated');
+      expect(mGrant).toContain('REVOKE INSERT, UPDATE, DELETE ON TABLE public.currencies');
       expect(m005).toContain('CREATE OR REPLACE FUNCTION public.rls_auto_enable()');
       expect(m005).toContain("SET search_path TO 'pg_catalog'");
       expect(m005).toContain('CREATE EVENT TRIGGER ensure_rls');
