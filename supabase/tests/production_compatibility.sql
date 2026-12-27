@@ -3,7 +3,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(20);
+SELECT plan(22);
 
 SELECT ok(to_regclass('public.stock_dispatches') IS NOT NULL,
   '00400 creates stock_dispatches');
@@ -99,6 +99,18 @@ SELECT ok(
   position('bm.business_id = businesses.id' IN
     (SELECT qual FROM pg_policies WHERE schemaname='public' AND tablename='businesses' AND policyname='businesses_select')) > 0,
   'businesses_select fallback is correlated to the outer businesses row');
+
+SELECT is(
+  (SELECT count(*)::integer FROM pg_policies
+   WHERE schemaname='storage' AND tablename='objects'
+     AND policyname IN ('tenant_storage_select','tenant_storage_insert','tenant_storage_update','tenant_storage_delete')),
+  4,
+  'all four tenant-isolated private Storage policies are installed');
+SELECT is(
+  (SELECT count(*)::integer FROM storage.buckets
+   WHERE id IN ('business-assets','document-pdfs','expense-receipts')),
+  3,
+  'all three required private Storage buckets exist');
 
 -- Tenant-isolation smoke test using the same JWT claim mechanism as Supabase Auth.
 INSERT INTO public.businesses
