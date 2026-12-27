@@ -3,7 +3,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(22);
+SELECT plan(24);
 
 SELECT ok(to_regclass('public.stock_dispatches') IS NOT NULL,
   '00400 creates stock_dispatches');
@@ -111,6 +111,25 @@ SELECT is(
    WHERE id IN ('business-assets','document-pdfs','expense-receipts')),
   3,
   'all three required private Storage buckets exist');
+
+SELECT ok(
+  NOT EXISTS (
+    SELECT 1 FROM pg_proc p
+    JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='public' AND p.prosecdef
+      AND has_function_privilege('anon',p.oid,'EXECUTE')
+  ),
+  'no public SECURITY DEFINER function is executable by anon');
+SELECT ok(
+  NOT EXISTS (
+    SELECT 1 FROM pg_proc p
+    JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='public' AND p.prosecdef
+      AND has_function_privilege('authenticated',p.oid,'EXECUTE')
+      AND lower(pg_get_functiondef(p.oid)) !~
+        '(auth\\.uid|auth_has_business_access|auth_has_business_role|auth_has_permission|auth_is_module_enabled)'
+  ),
+  'authenticated-callable SECURITY DEFINER functions contain an auth or business-access guard');
 
 -- Tenant-isolation smoke test using the same JWT claim mechanism as Supabase Auth.
 INSERT INTO public.businesses
