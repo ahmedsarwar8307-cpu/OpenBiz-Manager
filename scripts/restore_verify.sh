@@ -72,14 +72,22 @@ DROP POLICY IF EXISTS tenant_storage_update ON storage.objects;
 DROP POLICY IF EXISTS tenant_storage_delete ON storage.objects;
 SQL
 
-echo "Restoring dump into target verification database..."
+echo "Building restore TOC while preserving the existing public schema and pg_trgm extension..."
+TOC_LIST="$(mktemp)"
+FILTERED_TOC_LIST="$(mktemp)"
+pg_restore --list "$DUMP_FILE" > "$TOC_LIST"
+awk '!/ SCHEMA - public / && !/ EXTENSION - pg_trgm / && !/ COMMENT - EXTENSION pg_trgm /' "$TOC_LIST" > "$FILTERED_TOC_LIST"
+
+echo "Restoring dump into target verification database without dropping public or pg_trgm..."
 pg_restore \
   --clean \
   --if-exists \
   --no-owner \
   --exit-on-error \
+  --use-list="$FILTERED_TOC_LIST" \
   --dbname="$RESTORE_DB_URL" \
   "$DUMP_FILE"
+rm -f "$TOC_LIST" "$FILTERED_TOC_LIST"
 
 echo "Restoring authenticated core-table grants..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261223142616_grant_authenticated_table_access.sql"
