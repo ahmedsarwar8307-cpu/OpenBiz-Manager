@@ -22,6 +22,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      - name: Set up Node.js and install application dependencies
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install application dependencies
+        run: npm ci
+
       - name: Install Supabase CLI
         id: supabase_cli
         uses: supabase/setup-cli@v3
@@ -36,6 +45,76 @@ jobs:
 
       - name: Run PostgreSQL migration and tenant-isolation tests
         run: supabase test db
+
+      - name: Validate backup and restore shell scripts
+        run: bash -n scripts/backup_db.sh scripts/restore_verify.sh
+
+      - name: Export disposable local Supabase credentials
+        shell: bash
+        run: |
+          supabase status --env \
+            --override-name api.url=SUPABASE_URL,db.url=SUPABASE_DB_URL,auth.service_role_key=SUPABASE_SERVICE_ROLE_KEY \
+            --output-format text > /tmp/openbiz-supabase.env
+          set -a
+          source /tmp/openbiz-supabase.env
+          set +a
+          {
+            echo "RESTORE_DB_URL=$SUPABASE_DB_URL"
+            echo "SUPABASE_URL=$SUPABASE_URL"
+            echo "SUPABASE_DB_URL=$SUPABASE_DB_URL"
+            echo "SUPABASE_SERVICE_ROLE_KEY=$SUPABASE_SERVICE_ROLE_KEY"
+          } >> "$GITHUB_ENV"
+
+      - name: Exercise public-schema database backup and restore
+        shell: bash
+        run: |
+          mkdir -p artifacts/db
+          docker run --rm --network host \
+            -v "$GITHUB_WORKSPACE:/work" -w /work \
+            -e SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            -e RESTORE_DB_URL="$RESTORE_DB_URL" \
+            postgres:17 bash -lc '
+              set -euo pipefail
+              bash scripts/backup_db.sh ./artifacts/db
+              dump_file="$(find ./artifacts/db -maxdepth 1 -type f -name "*.dump" -print | sort | tail -n 1)"
+              test -n "$dump_file"
+              bash scripts/restore_verify.sh "$dump_file"
+            '
+
+      - name: Exercise private Storage backup, deletion, and restore
+        shell: bash
+        run: |
+          mkdir -p artifacts/storage
+          node --input-type=module <<'NODE'
+          import { createClient } from '@supabase/supabase-js';
+          const client = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+          const { error } = await client.storage.from('business-assets').upload(
+            '00000000-0000-4000-8000-000000000001/ci-recovery-probe.txt',
+            Buffer.from('OpenBiz private Storage recovery verification'),
+            { contentType: 'text/plain', upsert: true },
+          );
+          if (error) throw error;
+          NODE
+          node scripts/backup_storage.mjs --mode=backup --dir=./artifacts/storage
+          env -u SUPABASE_URL -u SUPABASE_SERVICE_ROLE_KEY node scripts/backup_storage.mjs --mode=verify --dir=./artifacts/storage
+          node --input-type=module <<'NODE'
+          import { createClient } from '@supabase/supabase-js';
+          const client = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+          const { error } = await client.storage.from('business-assets').remove([
+            '00000000-0000-4000-8000-000000000001/ci-recovery-probe.txt',
+          ]);
+          if (error) throw error;
+          NODE
+          node scripts/backup_storage.mjs --mode=restore --dir=./artifacts/storage
+          node scripts/backup_storage.mjs --mode=verify --dir=./artifacts/storage
+          node --input-type=module <<'NODE'
+          import { createClient } from '@supabase/supabase-js';
+          const client = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+          const { error } = await client.storage.from('business-assets').remove([
+            '00000000-0000-4000-8000-000000000001/ci-recovery-probe.txt',
+          ]);
+          if (error) throw error;
+          NODE
 
       - name: Stop disposable Supabase stack
         if: always() && steps.supabase_cli.outcome == 'success'
