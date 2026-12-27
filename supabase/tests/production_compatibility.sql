@@ -1,0 +1,115 @@
+-- PostgreSQL acceptance checks for the canonical 019/020 + 00400 migration chain.
+-- Run only in the disposable local Supabase stack created by CI.
+BEGIN;
+
+CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
+SELECT plan(14);
+
+SELECT ok(to_regclass('public.stock_dispatches') IS NOT NULL,
+  '00400 creates stock_dispatches');
+SELECT ok(to_regclass('public.stock_dispatch_items') IS NOT NULL,
+  '00400 creates stock_dispatch_items');
+SELECT ok(to_regclass('public.v_warehouse_stock_balances') IS NOT NULL,
+  '00400 creates warehouse stock balance view');
+SELECT ok(to_regclass('public.v_sales_cogs_summary') IS NOT NULL,
+  '00400 creates sales COGS summary view');
+
+SELECT ok(
+  COALESCE((SELECT reloptions @> ARRAY['security_invoker=true']::text[]
+    FROM pg_class WHERE oid = 'public.v_purchase_bill_balances'::regclass), FALSE),
+  'purchase bill balance view executes with invoker security');
+SELECT is(
+  (SELECT count(*)::integer FROM information_schema.columns
+   WHERE table_schema='public' AND table_name='v_purchase_bill_balances'),
+  15,
+  'purchase bill balance view preserves the 15-column contract');
+
+SELECT ok(
+  EXISTS (SELECT 1 FROM information_schema.columns
+    WHERE table_schema='public' AND table_name='customer_order_adjustments'
+      AND column_name='credit_note_id'),
+  'customer adjustments gain credit_note_id without replacing the canonical table');
+
+SELECT ok(
+  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='public' AND p.proname='rpc_create_stock_dispatch'),
+  'stock dispatch creation RPC exists');
+SELECT ok(
+  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='public' AND p.proname='rpc_void_stock_dispatch'),
+  'stock dispatch void RPC exists');
+
+SELECT ok(
+  position('total_amount' IN pg_get_functiondef(
+    'public.rpc_link_cash_bank_source(uuid,text,uuid,uuid)'::regprocedure
+  )) > 0,
+  'cash/bank source linking reads canonical expenses.total_amount');
+
+SELECT ok(
+  to_regclass('public.vendor_returns') IS NULL
+  AND to_regclass('public.bank_reconciliation_sessions') IS NULL
+  AND to_regclass('public.bank_statement_lines') IS NULL,
+  'no parallel non-canonical returns or reconciliation tables are created');
+
+SELECT ok(
+  (SELECT relrowsecurity AND relforcerowsecurity
+   FROM pg_class WHERE oid='public.stock_dispatches'::regclass),
+  'stock_dispatches has RLS and FORCE RLS');
+SELECT ok(
+  (SELECT relrowsecurity AND relforcerowsecurity
+   FROM pg_class WHERE oid='public.stock_dispatch_items'::regclass),
+  'stock_dispatch_items has RLS and FORCE RLS');
+
+SELECT is(
+  (SELECT count(*)::integer FROM pg_class c
+   JOIN pg_namespace n ON n.oid=c.relnamespace
+   WHERE n.nspname='public' AND c.relkind='r' AND c.relname <> 'currencies'),
+  64,
+  '64 business-scope public tables exist (excluding global currencies catalog)');
+
+-- Tenant-isolation smoke test using the same JWT claim mechanism as Supabase Auth.
+INSERT INTO public.businesses
+  (id, name, business_type, country_code, timezone, default_currency, created_by)
+VALUES
+  ('10000000-0000-4000-8000-000000000001', 'RLS Tenant A', 'general', 'PK', 'Asia/Karachi', 'PKR',
+   '20000000-0000-4000-8000-000000000001'),
+  ('10000000-0000-4000-8000-000000000002', 'RLS Tenant B', 'general', 'PK', 'Asia/Karachi', 'PKR',
+   '20000000-0000-4000-8000-000000000002');
+
+INSERT INTO public.business_memberships (business_id, user_id, role_key, status)
+VALUES
+  ('10000000-0000-4000-8000-000000000001',
+   '20000000-0000-4000-8000-000000000001', 'owner', 'active'),
+  ('10000000-0000-4000-8000-000000000002',
+   '20000000-0000-4000-8000-000000000002', 'owner', 'active');
+
+SELECT set_config('request.jwt.claim.sub',
+  '20000000-0000-4000-8000-000000000001', TRUE);
+SET LOCAL ROLE authenticated;
+DO $$
+DECLARE visible_count integer;
+BEGIN
+  SELECT count(*) INTO visible_count FROM public.businesses
+  WHERE id IN ('10000000-0000-4000-8000-000000000001',
+               '10000000-0000-4000-8000-000000000002');
+  IF visible_count <> 1 THEN
+    RAISE EXCEPTION 'Tenant isolation failed: user A can see % businesses, expected 1', visible_count;
+  END IF;
+END $$;
+
+SELECT set_config('request.jwt.claim.sub',
+  '20000000-0000-4000-8000-000000000099', TRUE);
+DO $$
+DECLARE visible_count integer;
+BEGIN
+  SELECT count(*) INTO visible_count FROM public.businesses
+  WHERE id IN ('10000000-0000-4000-8000-000000000001',
+               '10000000-0000-4000-8000-000000000002');
+  IF visible_count <> 0 THEN
+    RAISE EXCEPTION 'Tenant isolation failed: unrelated user can see % businesses, expected 0', visible_count;
+  END IF;
+END $$;
+RESET ROLE;
+
+SELECT * FROM finish();
+ROLLBACK;
