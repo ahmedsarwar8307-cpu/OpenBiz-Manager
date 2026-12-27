@@ -26,4 +26,4 @@ Do not reapply the archived hotfix to a clean database.
 
 ## Canonical production history restored
 
-The executable migration directory now contains the timestamped source for production migrations 019 and 020, plus the reconstructed 20261224142616 authenticated-table grant migration based on the verified production privilege snapshot. The new RLS event-trigger migration restores the same production guard for fresh installs and safely verifies the existing production trigger.
+The executable migration directory now contains the timestamped source for production migrations 019 and 020, plus the reconstructed 20261223142616 authenticated-table grant migration based on the verified production privilege snapshot. The new RLS event-trigger migration restores the same production guard for fresh installs and safely verifies the existing production trigger.
