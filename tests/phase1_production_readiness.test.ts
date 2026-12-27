@@ -563,22 +563,25 @@ describe('OpenBiz Manager — Six-Phase Production Readiness Acceptance Suite', 
       expect(allSql).toContain('REVOKE ALL ON FUNCTION');
       expect(allSql).toContain('GRANT EXECUTE ON FUNCTION');
 
-      // Every new business table in the canonical chain enforces FORCE ROW LEVEL SECURITY.
-      for (const table of [
-        'cash_bank_accounts',
-        'cash_bank_movements',
+      // Canonical migration 019 explicitly protects its two account/ledger tables.
+      expect(m19).toContain('ALTER TABLE public.cash_bank_accounts FORCE ROW LEVEL SECURITY');
+      expect(m19).toContain('ALTER TABLE public.cash_bank_movements FORCE ROW LEVEL SECURITY');
+
+      // Migrations 020 and 00400 apply FORCE RLS through controlled identifier loops.
+      const phase2Tables = [
+        'warehouses',
+        'inventory_movements',
+        'customer_order_adjustments',
+        'vendor_return_cases',
         'cash_bank_source_links',
         'cash_bank_reconciliations',
         'cash_bank_reconciliation_items',
-        'warehouses',
-        'inventory_movements',
-        'vendor_return_cases',
-        'customer_order_adjustments',
-        'stock_dispatches',
-        'stock_dispatch_items',
-      ]) {
-        expect(allSql).toMatch(new RegExp(`ALTER TABLE public\\.${table} FORCE ROW LEVEL SECURITY`, 'i'));
-      }
+      ];
+      for (const table of phase2Tables) expect(m20).toContain(`'${table}'`);
+      expect(m20).toContain("EXECUTE format('ALTER TABLE public.%I FORCE ROW LEVEL SECURITY',t)");
+
+      for (const table of ['stock_dispatches', 'stock_dispatch_items']) expect(m004).toContain(`'${table}'`);
+      expect(m004).toContain("EXECUTE pg_catalog.format('ALTER TABLE public.%I FORCE ROW LEVEL SECURITY', t)");
     });
   });
 });
