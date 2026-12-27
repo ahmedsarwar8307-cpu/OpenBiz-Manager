@@ -91,7 +91,7 @@ Confirm via `supabase_migrations.schema_migrations` whether `021_fix_expense_cas
 
 ## Applying Migrations Safely
 
-> **CRITICAL RELEASE-SAFETY WARNING:** Do **not** run a blind `npx supabase@latest db push --remote` against the production database (or a staging clone of it) because the superseded files `20261226000100`–`20261226000300` have been moved to `supabase/migrations_archive/` and must remain archived. The archived migrations must **NOT** be applied. The intended forward-only sequence is migration `20261226000400`, followed by `20261227000100` and `20261227000200`.
+> **CRITICAL RELEASE-SAFETY WARNING:** Do **not** run a blind `npx supabase@latest db push --remote` against the production database (or a staging clone of it) because the superseded files `20261226000100`–`20261226000300` have been moved to `supabase/migrations_archive/` and must remain archived. The archived migrations must **NOT** be applied. The intended forward-only sequence is migration `20261226000400`, followed by `20261227000100`, `20261227000200`, and `20261227000300`.
 
 1. First run `npx supabase@latest login`, `npx supabase@latest link --project-ref <your-project-ref>`, and `npx supabase@latest migration list --remote` (read-only) to inspect applied vs. local migrations.
 2. Against an isolated staging copy matching production (`001`–`018`, `20261223130829`, `20261224142616`, `019`, `020`, and the already-applied `20261224105322` security state), apply `20261226000400` and then `20261227000100` in order. Never apply the archived `20261224105322` hotfix again.
@@ -112,6 +112,7 @@ The tracked executable migration chain now restores the production timestamped s
 4. `20261226000400_prod_019_020_compatibility_and_remediation.sql`.
 5. `20261227000100_restore_rls_auto_enable_event_trigger.sql` — restores the existing `ensure_rls` event trigger for fresh installs and verifies/re-enables it safely on production.
 6. `20261227000200_fix_businesses_select_policy.sql` — fixes the creator fallback's outer-row correlation so a creator cannot bypass a suspended/removed membership when another membership row exists.
+7. `20261227000300_restore_tenant_storage_policies.sql` — restores all four tenant-isolated private Storage policies after a public-schema restore.
 
 Production already records `20261224105322_revoke_public_rls_auto_enable`. Its source is retained under `supabase/migrations_archive/` because it assumes the production-only event-trigger function already exists. Its security effect is now covered by migration `20261227000100`; do not reapply the archived hotfix on a clean database.
 
