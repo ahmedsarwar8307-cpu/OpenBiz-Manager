@@ -564,7 +564,8 @@ describe('OpenBiz Manager — Six-Phase Production Readiness Acceptance Suite', 
       expect(m005).toContain("SET search_path TO 'pg_catalog'");
       expect(m005).toContain('CREATE EVENT TRIGGER ensure_rls');
       expect(m005).toContain('REVOKE ALL ON FUNCTION public.rls_auto_enable()');
-      expect(mPolicy).toContain('bm.business_id = public.businesses.id');
+      expect(mPolicy).toContain('public.auth_has_business_access(id)');
+      expect(mPolicy).not.toContain('created_by');
       expect(mStorage).toContain('CREATE POLICY tenant_storage_select ON storage.objects');
       expect(mStorage).toContain('CREATE POLICY tenant_storage_insert ON storage.objects');
       expect(mStorage).toContain('CREATE POLICY tenant_storage_update ON storage.objects');
