@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: postgres-compatibility-${{ github.ref }}
+  group: postgres-compatibility-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 
 permissions:
@@ -38,6 +38,7 @@ jobs:
           version: 3.8.0
 
       - name: Start isolated local Supabase stack
+        id: supabase_start
         timeout-minutes: 15
         run: supabase start --exclude realtime,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
 
@@ -117,5 +118,6 @@ jobs:
           NODE
 
       - name: Stop disposable Supabase stack
-        if: always() && steps.supabase_cli.outcome == 'success'
+        if: always() && steps.supabase_cli.outcome == 'success' && steps.supabase_start.outcome == 'success'
+        timeout-minutes: 2
         run: supabase stop --no-backup
