@@ -96,6 +96,12 @@ rm -f "$TOC_LIST" "$FILTERED_TOC_LIST"
 echo "Restoring authenticated core-table grants..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261223142616_grant_authenticated_table_access.sql"
 
+echo "Applying the forward-only 019/020 production compatibility bridge..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261226000400_prod_019_020_compatibility_and_remediation.sql"
+
+echo "Applying stock-dispatch invoice-line and concurrency safeguards..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261227000500_validate_stock_dispatch_invoice_lines.sql"
+
 echo "Recreating/verifying the RLS auto-enable event trigger..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261227000100_restore_rls_auto_enable_event_trigger.sql"
 echo "Reapplying the corrected business tenant SELECT policy..."
