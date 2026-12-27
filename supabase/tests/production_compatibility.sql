@@ -3,7 +3,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(25);
+SELECT plan(28);
 
 SELECT ok(to_regclass('public.stock_dispatches') IS NOT NULL,
   '00400 creates stock_dispatches');
@@ -38,6 +38,28 @@ SELECT ok(
   EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
     WHERE n.nspname='public' AND p.proname='rpc_void_stock_dispatch'),
   'stock dispatch void RPC exists');
+
+SELECT ok(
+  position('ii.invoice_id = p_invoice_id' IN pg_get_functiondef(
+    'public.rpc_create_stock_dispatch(uuid,uuid,uuid,date,jsonb,text,text)'::regprocedure
+  )) > 0,
+  'stock dispatch validates that invoice lines belong to the selected invoice');
+SELECT ok(
+  position('v_item_type <> ''product''' IN pg_get_functiondef(
+    'public.rpc_create_stock_dispatch(uuid,uuid,uuid,date,jsonb,text,text)'::regprocedure
+  )) > 0
+  AND position('v_invoice_product_id <> v_product_id' IN pg_get_functiondef(
+    'public.rpc_create_stock_dispatch(uuid,uuid,uuid,date,jsonb,text,text)'::regprocedure
+  )) > 0,
+  'stock dispatch rejects services and mismatched products');
+SELECT ok(
+  position('pg_advisory_xact_lock' IN pg_get_functiondef(
+    'public.rpc_create_stock_dispatch(uuid,uuid,uuid,date,jsonb,text,text)'::regprocedure
+  )) > 0
+  AND position('v_already_dispatched + v_qty > v_invoice_qty' IN pg_get_functiondef(
+    'public.rpc_create_stock_dispatch(uuid,uuid,uuid,date,jsonb,text,text)'::regprocedure
+  )) > 0,
+  'stock dispatch serializes stock use and caps dispatch quantity at invoice-line quantity');
 
 SELECT ok(
   position('total_amount' IN pg_get_functiondef(
