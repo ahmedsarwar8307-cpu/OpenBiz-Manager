@@ -38,7 +38,8 @@ jobs:
           version: 3.8.0
 
       - name: Start isolated local Supabase stack
-        run: supabase start
+        timeout-minutes: 15
+        run: supabase start --exclude realtime,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
 
       - name: Apply canonical migrations from an empty database
         run: supabase db reset
