@@ -106,9 +106,9 @@ SELECT ok(
   'all extended 019/020/00400 tables remain RPC-write-only');
 
 SELECT ok(
-  position('bm.business_id = businesses.id' IN
+  position('auth_has_business_access(id)' IN
     (SELECT qual FROM pg_policies WHERE schemaname='public' AND tablename='businesses' AND policyname='businesses_select')) > 0,
-  'businesses_select fallback is correlated to the outer businesses row');
+  'businesses_select requires active business membership and has no creator bypass');
 
 SELECT is(
   (SELECT count(*)::integer FROM pg_policies
@@ -189,8 +189,8 @@ BEGIN
                '10000000-0000-4000-8000-000000000002',
                '10000000-0000-4000-8000-000000000003',
                '10000000-0000-4000-8000-000000000004');
-  IF visible_count <> 1 THEN
-    RAISE EXCEPTION 'Tenant isolation failed: removed creator sees % businesses, expected only legacy orphan 1', visible_count;
+  IF visible_count <> 0 THEN
+    RAISE EXCEPTION 'Tenant isolation failed: non-member creator sees % businesses, expected 0', visible_count;
   END IF;
 END $$;
 
