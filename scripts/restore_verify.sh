@@ -47,7 +47,7 @@ pg_restore --list "$DUMP_FILE" >/dev/null
 
 echo "Temporarily disabling the known ensure_rls event trigger before --clean restore..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
-DO $
+DO $block$
 DECLARE
   existing_function OID;
 BEGIN
@@ -61,7 +61,7 @@ BEGIN
     END IF;
     EXECUTE 'DROP EVENT TRIGGER ensure_rls';
   END IF;
-END $;
+END $block$;
 SQL
 
 echo "Restoring dump into target verification database..."
@@ -76,6 +76,8 @@ pg_restore \
 
 echo "Recreating/verifying the RLS auto-enable event trigger..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261227000100_restore_rls_auto_enable_event_trigger.sql"
+echo "Reapplying the corrected business tenant SELECT policy..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261227000200_fix_businesses_select_policy.sql"
 
 echo "Checking core 53 tables (001–018) and extended 11 tables (019/020 + 20261226000400) with RLS & FORCE RLS..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
@@ -331,7 +333,7 @@ SQL
 
 echo "Verifying RLS event trigger and API-role function restrictions..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
-DO $
+DO $block$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_event_trigger
@@ -358,7 +360,15 @@ BEGIN
      OR has_function_privilege('service_role', 'public.rls_auto_enable()', 'EXECUTE') THEN
     RAISE EXCEPTION 'rls_auto_enable is executable by an API role.';
   END IF;
-END $;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_policies
+    WHERE schemaname='public' AND tablename='businesses'
+      AND policyname='businesses_select'
+      AND position('bm.business_id = businesses.id' IN qual) > 0
+  ) THEN
+    RAISE EXCEPTION 'businesses_select policy is missing the corrected outer-row correlation.';
+  END IF;
+END $block$;
 SQL
 
 echo "Restore verification completed successfully."
