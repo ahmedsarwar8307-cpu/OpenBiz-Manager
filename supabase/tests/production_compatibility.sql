@@ -76,7 +76,8 @@ SELECT ok(
   'production RLS auto-enable event trigger exists and is enabled');
 SELECT ok(
   NOT has_function_privilege('anon','public.rls_auto_enable()','EXECUTE')
-  AND NOT has_function_privilege('authenticated','public.rls_auto_enable()','EXECUTE'),
+  AND NOT has_function_privilege('authenticated','public.rls_auto_enable()','EXECUTE')
+  AND NOT has_function_privilege('service_role','public.rls_auto_enable()','EXECUTE'),
   'RLS event-trigger function is not executable by API roles');
 SELECT ok(
   (SELECT proconfig @> ARRAY['search_path=pg_catalog']::text[]
