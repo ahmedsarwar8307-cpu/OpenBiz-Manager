@@ -112,7 +112,7 @@ The tracked executable migration chain now restores the production timestamped s
 4. `20261226000400_prod_019_020_compatibility_and_remediation.sql`.
 5. `20261227000100_restore_rls_auto_enable_event_trigger.sql` — restores the existing `ensure_rls` event trigger for fresh installs and verifies/re-enables it safely on production.
 6. `20261227000200_fix_businesses_select_policy.sql` — fixes the creator fallback's outer-row correlation so a creator cannot bypass a suspended/removed membership when another membership row exists.
-7. `20261227000300_restore_tenant_storage_policies.sql` — restores all four tenant-isolated private Storage policies after a public-schema restore.
+7. `20261227000300_restore_tenant_storage_policies.sql` — reasserts RPC-only writes on all 11 extended ledger/inventory tables and restores all four tenant-isolated private Storage policies after a public-schema restore.
 
 Production already records `20261224105322_revoke_public_rls_auto_enable`. Its source is retained under `supabase/migrations_archive/` because it assumes the production-only event-trigger function already exists. Its security effect is now covered by migration `20261227000100`; do not reapply the archived hotfix on a clean database.
 
