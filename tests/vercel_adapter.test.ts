@@ -13,11 +13,16 @@ describe('Vercel Express serverless adapter', () => {
     const expressApp = app as Express;
 
     await new Promise<void>((resolve, reject) => {
-      server = expressApp.listen(0, '127.0.0.1', resolve);
-      server.once('error', reject);
+      const instance = expressApp.listen(0, '127.0.0.1', () => resolve());
+      instance.once('error', reject);
+      server = instance;
     });
 
-    const address = server.address();
+    const activeServer = server;
+    if (!activeServer) {
+      throw new Error('Vercel adapter test server was not created.');
+    }
+    const address = activeServer.address();
     if (!address || typeof address === 'string') {
       throw new Error('Vercel adapter test server did not bind to a TCP port.');
     }
