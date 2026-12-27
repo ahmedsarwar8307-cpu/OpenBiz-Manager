@@ -1,4 +1,4 @@
-# Backup and Recovery Runbook (Migrations 001–018 + Production 019/020 + Compatibility Bridge 20261226000400)
+# Backup and Recovery Runbook (Core 001–018 + Production 019/020 + Compatibility 00400 + RLS Guard 00500)
 
 > **Verification Status Disclaimer**
 > Automated backup, validation, pagination-failure, and Demo-mode restore tests pass inside this repository. **This container has no PostgreSQL client/server binaries (`psql`, `pg_dump`, `pg_restore`, `postgres`, `docker` are absent). Live PostgreSQL `pg_dump`/`pg_restore`, migration execution, Supabase Storage mirroring, and Auth recovery have NOT been executed against a real production/staging Supabase project from this environment.** Do not treat Live disaster recovery as operationally proven until you execute the full isolated rehearsal below.
@@ -7,7 +7,7 @@
 
 ## Overview
 
-OpenBiz Manager supports two complementary backup layers covering all **63 business-owned tables** (`52` core tables from `001`–`018` + `9` production `019`/`020` tables + `2` additive tables from `20261226000400`, plus root `public.businesses` = `64` public tables total):
+OpenBiz Manager supports two complementary backup layers covering all **63 business-owned tables** (`52` core business tables from `001`–`018` + `9` production `019`/`020` tables + `2` additive tables from `20261226000400`, plus root `public.businesses` = `64` public tables total):
 
 1. **In-App Business JSON Backup + Integrity Verification** (**Settings → Audit Log & Backup**)
    - **Live Mode**: Calls `GET /api/businesses/:businessId/backup-export` using the signed-in Owner/Admin Bearer JWT (enforces PostgreSQL RLS; **never** uses `SUPABASE_SERVICE_ROLE_KEY`). Passes `{ includeExtendedTables: true }` to export all **63** business-owned tables flatly via deterministic pagination (`id ASC`, or `matched_at ASC` for composite-key `cash_bank_reconciliation_items`) with zero fixed row limits, validates metadata/counts/IDs/foreign keys/storage manifest/SHA-256 before returning HTTP 200, and fails loudly if any table is missing, errors, or returns inconsistent counts.
