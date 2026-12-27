@@ -1,4 +1,4 @@
-# Backup and Recovery Runbook (Core 001–018 + Production 019/020 + Compatibility 00400 + RLS Guard 00500 + Tenant Policy 00600)
+# Backup and Recovery Runbook (Core 001–018 + Production 019/020 + Compatibility 00400 + RLS Guard 00500 + Tenant Policy 00600 + Storage Policies 00700)
 
 > **Verification Status Disclaimer**
 > Automated backup, validation, pagination-failure, and Demo-mode restore tests pass inside this repository. **This container has no PostgreSQL client/server binaries (`psql`, `pg_dump`, `pg_restore`, `postgres`, `docker` are absent). Live PostgreSQL `pg_dump`/`pg_restore`, migration execution, Supabase Storage mirroring, and Auth recovery have NOT been executed against a real production/staging Supabase project from this environment.** Do not treat Live disaster recovery as operationally proven until you execute the full isolated rehearsal below.
