@@ -91,7 +91,7 @@ Confirm via `supabase_migrations.schema_migrations` whether `021_fix_expense_cas
 
 ## Applying Migrations Safely
 
-> **CRITICAL RELEASE-SAFETY WARNING:** Do **not** run a blind `npx supabase@latest db push --remote` against the production database (or a staging clone of it) because the superseded files `20261226000100`–`20261226000300` have been moved to `supabase/migrations_archive/` and must remain archived. The intended forward-only sequence is migration `20261226000400` followed by `20261227000100`.
+> **CRITICAL RELEASE-SAFETY WARNING:** Do **not** run a blind `npx supabase@latest db push --remote` against the production database (or a staging clone of it) because the superseded files `20261226000100`–`20261226000300` have been moved to `supabase/migrations_archive/` and must remain archived. The archived migrations must **NOT** be applied. The intended forward-only sequence is migration `20261226000400` followed by `20261227000100`.
 
 1. First run `npx supabase@latest login`, `npx supabase@latest link --project-ref <your-project-ref>`, and `npx supabase@latest migration list --remote` (read-only) to inspect applied vs. local migrations.
 2. Against an isolated staging copy matching production (`001`–`018`, `20261223130829`, `20261224142616`, `019`, `020`, and the already-applied `20261224105322` security state), apply `20261226000400` and then `20261227000100` in order. Never apply the archived `20261224105322` hotfix again.
