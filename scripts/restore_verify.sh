@@ -76,7 +76,11 @@ echo "Building restore TOC while preserving the existing public schema and pg_tr
 TOC_LIST="$(mktemp)"
 FILTERED_TOC_LIST="$(mktemp)"
 pg_restore --list "$DUMP_FILE" > "$TOC_LIST"
-awk '!/ SCHEMA - public / && !/ EXTENSION - pg_trgm / && !/ COMMENT - EXTENSION pg_trgm / && !/ DEFAULT ACL - /' "$TOC_LIST" > "$FILTERED_TOC_LIST"
+awk '!/ SCHEMA - public / && !/ EXTENSION - pg_trgm / && !/ COMMENT - EXTENSION pg_trgm / && !/ DEFAULT ACL / && !/ DEFAULT PRIVILEGES /' "$TOC_LIST" > "$FILTERED_TOC_LIST"
+if grep -q 'DEFAULT PRIVILEGES' "$FILTERED_TOC_LIST"; then
+  echo "Default ACL entries remain in the restore TOC; refusing unsafe restore." >&2
+  exit 1
+fi
 
 echo "Restoring dump into target verification database without dropping public or pg_trgm..."
 pg_restore \
