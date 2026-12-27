@@ -23,7 +23,7 @@
 | `20261226000300_phase3_cash_bank_and_reconciliation.sql` | **DO NOT APPLY to this production database** | Superseded historical file creating parallel reconciliation tables. |
 
 > **CRITICAL SUPABASE CLI SAFETY WARNING**
-> Do **not** run a blind `npx supabase@latest db push --remote` against this production database (or a staging clone of it) while `20261226000100`–`20261226000300` remain in `supabase/migrations/`. Those three files are now archived under `supabase/migrations_archive/` and must stay out of `supabase/migrations/`. They **must NOT be applied** to any database. The intended forward-only release sequence is `20261226000400` followed by `20261227000100`.
+> Do **not** run a blind `npx supabase@latest db push --remote` against this production database (or a staging clone of it). The superseded `20261226000100`–`20261226000300` files are archived under `supabase/migrations_archive/` and must stay out of `supabase/migrations/`. They **must NOT be applied** to any database. The intended forward-only release sequence is `20261226000400` followed by `20261227000100`.
 
 ---
 
