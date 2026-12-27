@@ -3,7 +3,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(14);
+SELECT plan(19);
 
 SELECT ok(to_regclass('public.stock_dispatches') IS NOT NULL,
   '00400 creates stock_dispatches');
@@ -66,6 +66,33 @@ SELECT is(
    WHERE n.nspname='public' AND c.relkind='r' AND c.relname <> 'currencies'),
   64,
   '64 business-scope public tables exist (excluding global currencies catalog)');
+
+SELECT ok(
+  EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger
+    WHERE evtname='ensure_rls'
+      AND evtfoid='public.rls_auto_enable()'::regprocedure
+      AND evtevent='ddl_command_end'
+      AND evtenabled='O'),
+  'production RLS auto-enable event trigger exists and is enabled');
+SELECT ok(
+  NOT has_function_privilege('anon','public.rls_auto_enable()','EXECUTE')
+  AND NOT has_function_privilege('authenticated','public.rls_auto_enable()','EXECUTE'),
+  'RLS event-trigger function is not executable by API roles');
+SELECT ok(
+  (SELECT proconfig @> ARRAY['search_path=pg_catalog']::text[]
+   FROM pg_proc WHERE oid='public.rls_auto_enable()'::regprocedure),
+  'RLS event-trigger function pins its search_path to pg_catalog');
+SELECT is(
+  (SELECT count(*)::integer FROM pg_class c
+   JOIN pg_namespace n ON n.oid=c.relnamespace
+   WHERE n.nspname='public' AND c.relkind='r'
+     AND has_table_privilege('authenticated',c.oid,'INSERT')),
+  53,
+  'authenticated has direct write grants only on the 53 core tables');
+SELECT ok(
+  NOT has_table_privilege('authenticated','public.stock_dispatches','INSERT')
+  AND NOT has_table_privilege('authenticated','public.stock_dispatch_items','INSERT'),
+  'extended stock-dispatch writes are RPC-only');
 
 -- Tenant-isolation smoke test using the same JWT claim mechanism as Supabase Auth.
 INSERT INTO public.businesses
