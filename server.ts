@@ -547,14 +547,15 @@ export async function createServer() {
     }
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  const isServerless = process.env.VERCEL === '1' || process.env.OPENBIZ_SERVERLESS === 'true';
+  if (!isServerless && process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
+  } else if (!isServerless) {
     const distDir = process.env.OPENBIZ_DIST_DIR || path.join(__dirname, 'dist');
     app.use(express.static(distDir));
     app.use('/api', (_req: Request, res: Response) => {
@@ -568,7 +569,7 @@ export async function createServer() {
   return app;
 }
 
-if (process.env.VITEST !== 'true' && process.env.OPENBIZ_DESKTOP_MAIN !== 'true') {
+if (process.env.VITEST !== 'true' && process.env.OPENBIZ_DESKTOP_MAIN !== 'true' && process.env.VERCEL !== '1' && process.env.OPENBIZ_SERVERLESS !== 'true') {
   createServer()
     .then((app) => {
       app.listen(PORT, '0.0.0.0', () => {

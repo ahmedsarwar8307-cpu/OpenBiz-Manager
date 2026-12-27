@@ -94,8 +94,8 @@ Confirm via `supabase_migrations.schema_migrations` whether `021_fix_expense_cas
 > **CRITICAL RELEASE-SAFETY WARNING:** Do **not** run a blind `npx supabase@latest db push --remote` against the production database (or a staging clone of it) because the superseded files `20261226000100`–`20261226000300` have been moved to `supabase/migrations_archive/` and must remain archived. The archived migrations must **NOT** be applied. The intended forward-only sequence is migration `20261226000400`, followed by `20261227000100`, `20261227000200`, `20261227000300`, and `20261227000400`.
 
 1. First run `npx supabase@latest login`, `npx supabase@latest link --project-ref <your-project-ref>`, and `npx supabase@latest migration list --remote` (read-only) to inspect applied vs. local migrations.
-2. Against an isolated staging copy matching production (`001`–`018`, `20261223130829`, `20261223142616`, `019`, `020`, and the already-applied `20261224105322` security state), apply `20261226000400` and then `20261227000100` in order. Never apply the archived `20261224105322` hotfix again.
-3. For a brand-new empty database, use the tracked canonical migration chain. The superseded `20261226000100`–`20261226000300` and production-only `20261224105322` hotfix are archived and are not executable migrations.
+2. Against an isolated staging copy matching production (`001`–`018`, `20261223130829`, `20261223142616`, `019`, `020`, and the already-applied `20261224105322` security state), apply `20261226000400`, then `20261227000100`, `20261227000200`, `20261227000300`, and `20261227000400` in order. Do not apply the archived original non-conditional SQL. The tracked conditional migration with the same version is already recorded on production and is a no-op on clean installs before migration `20261227000100` creates the function.
+3. For a brand-new empty database, use the tracked canonical migration chain, including the safe conditional `20261224105322` source. The superseded `20261226000100`–`20261226000300` files remain archived and are not executable migrations.
 4. See `docs/PRODUCTION_READINESS.md` for the full release-safety checklist.
 ## Security Verification Note
 
@@ -107,12 +107,12 @@ Confirm via `supabase_migrations.schema_migrations` whether `021_fix_expense_cas
 The tracked executable migration chain now restores the production timestamped sources in order:
 
 1. `001`–`018` and `20261223130829_fix_invoice_cancellation_trim.sql`.
-2. `20261223142616_grant_authenticated_table_access.sql` — reconstructed from the verified production privilege snapshot (53 core tables receive CRUD grants; `currencies` remains read-only; no default privileges are changed).
-3. `20261224144252_019_cash_bank_ledger.sql` and `20261224144300_020_returns_warehouse_cash_bank_integration.sql`.
-4. `20261226000400_prod_019_020_compatibility_and_remediation.sql`.
-5. `20261227000100_restore_rls_auto_enable_event_trigger.sql` — restores the existing `ensure_rls` event trigger for fresh installs and verifies/re-enables it safely on production.
-6. `20261227000200_fix_businesses_select_policy.sql` — removes the unnecessary creator fallback so active membership is the sole authority for reading a business row.
-7. `20261227000300_restore_tenant_storage_policies.sql` — reasserts RPC-only writes on all 11 extended ledger/inventory tables and restores all four tenant-isolated private Storage policies after a public-schema restore.\n8. `20261227000400_optimize_rls_auth_initplans.sql` — wraps auth.uid/auth.jwt calls in statement-level subqueries for the RLS policies flagged by the performance advisor.
+2. `20261223142616_grant_authenticated_table_access.sql` — reconstructed from the verified production privilege snapshot (53 core tables receive CRUD grants; `currencies` remains read-only; no default privileges are changed).\n3. `20261224105322_revoke_public_rls_auto_enable.sql` — safe conditional source; no-ops before the event-trigger function exists on clean installs and is already applied in production.
+4. `20261224144252_019_cash_bank_ledger.sql` and `20261224144300_020_returns_warehouse_cash_bank_integration.sql`.
+5. `20261226000400_prod_019_020_compatibility_and_remediation.sql`.
+6. `20261227000100_restore_rls_auto_enable_event_trigger.sql` — restores the existing `ensure_rls` event trigger for fresh installs and verifies/re-enables it safely on production.
+7. `20261227000200_fix_businesses_select_policy.sql` — removes the unnecessary creator fallback so active membership is the sole authority for reading a business row.
+8. `20261227000300_restore_tenant_storage_policies.sql` — reasserts RPC-only writes on all 11 extended ledger/inventory tables and restores all four tenant-isolated private Storage policies after a public-schema restore.\n9. `20261227000400_optimize_rls_auth_initplans.sql` — wraps auth.uid/auth.jwt calls in statement-level subqueries for the RLS policies flagged by the performance advisor.
 
 Production already records `20261224105322_revoke_public_rls_auto_enable`. Its source is retained under `supabase/migrations_archive/` because it assumes the production-only event-trigger function already exists. Its security effect is now covered by migration `20261227000100`; do not reapply the archived hotfix on a clean database.
 
