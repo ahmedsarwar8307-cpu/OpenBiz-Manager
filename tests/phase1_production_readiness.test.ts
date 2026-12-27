@@ -568,6 +568,7 @@ describe('OpenBiz Manager — Six-Phase Production Readiness Acceptance Suite', 
       expect(mStorage).toContain('CREATE POLICY tenant_storage_insert ON storage.objects');
       expect(mStorage).toContain('CREATE POLICY tenant_storage_update ON storage.objects');
       expect(mStorage).toContain('CREATE POLICY tenant_storage_delete ON storage.objects');
+      expect(mStorage).toContain('REVOKE INSERT, UPDATE, DELETE ON TABLE');
 
       // Financial and SECURITY DEFINER invariants across the canonical chain.
       expect(allSql).not.toMatch(/\b(FLOAT|REAL|DOUBLE PRECISION)\b/i);
