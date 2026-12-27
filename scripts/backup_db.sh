@@ -7,9 +7,10 @@ set -euo pipefail
 #   ./scripts/backup_db.sh [output_directory]
 #
 # IMPORTANT:
-#   pg_dump --schema=public captures the public schema (all 52 business-owned tables
-#   plus reference tables, views, triggers, functions, and RLS policies from migrations
-#   001–018) inside a consistent PostgreSQL MVCC snapshot transaction.
+#   pg_dump --schema=public captures the full public schema in one consistent PostgreSQL MVCC
+#   snapshot: 52 core business tables (001–018), 9 tables from production 019/020,
+#   2 additive tables from 00400, root public.businesses, global reference tables,
+#   views, functions, triggers, and RLS policies (64 business-scope tables plus currencies).
 #   It does NOT include:
 #     - Supabase Auth user accounts (auth.users, identities, passwords, sessions)
 #     - Private Supabase Storage object binaries (use scripts/backup_storage.mjs)
