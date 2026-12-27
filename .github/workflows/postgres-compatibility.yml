@@ -78,7 +78,7 @@ jobs:
           # snapshot in the disposable CI database; 019/020 then add their
           # intended read-only table grants and RPC-only writes.
           cat > supabase/migrations/20261224142616_local_test_authenticated_table_grants.sql <<'SQL'
-          DO $
+          DO $block$
           DECLARE t record;
           BEGIN
             FOR t IN
@@ -94,7 +94,7 @@ jobs:
                 t.relname
               );
             END LOOP;
-          END $;
+          END $block$;
           SQL
 
       - name: Start isolated local Supabase stack
