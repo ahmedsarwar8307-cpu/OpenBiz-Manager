@@ -77,10 +77,12 @@ pg_restore \
   --clean \
   --if-exists \
   --no-owner \
-  --no-privileges \
   --exit-on-error \
   --dbname="$RESTORE_DB_URL" \
   "$DUMP_FILE"
+
+echo "Restoring authenticated core-table grants..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261223142616_grant_authenticated_table_access.sql"
 
 echo "Recreating/verifying the RLS auto-enable event trigger..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261227000100_restore_rls_auto_enable_event_trigger.sql"
@@ -370,6 +372,27 @@ BEGIN
      OR has_function_privilege('service_role', 'public.rls_auto_enable()', 'EXECUTE') THEN
     RAISE EXCEPTION 'rls_auto_enable is executable by an API role.';
   END IF;
+  IF (SELECT count(*) FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname='public' AND c.relkind='r'
+        AND has_table_privilege('authenticated',c.oid,'INSERT')) <> 53 THEN
+    RAISE EXCEPTION 'Expected authenticated CRUD grants on exactly 53 core tables.';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM (VALUES
+      ('cash_bank_accounts'), ('cash_bank_movements'), ('cash_bank_source_links'),
+      ('cash_bank_reconciliations'), ('cash_bank_reconciliation_items'),
+      ('warehouses'), ('inventory_movements'), ('vendor_return_cases'),
+      ('customer_order_adjustments'), ('stock_dispatches'), ('stock_dispatch_items')
+    ) AS extended(table_name)
+    WHERE has_table_privilege('authenticated', format('public.%I', table_name), 'INSERT')
+       OR has_table_privilege('authenticated', format('public.%I', table_name), 'UPDATE')
+       OR has_table_privilege('authenticated', format('public.%I', table_name), 'DELETE')
+  ) THEN
+    RAISE EXCEPTION 'Extended ledger/inventory tables must remain RPC-write-only.';
+  END IF;
+
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_policies
     WHERE schemaname='public' AND tablename='businesses'
