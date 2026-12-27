@@ -1,0 +1,208 @@
+name: Production Snapshot Restore Rehearsal
+
+# This workflow is deliberately manual-by-push-path. It is NOT triggered by
+# ordinary pushes or pull requests. After the three repository secrets are
+# configured, create docs/PRODUCTION_STAGING_REHEARSAL_TRIGGER.md to start it.
+# workflow_dispatch is also available once this workflow is on the default branch.
+on:
+  push:
+    branches:
+      - release/restore-canonical-019-020-migrations
+    paths:
+      - 'docs/PRODUCTION_STAGING_REHEARSAL_TRIGGER.md'
+  workflow_dispatch:
+
+concurrency:
+  group: openbiz-production-staging-rehearsal
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  restore-rehearsal:
+    name: Snapshot, restore, and verify in disposable local Supabase
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PRODUCTION_DB_URL: ${{ secrets.OPENBIZ_PRODUCTION_DB_URL }}
+      PRODUCTION_SUPABASE_URL: ${{ secrets.OPENBIZ_PRODUCTION_SUPABASE_URL }}
+      PRODUCTION_SERVICE_ROLE_KEY: ${{ secrets.OPENBIZ_PRODUCTION_SERVICE_ROLE_KEY }}
+
+    steps:
+      - name: Check required secrets without printing values
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=()
+          [[ -n "$PRODUCTION_DB_URL" ]] || missing+=("OPENBIZ_PRODUCTION_DB_URL")
+          [[ -n "$PRODUCTION_SUPABASE_URL" ]] || missing+=("OPENBIZ_PRODUCTION_SUPABASE_URL")
+          [[ -n "$PRODUCTION_SERVICE_ROLE_KEY" ]] || missing+=("OPENBIZ_PRODUCTION_SERVICE_ROLE_KEY")
+          if (( ${#missing[@]} > 0 )); then
+            printf 'Missing required GitHub Actions secret(s): %s\n' "${missing[*]}" >&2
+            exit 1
+          fi
+          case "$PRODUCTION_SUPABASE_URL" in
+            https://dhrssqtmeeisybppummr.supabase.co) ;;
+            *)
+              echo "The Supabase URL does not match the approved OpenBiz production project. Refusing to continue." >&2
+              exit 1
+              ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/openbiz-production-rehearsal"
+
+      - name: Checkout approved release branch
+        uses: actions/checkout@v5
+        with:
+          ref: release/restore-canonical-019-020-migrations
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install project dependencies
+        run: npm ci
+
+      - name: Install Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: 3.8.0
+
+      - name: Start isolated Supabase and apply canonical local migrations
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          supabase start --exclude realtime,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+          supabase db reset
+
+      - name: Export disposable local connection details
+        shell: bash
+        run: |
+          set -euo pipefail
+          supabase status -o env \
+            --override-name api.url=SUPABASE_URL,db.url=SUPABASE_DB_URL,auth.service_role_key=SUPABASE_SERVICE_ROLE_KEY \
+            > "$RUNNER_TEMP/openbiz-production-rehearsal/local-supabase.env"
+          set -a
+          source "$RUNNER_TEMP/openbiz-production-rehearsal/local-supabase.env"
+          set +a
+          {
+            echo "LOCAL_SUPABASE_URL=$SUPABASE_URL"
+            echo "LOCAL_SUPABASE_SERVICE_ROLE_KEY=$SUPABASE_SERVICE_ROLE_KEY"
+            echo "LOCAL_RESTORE_DB_URL=$SUPABASE_DB_URL"
+          } >> "$GITHUB_ENV"
+
+      - name: Take production public-schema snapshot and Auth membership ID map; restore into local PostgreSQL
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/openbiz-production-rehearsal/db"
+          docker run --rm --network host \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -v "$RUNNER_TEMP/openbiz-production-rehearsal:/backup" \
+            -e SUPABASE_DB_URL="$PRODUCTION_DB_URL" \
+            -e RESTORE_DB_URL="$LOCAL_RESTORE_DB_URL" \
+            postgres:17 bash -lc '
+              set -euo pipefail
+              cd /work
+              bash scripts/backup_db.sh /backup/db
+              dump_file="$(find /backup/db -maxdepth 1 -type f -name "*.dump" -print | sort | tail -n 1)"
+              test -n "$dump_file"
+              psql "$SUPABASE_DB_URL" -X -v ON_ERROR_STOP=1 \
+                -c "COPY (SELECT u.id AS auth_user_id, count(bm.id)::bigint AS membership_count FROM auth.users u LEFT JOIN public.business_memberships bm ON bm.user_id = u.id GROUP BY u.id ORDER BY u.id) TO STDOUT WITH CSV HEADER" \
+                > /backup/auth-membership-map.csv
+              orphan_count="$(psql "$SUPABASE_DB_URL" -X -v ON_ERROR_STOP=1 -At \
+                -c "SELECT count(*) FROM public.business_memberships bm LEFT JOIN auth.users u ON u.id = bm.user_id WHERE u.id IS NULL")"
+              test "$orphan_count" = "0"
+              RESTORE_DB_URL="$RESTORE_DB_URL" bash scripts/restore_verify.sh "$dump_file"
+            '
+
+      - name: Verify restored membership IDs against source Auth identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/openbiz-production-rehearsal/verify-auth-membership-map.sql" <<'SQL'
+          CREATE TEMP TABLE source_auth_membership_map (
+            auth_user_id UUID PRIMARY KEY,
+            membership_count BIGINT NOT NULL
+          );
+          \copy source_auth_membership_map FROM '/backup/auth-membership-map.csv' WITH (FORMAT csv, HEADER true);
+          DO $verify$
+          DECLARE
+            missing_auth_ids BIGINT;
+            membership_count_mismatches BIGINT;
+          BEGIN
+            SELECT count(*) INTO missing_auth_ids
+            FROM public.business_memberships bm
+            LEFT JOIN source_auth_membership_map source_map
+              ON source_map.auth_user_id = bm.user_id
+            WHERE source_map.auth_user_id IS NULL;
+            IF missing_auth_ids <> 0 THEN
+              RAISE EXCEPTION 'Restored memberships have % user ID(s) absent from the source Auth snapshot.', missing_auth_ids;
+            END IF;
+
+            SELECT count(*) INTO membership_count_mismatches
+            FROM source_auth_membership_map source_map
+            LEFT JOIN (
+              SELECT user_id, count(*)::bigint AS membership_count
+              FROM public.business_memberships
+              GROUP BY user_id
+            ) restored_map ON restored_map.user_id = source_map.auth_user_id
+            WHERE source_map.membership_count <> COALESCE(restored_map.membership_count, 0);
+            IF membership_count_mismatches <> 0 THEN
+              RAISE EXCEPTION 'Auth-to-membership mapping count mismatch for % user(s).', membership_count_mismatches;
+            END IF;
+          END
+          $verify$;
+          SELECT count(*) AS source_auth_users_mapped,
+                 COALESCE(sum(membership_count), 0) AS source_memberships_mapped
+          FROM source_auth_membership_map;
+          SQL
+
+          docker run --rm --network host \
+            -v "$RUNNER_TEMP/openbiz-production-rehearsal:/backup" \
+            -e RESTORE_DB_URL="$LOCAL_RESTORE_DB_URL" \
+            postgres:17 psql "$LOCAL_RESTORE_DB_URL" -X -v ON_ERROR_STOP=1 \
+              -f /backup/verify-auth-membership-map.sql
+
+      - name: Snapshot private production Storage and restore only into local Storage
+        timeout-minutes: 20
+        env:
+          SUPABASE_URL: ${{ secrets.OPENBIZ_PRODUCTION_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.OPENBIZ_PRODUCTION_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/openbiz-production-rehearsal/storage"
+          node scripts/backup_storage.mjs \
+            --mode=backup \
+            --dir="$RUNNER_TEMP/openbiz-production-rehearsal/storage"
+          env -u SUPABASE_URL -u SUPABASE_SERVICE_ROLE_KEY \
+            node scripts/backup_storage.mjs \
+              --mode=verify \
+              --dir="$RUNNER_TEMP/openbiz-production-rehearsal/storage"
+          SUPABASE_URL="$LOCAL_SUPABASE_URL" \
+          SUPABASE_SERVICE_ROLE_KEY="$LOCAL_SUPABASE_SERVICE_ROLE_KEY" \
+            node scripts/backup_storage.mjs \
+              --mode=restore \
+              --dir="$RUNNER_TEMP/openbiz-production-rehearsal/storage"
+          SUPABASE_URL="$LOCAL_SUPABASE_URL" \
+          SUPABASE_SERVICE_ROLE_KEY="$LOCAL_SUPABASE_SERVICE_ROLE_KEY" \
+            node scripts/backup_storage.mjs \
+              --mode=verify \
+              --dir="$RUNNER_TEMP/openbiz-production-rehearsal/storage"
+
+      - name: Run PostgreSQL compatibility and tenant-isolation tests on restored snapshot
+        run: supabase test db
+
+      - name: Stop disposable stack and securely remove temporary snapshot files
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          supabase stop --no-backup
+          if [[ -d "$RUNNER_TEMP/openbiz-production-rehearsal" ]]; then
+            find "$RUNNER_TEMP/openbiz-production-rehearsal" -type f -exec shred -u {} \; 2>/dev/null || rm -rf "$RUNNER_TEMP/openbiz-production-rehearsal"
+            rm -rf "$RUNNER_TEMP/openbiz-production-rehearsal"
+          fi
