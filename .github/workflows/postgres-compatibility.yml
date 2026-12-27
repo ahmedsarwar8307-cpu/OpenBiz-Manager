@@ -3,10 +3,24 @@ name: PostgreSQL Compatibility Verification
 on:
   push:
     branches: [main, release/restore-canonical-019-020-migrations]
+    paths:
+      - 'supabase/**'
+      - 'scripts/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/postgres-compatibility.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/**'
+      - 'scripts/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/postgres-compatibility.yml'
   workflow_dispatch:
 
 concurrency:
-  group: postgres-compatibility-${{ github.ref }}-${{ github.sha }}
+  group: postgres-compatibility-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:

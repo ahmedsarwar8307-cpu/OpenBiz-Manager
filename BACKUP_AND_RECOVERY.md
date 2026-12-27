@@ -1,7 +1,7 @@
-# Backup and Recovery Runbook (Core 001–018 + Production 019/020 + Compatibility 00400 + RLS Guard 00500 + Tenant Policy 00600 + Storage Policies 00700 + RLS Initplan Optimization 00800)
+# Backup and Recovery Runbook (Core 001–018 + Production 019/020 + Compatibility 20261226000400 + Security/Recovery Migrations 20261227000100–00400)
 
 > **Verification Status Disclaimer**
-> Automated backup, validation, pagination-failure, and Demo-mode restore tests pass inside this repository. **This container has no PostgreSQL client/server binaries (`psql`, `pg_dump`, `pg_restore`, `postgres`, `docker` are absent). Live PostgreSQL `pg_dump`/`pg_restore`, migration execution, Supabase Storage mirroring, and Auth recovery have NOT been executed against a real production/staging Supabase project from this environment.** Do not treat Live disaster recovery as operationally proven until you execute the full isolated rehearsal below.
+> **Verified in GitHub Actions on a disposable local Supabase/PostgreSQL 17 stack (2026-12-27):** canonical migrations applied; 25/25 PostgreSQL/RLS tests passed; public-schema `pg_dump`/`pg_restore` passed while preserving `public`, `pg_trgm`, object ACLs, and target-managed default ACLs; and private Storage backup/delete/restore/verification passed. This is not the production Supabase project. A production-shaped staging clone, real Live database/Storage backup, Auth-user recovery, and Owner/Admin JWT backup-export validation remain outstanding.
 
 ---
 
@@ -66,7 +66,7 @@ npx supabase@latest link --project-ref <target-project-ref>
 npx supabase@latest migration list --remote
 ```
 
-For existing production clones where `001`–`018`, `20261223130829`, `019_cash_bank_ledger.sql`, `020_returns_warehouse_cash_bank_integration.sql`, and `20261224105322_revoke_public_rls_auto_enable` are already applied, apply **only** `20261226000400_prod_019_020_compatibility_and_remediation.sql` explicitly on the isolated staging target — never apply `20261226000100`–`20261226000300`.
+For existing production clones where `001`–`018`, `20261223130829`, `019_cash_bank_ledger.sql`, `020_returns_warehouse_cash_bank_integration.sql`, and `20261224105322_revoke_public_rls_auto_enable` are already applied, apply `20261226000400_prod_019_020_compatibility_and_remediation.sql`, followed by `20261227000100` through `20261227000400`, in order on the isolated staging target — never apply `20261226000100`–`20261226000300`.
 
 *(Migration `004` automatically provisions the three private buckets: `business-assets`, `document-pdfs`, and `expense-receipts` with RLS policies scoped by `{business_id}/...`.)*
 
@@ -104,7 +104,7 @@ export RESTORE_DB_URL="postgresql://postgres:<password>@<target-host>:5432/postg
 `restore_verify.sh`:
 1. Verifies the `.sha256` checksum (fails if missing unless `--allow-no-checksum` is explicitly passed).
 2. Checks `pg_restore --list` readability.
-3. Restores into `RESTORE_DB_URL` with `--exit-on-error --no-owner`, preserving table and function ACLs from the dump. The restore script then re-applies the recorded core-table grant migration and verifies extended tables remain RPC-write-only.
+3. Builds a pg_restore TOC list that excludes the public-schema drop, the existing pg_trgm extension, and DEFAULT PRIVILEGES entries; restores individual objects with `--clean --exit-on-error --no-owner`, preserving per-object table/function ACLs while retaining target-managed default ACLs. It then reapplies the recorded grant/RLS/Storage policies.
 4. Confirms **all 64 business-scope public tables** (`businesses` + `52` core tables from `001`–`018` + `9` tables from `019`/`020` + `2` tables from `20261226000400`) exist with **both** `rowsecurity = true` AND `relforcerowsecurity = true`.
 5. Prints row counts across financial, daily-expense, project/milestone, cash/bank, reconciliation, warehouse, inventory, customer adjustment, vendor return, stock dispatch, RBAC, and audit tables.
 6. Runs orphan foreign-key checks across `daily_expense_registers`, `project_milestones`, `project_milestone_invoices`, `payment_allocations`, `cash_bank_movements`, `cash_bank_source_links`, `cash_bank_reconciliation_items`, `inventory_movements`, `customer_order_adjustments`, `vendor_return_cases`, `stock_dispatches`, and `stock_dispatch_items`.
@@ -245,7 +245,7 @@ Demo Mode stores all workspaces locally in browser IndexedDB (`openbiz_demo_db`)
 Run quarterly (or before any major release):
 1. Take a fresh DB dump (`scripts/backup_db.sh`), private Storage archive (`scripts/backup_storage.mjs --mode=backup`), and one in-app JSON backup.
 2. Verify offline checksums (`sha256sum -c` and `scripts/backup_storage.mjs --mode=verify --bundle=...`).
-3. Spin up an **isolated** staging PostgreSQL / Supabase instance matching production (`001`–`018`, `20261223130829`, `20261223142616`, `019`, `020`, and the already-applied `20261224105322` security state). Then apply `20261226000400`, `20261227000100`, and `20261227000200` in order. Do **not** apply archived `20261226000100`–`20261226000300` or the archived `20261224105322` hotfix.
+3. Spin up an **isolated** staging PostgreSQL / Supabase instance matching production (`001`–`018`, `20261223130829`, `20261223142616`, `019`, `020`, and the already-applied `20261224105322` security state). Then apply `20261226000400`, `20261227000100`, `20261227000200`, `20261227000300`, and `20261227000400` in order. Do **not** apply archived `20261226000100`–`20261226000300` or the archived original non-conditional `20261224105322` SQL.
 4. Run `scripts/restore_verify.sh` against the isolated DB and confirm all **64 business-scope public tables** (`businesses` + 63 business-owned tables; global `currencies` is separate), `rowsecurity`, `relforcerowsecurity`, the `ensure_rls` event trigger, the corrected `businesses_select` policy, row counts, and orphan FK checks pass.
 5. Restore private Storage into the staging project and re-verify every DB asset reference.
 6. Provision a test Owner user and one restricted role user, map memberships, sign in, and confirm invoices, payments, daily expenses, projects/milestones, branding assets, PDFs, and RBAC restrictions work properly.

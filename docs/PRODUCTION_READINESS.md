@@ -19,7 +19,8 @@
 | `20261226000400_prod_019_020_compatibility_and_remediation.sql` | **Intended next forward-only migration (NOT yet applied)** | Bridges `019`/`020` to the current application without parallel tables or destructive DDL. |
 | `20261227000100_restore_rls_auto_enable_event_trigger.sql` | **Intended follow-up migration (NOT yet applied)** | Recreates/verifies the existing `ensure_rls` event trigger and revokes API-role execution; safe for both fresh installs and production. |
 | `20261227000200_fix_businesses_select_policy.sql` | **Intended security correction (NOT yet applied)** | Removes the creator fallback entirely; active membership is now the sole authority for reading a business row. Tests cover active, suspended, and non-member creators. |
-| `20261227000300_restore_tenant_storage_policies.sql` | **Intended recovery hardening (NOT yet applied)** | Reasserts RPC-only writes on all 11 extended ledger/inventory tables and recreates the four tenant-isolated Storage object policies after a public-schema restore. |\n| `20261227000400_optimize_rls_auth_initplans.sql` | **Intended performance correction (NOT yet applied)** | Wraps auth.uid/auth.jwt calls in statement-level subqueries for the remaining RLS policies flagged by the performance advisor. |
+| `20261227000300_restore_tenant_storage_policies.sql` | **Intended recovery hardening (NOT yet applied)** | Reasserts RPC-only writes on all 11 extended ledger/inventory tables and recreates the four tenant-isolated Storage object policies after a public-schema restore. |
+| `20261227000400_optimize_rls_auth_initplans.sql` | **Intended performance correction (NOT yet applied)** | Wraps auth.uid/auth.jwt calls in statement-level subqueries for the remaining RLS policies flagged by the performance advisor. |
 | `20261226000100_phase1_restore_guards_and_customer_adjustments.sql` | **DO NOT APPLY to this production database** | Superseded historical file with incompatible schema assumptions. |
 | `20261226000200_phase2_warehouses_inventory_and_vendor_returns.sql` | **DO NOT APPLY to this production database** | Superseded historical file with parallel non-canonical vendor-return table / incompatible columns. |
 | `20261226000300_phase3_cash_bank_and_reconciliation.sql` | **DO NOT APPLY to this production database** | Superseded historical file creating parallel reconciliation tables. |
@@ -60,25 +61,34 @@ These checks run locally without connecting to Supabase or PostgreSQL:
 
 ## 4. Tests NOT Yet Executed Against Real PostgreSQL
 
-Because the sandbox container has no PostgreSQL client/server binaries (`psql`, `pg_dump`, `pg_restore`, `postgres`, and `docker` are absent), **none** of the following runtime database tests have been executed yet:
+## 4. Runtime Database Verification — Completed Locally; Live Staging Still Required
 
-- Applying `20261226000400_prod_019_020_compatibility_and_remediation.sql` on PostgreSQL 15+ seeded with `001`–`018`, `20261223130829`, `019`, `020`, and `20261224105322`.
-- Confirming exact column ordering and types of `v_invoice_balances` (16 columns), `v_purchase_bill_balances` (15 columns), `v_cash_bank_account_balances`, `v_warehouse_stock_balances`, and `v_sales_cogs_summary` against a live catalog.
-- Runtime execution tests of `rpc_cancel_invoice`, `rpc_create_business`, `rpc_record_customer_order_adjustment`, `rpc_void_customer_order_adjustment`, `rpc_record_vendor_return`, `rpc_void_vendor_return_case`, `rpc_create_stock_dispatch`, `rpc_void_stock_dispatch`, `rpc_link_cash_bank_source`, `rpc_transfer_cash_bank`, `rpc_create_cash_bank_reconciliation`, `rpc_match_cash_bank_reconciliation`, and `rpc_finalize_cash_bank_reconciliation`.
-- Live PostgreSQL Row Level Security (`FORCE ROW LEVEL SECURITY`), tenant-isolation, and RBAC permission tests across Owner, Admin, Accountant, Salesperson, Warehouse/Staff, and Viewer roles.
-- End-to-end Playwright browser tests (`tests/e2e/*.e2e.ts`) against a live staging Supabase project.
+**Verified in GitHub Actions on a disposable local Supabase/PostgreSQL 17 stack (2026-12-27):**
+
+- Applied the complete canonical migration chain from an empty database, including the safe conditional 20261224105322 source and production compatibility migration 20261226000400.
+- Passed all 25 PostgreSQL/RLS acceptance tests, including security-invoker view contracts, tenant isolation, active-membership business access, RPC-only extended-table writes, event-trigger presence, and optimized auth-initplan policy checks.
+- Executed the public-schema pg_dump/pg_restore rehearsal, including checksum verification and post-restore RLS/FORCE-RLS, table-count, event-trigger, ACL, and orphan-FK checks.
+- Executed private Storage backup, deletion, restore, and object verification across the three configured private buckets.
+- Passed TypeScript, ESLint, Vitest, production build, Vercel local API routing, and Linux Playwright E2E tests.
+
+**Still outstanding against a production-shaped staging copy:**
+
+- Validate the exact production catalog and migration history after restoring a fresh production snapshot.
+- Exercise all customer refund/adjustment, vendor return/refusal, warehouse/COGS, Cash & Bank transfer/reconciliation RPC scenarios against staging PostgreSQL.
+- Verify RLS and RBAC across Owner, Admin, Manager, Accountant, Salesperson, and Viewer using real authenticated users.
+- Run Live Playwright flows against staging Supabase and verify the Owner/Admin JWT backup-export endpoint returns all 63 business-owned tables.
+- Verify Auth recovery separately; public-schema pg_dump does not include auth.users, auth.identities, MFA factors, or active sessions.
 
 ---
 
 ## 5. Backup & Restore Checks Still Outstanding
 
-- Running `./scripts/backup_db.sh` (`pg_dump --schema=public` + `.sha256` + `pg_restore --list`) against the real Supabase database.
-- Running `./scripts/restore_verify.sh` against an **isolated staging PostgreSQL database** to verify all **64 public tables**, `rowsecurity = true`, `relforcerowsecurity = true`, row counts, and orphan FK checks.
-- Running `node scripts/backup_storage.mjs --mode=backup`, `--mode=verify`, and `--mode=restore` across all three private buckets (`business-assets`, `document-pdfs`, `expense-receipts`).
-- Testing Auth recovery / `business_memberships.user_id` remapping (`pg_dump --schema=public` does **not** include `auth.users`).
-- Verifying Live `GET /api/businesses/:businessId/backup-export` returns HTTP 200 with all 63 business-owned tables against a real authenticated Owner/Admin JWT on staging.
+The disposable local PostgreSQL 17 database restore and private Storage backup/delete/restore drills **have passed**. The remaining recovery checks require the actual Supabase project or a production-shaped staging copy:
 
----
+- Take and verify a fresh production database dump and private Storage mirror before any schema change.
+- Restore that snapshot into isolated staging and compare row counts, checksums, RLS, object ACLs, and orphan-FK results.
+- Test Auth recovery and the mapping of auth.users to business_memberships.user_id; auth.users is not included in the public-schema dump.
+- Verify Live GET /api/businesses/:businessId/backup-export with a real Owner/Admin JWT and a representative dataset.
 
 ## 6. Operations Required Before Production Deployment (Release Checklist)
 
@@ -87,7 +97,7 @@ Perform these steps in order. No production migration or deployment is authorize
 1. **Read-Only Production Preflight**
    - Query `supabase_migrations.schema_migrations` using the SQL in `docs/DATABASE_MIGRATIONS.md`.
    - Confirm `001`–`018`, `20261223130829`, `20261223142616`, `20261224144252`, `20261224144300`, and the already-applied production-only `20261224105322`.
-   - Confirm whether `021_fix_expense_cash_bank_source_link.sql` exists. Do not edit or reapply any recorded migration.
+   - The read-only production history check on 2026-12-27 found no `021_fix_expense_cash_bank_source_link.sql` entry; migration `20261226000400` contains the expense source-link correction. Repeat this check immediately before rollout.
 
 2. **Take Fresh Production Backups First**
    - Execute `./scripts/backup_db.sh ./backups` and `node scripts/backup_storage.mjs --mode=backup --dir=./backups/storage`.
@@ -97,7 +107,7 @@ Perform these steps in order. No production migration or deployment is authorize
    - Restore the production snapshot into isolated staging. Never point `RESTORE_DB_URL` at production.
    - Confirm staging has the same 019/020 schema and production migration history.
    - Apply `20261226000400_prod_019_020_compatibility_and_remediation.sql`, then `20261227000100_restore_rls_auto_enable_event_trigger.sql`, then `20261227000200_fix_businesses_select_policy.sql`, then `20261227000300_restore_tenant_storage_policies.sql`, then `20261227000400_optimize_rls_auth_initplans.sql`.
-   - Do not apply archived migrations `20261226000100`–`00300` or the archived production-only `20261224105322` hotfix.
+   - Do not apply archived migrations `20261226000100`–`00300` or the original non-conditional `20261224105322` SQL in migrations_archive. Production already records that version; the executable source is conditional for clean installs.
    - Run `./scripts/restore_verify.sh`; verify all 64 business-scope tables, RLS/FORCE RLS, the `ensure_rls` event trigger, function ACLs, row counts, and orphan-FK checks.
    - Execute SQL/RPC accounting, inventory, Cash & Bank, RLS, tenant-isolation, RBAC, and authenticated backup-export tests.
 

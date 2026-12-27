@@ -100,21 +100,23 @@ Confirm via `supabase_migrations.schema_migrations` whether `021_fix_expense_cas
 ## Security Verification Note
 
 - Stage 1–6, Final Upgrade, and Phase 1–3 static SQL & client/server unit checks in `tests/` verify forced RLS across all business-owned tables, pinned search paths (`''` or `pg_catalog`) on `SECURITY DEFINER` functions, zero floating-point financial columns, multi-tax arithmetic, and `security_invoker = true` reporting views.
-- GitHub Actions now runs the canonical migration chain on a disposable local Supabase/PostgreSQL 17 stack, including schema, grant, event-trigger, and tenant-isolation tests. A production-shaped staging clone and the full `pg_dump`/`pg_restore` + Storage/Auth recovery drill remain required before production rollout (see `BACKUP_AND_RECOVERY.md`).
+- GitHub Actions now passes the canonical migration chain, all 25 PostgreSQL/RLS acceptance tests, public-schema `pg_dump`/`pg_restore`, and private Storage backup/delete/restore on a disposable local Supabase/PostgreSQL 17 stack. A production-shaped staging clone, Live backup export, and Auth recovery remain required before production rollout (see `BACKUP_AND_RECOVERY.md`).
 
 ## Canonical Production Migration Chain (Verified 2026-12-27)
 
 The tracked executable migration chain now restores the production timestamped sources in order:
 
 1. `001`–`018` and `20261223130829_fix_invoice_cancellation_trim.sql`.
-2. `20261223142616_grant_authenticated_table_access.sql` — reconstructed from the verified production privilege snapshot (53 core tables receive CRUD grants; `currencies` remains read-only; no default privileges are changed).\n3. `20261224105322_revoke_public_rls_auto_enable.sql` — safe conditional source; no-ops before the event-trigger function exists on clean installs and is already applied in production.
+2. `20261223142616_grant_authenticated_table_access.sql` — reconstructed from the verified production privilege snapshot (53 core tables receive CRUD grants; `currencies` remains read-only; no default privileges are changed).
+3. `20261224105322_revoke_public_rls_auto_enable.sql` — safe conditional source; no-ops before the event-trigger function exists on clean installs and is already applied in production.
 4. `20261224144252_019_cash_bank_ledger.sql` and `20261224144300_020_returns_warehouse_cash_bank_integration.sql`.
 5. `20261226000400_prod_019_020_compatibility_and_remediation.sql`.
 6. `20261227000100_restore_rls_auto_enable_event_trigger.sql` — restores the existing `ensure_rls` event trigger for fresh installs and verifies/re-enables it safely on production.
 7. `20261227000200_fix_businesses_select_policy.sql` — removes the unnecessary creator fallback so active membership is the sole authority for reading a business row.
-8. `20261227000300_restore_tenant_storage_policies.sql` — reasserts RPC-only writes on all 11 extended ledger/inventory tables and restores all four tenant-isolated private Storage policies after a public-schema restore.\n9. `20261227000400_optimize_rls_auth_initplans.sql` — wraps auth.uid/auth.jwt calls in statement-level subqueries for the RLS policies flagged by the performance advisor.
+8. `20261227000300_restore_tenant_storage_policies.sql` — reasserts RPC-only writes on all 11 extended ledger/inventory tables and restores all four tenant-isolated private Storage policies after a public-schema restore.
+9. `20261227000400_optimize_rls_auth_initplans.sql` — wraps auth.uid/auth.jwt calls in statement-level subqueries for the RLS policies flagged by the performance advisor.
 
-Production already records `20261224105322_revoke_public_rls_auto_enable`. Its source is retained under `supabase/migrations_archive/` because it assumes the production-only event-trigger function already exists. Its security effect is now covered by migration `20261227000100`; do not reapply the archived hotfix on a clean database.
+Production already records `20261224105322_revoke_public_rls_auto_enable`. The executable source in `supabase/migrations/` is now conditional and safely no-ops on a clean install before the function exists; the original non-conditional SQL remains archived. Migration `20261227000100` creates/verifies the event trigger and applies the revoke.
 
 Migrations `20261226000100`–`00300` are archived historical attempts and are not executable migrations. Never move them back into `supabase/migrations/`.
 

@@ -80,6 +80,7 @@ npm run test:e2e  # Headless Playwright Chromium smoke tests (run `npx playwrigh
 - `docs/PROJECTS_AND_MILESTONES.md` — Projects restoration, billing milestones, direct invoice creation/linking, 3 customer modes, and large-dataset searchable pickers
 - `docs/DAILY_EXPENSES.md` — Daily Expenses Register spreadsheet workflow, TSV paste, idempotent saves, void/audit rules, and reporting integration
 - `BACKUP_AND_RECOVERY.md` — Free-tier caveats, manual JSON export verification, `pg_dump`/`pg_restore`, and storage mirroring
+- `docs/VERCEL_DEPLOYMENT.md` — separate Vercel project, serverless Express adapter, environment variables, and preview acceptance checks
 - `SECURITY.md` — Tenant isolation, RBAC enforcement, immutable ledger rules, and vulnerability reporting
 - `CONTRIBUTING.md` — Engineering standards and PR verification checklist
 - `LICENSE` — MIT License
