@@ -40,7 +40,6 @@ echo "Starting consistent logical backup of public schema -> ${DUMP_FILE}"
 pg_dump \
   --format=custom \
   --no-owner \
-  --no-privileges \
   --schema=public \
   --file="$DUMP_FILE" \
   "$SUPABASE_DB_URL"
