@@ -1,6 +1,8 @@
 name: PostgreSQL Compatibility Verification
 
 on:
+  push:
+    branches: [release/restore-canonical-019-020-migrations]
   pull_request:
     branches: [main]
     paths:
