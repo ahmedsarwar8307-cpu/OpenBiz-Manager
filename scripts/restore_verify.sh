@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# OpenBiz Manager - Clean-Instance Restore Verification Script (Migrations 001–018)
+# OpenBiz Manager - Clean-Instance Restore Verification Script (53 core incl. businesses + 11 extended tables; 019/020 + 00400)
 # Usage:
 #   export RESTORE_DB_URL="postgresql://postgres:postgres@localhost:5432/openbiz_restore_test"
 #   ./scripts/restore_verify.sh ./backups/openbiz_YYYYMMDD_HHMMSS.dump [--allow-no-checksum]
