@@ -94,7 +94,11 @@ BEGIN
     'posted', auth.uid()
   ) RETURNING * INTO v_dispatch;
 
-  FOR v_item IN SELECT * FROM pg_catalog.jsonb_array_elements(p_items) LOOP
+  FOR v_item IN
+    SELECT item
+    FROM pg_catalog.jsonb_array_elements(p_items) AS items(item)
+    ORDER BY item ->> 'product_id', item ->> 'invoice_item_id'
+  LOOP
     v_inv_item_id := (v_item ->> 'invoice_item_id')::UUID;
     v_product_id := (v_item ->> 'product_id')::UUID;
     v_qty := (v_item ->> 'quantity')::NUMERIC(22, 4);
