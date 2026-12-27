@@ -245,8 +245,8 @@ Demo Mode stores all workspaces locally in browser IndexedDB (`openbiz_demo_db`)
 Run quarterly (or before any major release):
 1. Take a fresh DB dump (`scripts/backup_db.sh`), private Storage archive (`scripts/backup_storage.mjs --mode=backup`), and one in-app JSON backup.
 2. Verify offline checksums (`sha256sum -c` and `scripts/backup_storage.mjs --mode=verify --bundle=...`).
-3. Spin up an **isolated** staging PostgreSQL / Supabase instance matching production (`001`–`018`, `20261223130829`, `019`, `020`, `20261224105322`), then apply **only** `20261226000400_prod_019_020_compatibility_and_remediation.sql` (do **not** apply `20261226000100`–`20261226000300`).
-4. Run `scripts/restore_verify.sh` against the isolated DB and confirm all **64 public tables** (`businesses` + 63 business-owned tables), `rowsecurity`, `relforcerowsecurity`, row counts, and orphan FK checks pass.
+3. Spin up an **isolated** staging PostgreSQL / Supabase instance matching production (`001`–`018`, `20261223130829`, `20261224142616`, `019`, `020`, and the already-applied `20261224105322` security state). Then apply `20261226000400`, `20261227000100`, and `20261227000200` in order. Do **not** apply archived `20261226000100`–`20261226000300` or the archived `20261224105322` hotfix.
+4. Run `scripts/restore_verify.sh` against the isolated DB and confirm all **64 business-scope public tables** (`businesses` + 63 business-owned tables; global `currencies` is separate), `rowsecurity`, `relforcerowsecurity`, the `ensure_rls` event trigger, the corrected `businesses_select` policy, row counts, and orphan FK checks pass.
 5. Restore private Storage into the staging project and re-verify every DB asset reference.
 6. Provision a test Owner user and one restricted role user, map memberships, sign in, and confirm invoices, payments, daily expenses, projects/milestones, branding assets, PDFs, and RBAC restrictions work properly.
 7. Record the drill date, dump checksum, restored row counts, recovery duration, and issues found — then tear down the temporary staging database.
