@@ -19,13 +19,13 @@
 | `20261226000400_prod_019_020_compatibility_and_remediation.sql` | **Intended next forward-only migration (NOT yet applied)** | Bridges `019`/`020` to the current application without parallel tables or destructive DDL. |
 | `20261227000100_restore_rls_auto_enable_event_trigger.sql` | **Intended follow-up migration (NOT yet applied)** | Recreates/verifies the existing `ensure_rls` event trigger and revokes API-role execution; safe for both fresh installs and production. |
 | `20261227000200_fix_businesses_select_policy.sql` | **Intended security correction (NOT yet applied)** | Removes the creator fallback entirely; active membership is now the sole authority for reading a business row. Tests cover active, suspended, and non-member creators. |
-| `20261227000300_restore_tenant_storage_policies.sql` | **Intended recovery hardening (NOT yet applied)** | Reasserts RPC-only writes on all 11 extended ledger/inventory tables and recreates the four tenant-isolated Storage object policies after a public-schema restore. |
+| `20261227000300_restore_tenant_storage_policies.sql` | **Intended recovery hardening (NOT yet applied)** | Reasserts RPC-only writes on all 11 extended ledger/inventory tables and recreates the four tenant-isolated Storage object policies after a public-schema restore. |\n| `20261227000400_optimize_rls_auth_initplans.sql` | **Intended performance correction (NOT yet applied)** | Wraps auth.uid/auth.jwt calls in statement-level subqueries for the remaining RLS policies flagged by the performance advisor. |
 | `20261226000100_phase1_restore_guards_and_customer_adjustments.sql` | **DO NOT APPLY to this production database** | Superseded historical file with incompatible schema assumptions. |
 | `20261226000200_phase2_warehouses_inventory_and_vendor_returns.sql` | **DO NOT APPLY to this production database** | Superseded historical file with parallel non-canonical vendor-return table / incompatible columns. |
 | `20261226000300_phase3_cash_bank_and_reconciliation.sql` | **DO NOT APPLY to this production database** | Superseded historical file creating parallel reconciliation tables. |
 
 > **CRITICAL SUPABASE CLI SAFETY WARNING**
-> Do **not** run a blind `npx supabase@latest db push --remote` against this production database (or a staging clone of it). The superseded `20261226000100`–`20261226000300` files are archived under `supabase/migrations_archive/` and must stay out of `supabase/migrations/`. They **must NOT be applied** to any database. The intended forward-only release sequence is `20261226000400` followed by `20261227000100` and `20261227000200` and `20261227000300`.
+> Do **not** run a blind `npx supabase@latest db push --remote` against this production database (or a staging clone of it). The superseded `20261226000100`–`20261226000300` files are archived under `supabase/migrations_archive/` and must stay out of `supabase/migrations/`. They **must NOT be applied** to any database. The intended forward-only release sequence is `20261226000400` followed by `20261227000100` and `20261227000200` and `20261227000300` and `20261227000400`.
 
 ---
 
@@ -96,7 +96,7 @@ Perform these steps in order. No production migration or deployment is authorize
 3. **Rehearse in an Isolated Staging Database Matching Production**
    - Restore the production snapshot into isolated staging. Never point `RESTORE_DB_URL` at production.
    - Confirm staging has the same 019/020 schema and production migration history.
-   - Apply `20261226000400_prod_019_020_compatibility_and_remediation.sql`, then `20261227000100_restore_rls_auto_enable_event_trigger.sql`, then `20261227000200_fix_businesses_select_policy.sql`, then `20261227000300_restore_tenant_storage_policies.sql`.
+   - Apply `20261226000400_prod_019_020_compatibility_and_remediation.sql`, then `20261227000100_restore_rls_auto_enable_event_trigger.sql`, then `20261227000200_fix_businesses_select_policy.sql`, then `20261227000300_restore_tenant_storage_policies.sql`, then `20261227000400_optimize_rls_auth_initplans.sql`.
    - Do not apply archived migrations `20261226000100`–`00300` or the archived production-only `20261224105322` hotfix.
    - Run `./scripts/restore_verify.sh`; verify all 64 business-scope tables, RLS/FORCE RLS, the `ensure_rls` event trigger, function ACLs, row counts, and orphan-FK checks.
    - Execute SQL/RPC accounting, inventory, Cash & Bank, RLS, tenant-isolation, RBAC, and authenticated backup-export tests.
@@ -114,7 +114,7 @@ Perform these steps in order. No production migration or deployment is authorize
 
 6. **Production Rollout — Explicit Approval Required**
    - Take and verify a final fresh backup.
-   - Apply only migrations `20261226000400`, `20261227000100`, `20261227000200`, and `20261227000300` in order after confirming staging results. Never run a blind `supabase db push --remote`.
+   - Apply only migrations `20261226000400`, `20261227000100`, `20261227000200`, `20261227000300`, and `20261227000400` in order after confirming staging results. Never run a blind `supabase db push --remote`.
    - Deploy the application and smoke-test `GET /api/health`, Live sign-in, financial workflows, PDF export, and backup export.
    - Keep `returns_warehouse` and `cash_bank` disabled per tenant until each business is ready to enable them.
 

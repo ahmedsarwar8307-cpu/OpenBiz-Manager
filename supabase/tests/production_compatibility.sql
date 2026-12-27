@@ -3,7 +3,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(24);
+SELECT plan(25);
 
 SELECT ok(to_regclass('public.stock_dispatches') IS NOT NULL,
   '00400 creates stock_dispatches');
@@ -140,6 +140,29 @@ SELECT ok(
         '(auth\\.uid|auth_has_business_access|auth_has_business_role|auth_has_permission|auth_is_module_enabled)'
   ),
   'authenticated-callable SECURITY DEFINER functions contain an auth or business-access guard');
+
+SELECT ok(
+  position('SELECT auth.uid()' IN
+    (SELECT with_check FROM pg_policies WHERE schemaname='public' AND tablename='businesses' AND policyname='businesses_insert')) > 0
+  AND position('SELECT auth.jwt()' IN
+    (SELECT qual FROM pg_policies WHERE schemaname='public' AND tablename='business_invitations' AND policyname='business_invitations_select')) > 0
+  AND position('SELECT auth.uid()' IN
+    (SELECT qual FROM pg_policies WHERE schemaname='public' AND tablename='notifications' AND policyname='notifications_select')) > 0
+  AND position('SELECT auth.uid()' IN
+    (SELECT qual FROM pg_policies WHERE schemaname='public' AND tablename='notifications' AND policyname='notifications_update')) > 0
+  AND position('SELECT auth.uid()' IN
+    (SELECT with_check FROM pg_policies WHERE schemaname='public' AND tablename='notifications' AND policyname='notifications_update')) > 0
+  AND position('SELECT auth.uid()' IN
+    (SELECT qual FROM pg_policies WHERE schemaname='public' AND tablename='saved_filters' AND policyname='saved_filters_delete')) > 0
+  AND position('SELECT auth.uid()' IN
+    (SELECT with_check FROM pg_policies WHERE schemaname='public' AND tablename='saved_filters' AND policyname='saved_filters_insert')) > 0
+  AND position('SELECT auth.uid()' IN
+    (SELECT qual FROM pg_policies WHERE schemaname='public' AND tablename='saved_filters' AND policyname='saved_filters_select')) > 0
+  AND position('SELECT auth.uid()' IN
+    (SELECT qual FROM pg_policies WHERE schemaname='public' AND tablename='saved_filters' AND policyname='saved_filters_update')) > 0
+  AND position('SELECT auth.uid()' IN
+    (SELECT with_check FROM pg_policies WHERE schemaname='public' AND tablename='saved_filters' AND policyname='saved_filters_update')) > 0,
+  'RLS policies wrap auth.uid/auth.jwt calls in statement-level subqueries');
 
 -- Tenant-isolation smoke test using the same JWT claim mechanism as Supabase Auth.
 INSERT INTO public.businesses

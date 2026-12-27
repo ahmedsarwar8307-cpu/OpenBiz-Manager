@@ -18,7 +18,7 @@ For the existing production 019/020 schema, use the canonical forward-only compa
 
 - `20261224105322_revoke_public_rls_auto_enable.sql`
 
-This hotfix was already applied in production, but it assumes the custom `public.rls_auto_enable()` event-trigger function exists. That function/event trigger was not included in the original tracked migrations, so the hotfix fails on a clean database. Its security effect and the event-trigger setup are now reproducibly handled by:
+The original hotfix source assumed the custom `public.rls_auto_enable()` event-trigger function already existed. The safe conditional source is now restored at the same version in `supabase/migrations/20261224105322_revoke_public_rls_auto_enable.sql` (it no-ops on a clean install before the function exists). The original non-conditional source is retained here for history. The event-trigger setup is reproducibly handled by:
 
 - `supabase/migrations/20261227000100_restore_rls_auto_enable_event_trigger.sql`
 
@@ -26,4 +26,4 @@ Do not reapply the archived hotfix to a clean database.
 
 ## Canonical production history restored
 
-The executable migration directory now contains the timestamped source for production migrations 019 and 020, plus the reconstructed 20261223142616 authenticated-table grant migration based on the verified production privilege snapshot. The new RLS event-trigger migration restores the same production guard for fresh installs and safely verifies the existing production trigger.
+The executable migration directory now contains the timestamped source for production migrations 019 and 020, the reconstructed 20261223142616 authenticated-table grant migration based on the verified production privilege snapshot, and forward-only security/performance corrections 00400–00800. The RLS event-trigger migration restores the production guard for fresh installs and safely verifies the existing production trigger.

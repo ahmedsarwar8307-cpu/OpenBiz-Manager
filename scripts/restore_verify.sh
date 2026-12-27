@@ -91,6 +91,9 @@ psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrat
 echo "Recreating tenant-isolated Storage policies..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261227000300_restore_tenant_storage_policies.sql"
 
+echo "Optimizing RLS auth initplans..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261227000400_optimize_rls_auth_initplans.sql"
+
 echo "Checking core 53 tables (001–018) and extended 11 tables (019/020 + 20261226000400) with RLS & FORCE RLS..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
 DO $$
@@ -412,6 +415,20 @@ BEGIN
   IF (SELECT count(*) FROM storage.buckets
       WHERE id IN ('business-assets','document-pdfs','expense-receipts')) <> 3 THEN
     RAISE EXCEPTION 'Expected all three private Storage buckets after restore.';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_policies
+    WHERE schemaname='public' AND tablename='businesses'
+      AND policyname='businesses_insert'
+      AND position('SELECT auth.uid()' IN with_check) > 0
+  ) OR NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_policies
+    WHERE schemaname='public' AND tablename='business_invitations'
+      AND policyname='business_invitations_select'
+      AND position('SELECT auth.jwt()' IN qual) > 0
+  ) THEN
+    RAISE EXCEPTION 'RLS auth helper calls are not initplan-optimized after restore.';
   END IF;
 END $block$;
 SQL

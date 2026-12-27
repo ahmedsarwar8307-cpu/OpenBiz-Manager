@@ -541,7 +541,8 @@ describe('OpenBiz Manager — Six-Phase Production Readiness Acceptance Suite', 
       const m005 = fs.readFileSync(path.join(migDir, '20261227000100_restore_rls_auto_enable_event_trigger.sql'), 'utf8');
       const mPolicy = fs.readFileSync(path.join(migDir, '20261227000200_fix_businesses_select_policy.sql'), 'utf8');
       const mStorage = fs.readFileSync(path.join(migDir, '20261227000300_restore_tenant_storage_policies.sql'), 'utf8');
-      const allSql = `${mGrant}\n${m19}\n${m20}\n${m004}\n${m005}\n${mPolicy}\n${mStorage}`;
+      const mRls = fs.readFileSync(path.join(migDir, '20261227000400_optimize_rls_auth_initplans.sql'), 'utf8');
+      const allSql = `${mGrant}\n${m19}\n${m20}\n${m004}\n${m005}\n${mPolicy}\n${mStorage}\n${mRls}`;
 
       // Canonical 019/020 schema is used; no parallel table families.
       expect(m19).toContain('cash_bank_accounts');
@@ -571,6 +572,8 @@ describe('OpenBiz Manager — Six-Phase Production Readiness Acceptance Suite', 
       expect(mStorage).toContain('CREATE POLICY tenant_storage_update ON storage.objects');
       expect(mStorage).toContain('CREATE POLICY tenant_storage_delete ON storage.objects');
       expect(mStorage).toContain('REVOKE INSERT, UPDATE, DELETE ON TABLE');
+      expect(mRls).toContain('(SELECT auth.uid())');
+      expect(mRls).toContain('(SELECT auth.jwt())');
 
       // Financial and SECURITY DEFINER invariants across the canonical chain.
       expect(allSql).not.toMatch(/\b(FLOAT|REAL|DOUBLE PRECISION)\b/i);
