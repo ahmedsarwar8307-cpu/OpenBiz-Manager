@@ -359,6 +359,15 @@ psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
 DO $block$
 BEGIN
   IF NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_extension e
+    JOIN pg_catalog.pg_namespace n ON n.oid=e.extnamespace
+    WHERE e.extname='pg_trgm' AND n.nspname='public'
+  ) THEN
+    RAISE EXCEPTION 'The pg_trgm extension in public was not preserved during restore.';
+  END IF;
+
+  IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_event_trigger
     WHERE evtname = 'ensure_rls'
       AND evtfoid = 'public.rls_auto_enable()'::REGPROCEDURE
