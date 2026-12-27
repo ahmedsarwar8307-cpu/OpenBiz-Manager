@@ -45,6 +45,25 @@ fi
 echo "Checking archive catalog readability..."
 pg_restore --list "$DUMP_FILE" >/dev/null
 
+echo "Temporarily disabling the known ensure_rls event trigger before --clean restore..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DO $
+DECLARE
+  existing_function OID;
+BEGIN
+  SELECT evtfoid INTO existing_function
+  FROM pg_catalog.pg_event_trigger
+  WHERE evtname = 'ensure_rls';
+
+  IF FOUND THEN
+    IF existing_function <> ('public.rls_auto_enable()'::REGPROCEDURE)::OID THEN
+      RAISE EXCEPTION 'Refusing to drop unexpected ensure_rls event trigger function.';
+    END IF;
+    EXECUTE 'DROP EVENT TRIGGER ensure_rls';
+  END IF;
+END $;
+SQL
+
 echo "Restoring dump into target verification database..."
 pg_restore \
   --clean \
@@ -54,6 +73,9 @@ pg_restore \
   --exit-on-error \
   --dbname="$RESTORE_DB_URL" \
   "$DUMP_FILE"
+
+echo "Recreating/verifying the RLS auto-enable event trigger..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261227000100_restore_rls_auto_enable_event_trigger.sql"
 
 echo "Checking core 53 tables (001–018) and extended 11 tables (019/020 + 20261226000400) with RLS & FORCE RLS..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
