@@ -534,10 +534,12 @@ describe('OpenBiz Manager — Six-Phase Production Readiness Acceptance Suite', 
 
     it('passes static security invariants across the canonical production 019/020 + 00400 migrations', () => {
       const migDir = path.resolve(process.cwd(), 'supabase/migrations');
+      const mGrant = fs.readFileSync(path.join(migDir, '20261224142616_grant_authenticated_table_access.sql'), 'utf8');
       const m19 = fs.readFileSync(path.join(migDir, '20261224144252_019_cash_bank_ledger.sql'), 'utf8');
       const m20 = fs.readFileSync(path.join(migDir, '20261224144300_020_returns_warehouse_cash_bank_integration.sql'), 'utf8');
       const m004 = fs.readFileSync(path.join(migDir, '20261226000400_prod_019_020_compatibility_and_remediation.sql'), 'utf8');
-      const allSql = `${m19}\n${m20}\n${m004}`;
+      const m005 = fs.readFileSync(path.join(migDir, '20261227000100_restore_rls_auto_enable_event_trigger.sql'), 'utf8');
+      const allSql = `${mGrant}\n${m19}\n${m20}\n${m004}\n${m005}`;
 
       // Canonical 019/020 schema is used; no parallel table families.
       expect(m19).toContain('cash_bank_accounts');
@@ -553,11 +555,17 @@ describe('OpenBiz Manager — Six-Phase Production Readiness Acceptance Suite', 
       expect(m004).toContain('credit_note_id');
       expect(m004).toContain('total_amount');
       expect(m004).toContain('security_invoker = true');
+      expect(mGrant).toContain('GRANT SELECT, INSERT, UPDATE, DELETE');
+      expect(mGrant).toContain("c.relname <> 'currencies'");
+      expect(m005).toContain('CREATE OR REPLACE FUNCTION public.rls_auto_enable()');
+      expect(m005).toContain("SET search_path TO 'pg_catalog'");
+      expect(m005).toContain('CREATE EVENT TRIGGER ensure_rls');
+      expect(m005).toContain('REVOKE ALL ON FUNCTION public.rls_auto_enable()');
 
       // Financial and SECURITY DEFINER invariants across the canonical chain.
       expect(allSql).not.toMatch(/\b(FLOAT|REAL|DOUBLE PRECISION)\b/i);
       const secDefCount = (allSql.match(/SECURITY DEFINER/gi) || []).length;
-      const searchPathCount = (allSql.match(/SET search_path = ''/gi) || []).length;
+      const searchPathCount = (allSql.match(/SET search_path = ''|SET search_path TO 'pg_catalog'/gi) || []).length;
       expect(secDefCount).toBeGreaterThanOrEqual(15);
       expect(searchPathCount).toBeGreaterThanOrEqual(secDefCount);
       expect(allSql).toContain('REVOKE ALL ON FUNCTION');
