@@ -91,9 +91,19 @@ SELECT is(
   53,
   'authenticated has direct write grants only on the 53 core tables');
 SELECT ok(
-  NOT has_table_privilege('authenticated','public.stock_dispatches','INSERT')
-  AND NOT has_table_privilege('authenticated','public.stock_dispatch_items','INSERT'),
-  'extended stock-dispatch writes are RPC-only');
+  NOT EXISTS (
+    SELECT 1
+    FROM (VALUES
+      ('cash_bank_accounts'), ('cash_bank_movements'), ('cash_bank_source_links'),
+      ('cash_bank_reconciliations'), ('cash_bank_reconciliation_items'),
+      ('warehouses'), ('inventory_movements'), ('vendor_return_cases'),
+      ('customer_order_adjustments'), ('stock_dispatches'), ('stock_dispatch_items')
+    ) AS extended(table_name)
+    WHERE has_table_privilege('authenticated', format('public.%I', table_name), 'INSERT')
+       OR has_table_privilege('authenticated', format('public.%I', table_name), 'UPDATE')
+       OR has_table_privilege('authenticated', format('public.%I', table_name), 'DELETE')
+  ),
+  'all extended 019/020/00400 tables remain RPC-write-only');
 
 SELECT ok(
   position('bm.business_id = businesses.id' IN
