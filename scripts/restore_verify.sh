@@ -64,6 +64,14 @@ BEGIN
 END $block$;
 SQL
 
+echo "Temporarily removing tenant Storage policies before public-schema restore..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DROP POLICY IF EXISTS tenant_storage_select ON storage.objects;
+DROP POLICY IF EXISTS tenant_storage_insert ON storage.objects;
+DROP POLICY IF EXISTS tenant_storage_update ON storage.objects;
+DROP POLICY IF EXISTS tenant_storage_delete ON storage.objects;
+SQL
+
 echo "Restoring dump into target verification database..."
 pg_restore \
   --clean \
@@ -78,6 +86,8 @@ echo "Recreating/verifying the RLS auto-enable event trigger..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261227000100_restore_rls_auto_enable_event_trigger.sql"
 echo "Reapplying the corrected business tenant SELECT policy..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261227000200_fix_businesses_select_policy.sql"
+echo "Recreating tenant-isolated Storage policies..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261227000300_restore_tenant_storage_policies.sql"
 
 echo "Checking core 53 tables (001–018) and extended 11 tables (019/020 + 20261226000400) with RLS & FORCE RLS..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
@@ -367,6 +377,17 @@ BEGIN
       AND position('bm.business_id = businesses.id' IN qual) > 0
   ) THEN
     RAISE EXCEPTION 'businesses_select policy is missing the corrected outer-row correlation.';
+  END IF;
+
+  IF (SELECT count(*) FROM pg_catalog.pg_policies
+      WHERE schemaname='storage' AND tablename='objects'
+        AND policyname IN ('tenant_storage_select','tenant_storage_insert','tenant_storage_update','tenant_storage_delete')) <> 4 THEN
+    RAISE EXCEPTION 'Expected all four tenant Storage policies after restore.';
+  END IF;
+
+  IF (SELECT count(*) FROM storage.buckets
+      WHERE id IN ('business-assets','document-pdfs','expense-receipts')) <> 3 THEN
+    RAISE EXCEPTION 'Expected all three private Storage buckets after restore.';
   END IF;
 END $block$;
 SQL
