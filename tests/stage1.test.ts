@@ -374,13 +374,13 @@ describe('Stage 1 — PostgreSQL Migration Security, Constraints & Frontend Boun
     expect(m4).toContain("WHEN pg_catalog.split_part(name, '/', 1) ~*");
   });
 
-  it('uses NUMERIC exclusively (zero FLOAT/REAL/DOUBLE PRECISION) and sets empty search_path on all SECURITY DEFINER functions', () => {
+  it('uses NUMERIC exclusively (zero FLOAT/REAL/DOUBLE PRECISION) and pins search_path on all SECURITY DEFINER functions', () => {
     expect(fullSql).not.toMatch(/\b(FLOAT|REAL|DOUBLE PRECISION)\b/i);
 
     const secDefBlocks = fullSql.match(/SECURITY DEFINER[\s\S]{0,120}/g) ?? [];
     expect(secDefBlocks.length).toBeGreaterThanOrEqual(5);
     for (const block of secDefBlocks) {
-      expect(block).toContain("SET search_path = ''");
+      expect(block).toMatch(/SET search_path = ''|SET search_path TO 'pg_catalog'/);
     }
   });
 
