@@ -58,9 +58,14 @@ Apply the full forward-only migration sequence cleanly (never edit existing migr
 18. `018_daily_expense_registers.sql`
 
 ```bash
-supabase link --project-ref <target-project-ref>
-supabase db push
+# Read-only inspection only. Do NOT run a blind `supabase db push --remote` against production
+# (or a staging clone of production) while superseded files 20261226000100–20261226000300
+# remain in supabase/migrations/. See docs/DATABASE_MIGRATIONS.md and docs/PRODUCTION_READINESS.md.
+npx supabase@latest link --project-ref <target-project-ref>
+npx supabase@latest migration list --remote
 ```
+
+For existing production clones where `001`–`018`, `20261223130829`, `019_cash_bank_ledger.sql`, `020_returns_warehouse_cash_bank_integration.sql`, and `20261224105322_revoke_public_rls_auto_enable` are already applied, apply **only** `20261226000400_prod_019_020_compatibility_and_remediation.sql` explicitly on the isolated staging target — never apply `20261226000100`–`20261226000300`.
 
 *(Migration `004` automatically provisions the three private buckets: `business-assets`, `document-pdfs`, and `expense-receipts` with RLS policies scoped by `{business_id}/...`.)*
 
@@ -207,7 +212,7 @@ Demo Mode stores all workspaces locally in browser IndexedDB (`openbiz_demo_db`)
   - Refuses tampered files, broken foreign keys, missing datasets, or Live-mode backups.
   - Appends a `restore_business_backup` audit log entry.
   - Exports and restores the 8 extended Phase 1–3 datasets (`customerOrderAdjustments`, `warehouses`, `inventoryMovements`, `stockDispatches`, `vendorReturns`, `cashBankAccounts`, `cashBankMovements`, `bankReconciliations`) via `PHASE1_EXTENDED_BACKUP_DATASETS` while remaining backward compatible with legacy `openbiz-backup-v1` bundles (`ALL_V1_BACKUP_DATASETS` unchanged for existing Live 52-table export compatibility; missing optional arrays hydrate cleanly to `[]`).
-  - **Live Mode Note**: `server/backupExport.ts` currently exports the 52 core `ALL_V1_BACKUP_DATASETS` tables. Use `scripts/backup_db.sh` (`pg_dump --schema=public`) for full Live backup of the 10 additional Phase 1–3 tables (`customer_order_adjustments`, `warehouses`, `inventory_movements`, `stock_dispatches`, `stock_dispatch_items`, `vendor_returns`, `cash_bank_accounts`, `cash_bank_movements`, `bank_reconciliation_sessions`, `bank_statement_lines`).
+  - **Live Mode Note**: `server.ts` invokes `exportLiveBusinessBackup(..., { includeExtendedTables: true })`, exporting all **63 business-owned tables** (`52` core `001`–`018` tables + `11` extended tables from `019`/`020` and `20261226000400`: `cash_bank_accounts`, `cash_bank_movements`, `cash_bank_source_links`, `cash_bank_reconciliations`, `cash_bank_reconciliation_items`, `warehouses`, `inventory_movements`, `customer_order_adjustments`, `vendor_return_cases`, `stock_dispatches`, `stock_dispatch_items`). Still use `scripts/backup_db.sh` (`pg_dump --schema=public`) as the authoritative single-snapshot Live database backup covering all **64 public tables**.
 
 ---
 
@@ -239,8 +244,8 @@ Demo Mode stores all workspaces locally in browser IndexedDB (`openbiz_demo_db`)
 Run quarterly (or before any major release):
 1. Take a fresh DB dump (`scripts/backup_db.sh`), private Storage archive (`scripts/backup_storage.mjs --mode=backup`), and one in-app JSON backup.
 2. Verify offline checksums (`sha256sum -c` and `scripts/backup_storage.mjs --mode=verify --bundle=...`).
-3. Spin up an **isolated** staging PostgreSQL / Supabase instance and apply migrations `001`–`018`.
-4. Run `scripts/restore_verify.sh` against the isolated DB and confirm all 53 tables, RLS flags, row counts, and orphan FK checks pass.
+3. Spin up an **isolated** staging PostgreSQL / Supabase instance matching production (`001`–`018`, `20261223130829`, `019`, `020`, `20261224105322`), then apply **only** `20261226000400_prod_019_020_compatibility_and_remediation.sql` (do **not** apply `20261226000100`–`20261226000300`).
+4. Run `scripts/restore_verify.sh` against the isolated DB and confirm all **64 public tables** (`businesses` + 63 business-owned tables), `rowsecurity`, `relforcerowsecurity`, row counts, and orphan FK checks pass.
 5. Restore private Storage into the staging project and re-verify every DB asset reference.
 6. Provision a test Owner user and one restricted role user, map memberships, sign in, and confirm invoices, payments, daily expenses, projects/milestones, branding assets, PDFs, and RBAC restrictions work properly.
 7. Record the drill date, dump checksum, restored row counts, recovery duration, and issues found — then tear down the temporary staging database.

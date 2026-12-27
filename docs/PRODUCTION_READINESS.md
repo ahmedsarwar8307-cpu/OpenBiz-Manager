@@ -1,62 +1,99 @@
-# OpenBiz Manager — Production Readiness & Six-Phase Completion Guide
+# OpenBiz Manager — Production Readiness & Release-Safety Status
 
-## 1. Preserved Original Baseline & GitHub Cleanup
-
-- **Original pre-Phase-1 `main` commit preserved**: `0dbd7bb554595ac1ced9f0089ca5b6827067de47` (Stages 1–6, PRs #1–#5 merged, Electron Windows desktop shell, migrations `001`–`018` + `20261223130829_fix_invoice_cancellation_trim.sql`, and Cloud Run ESM import fix `src/lib/backup.ts` -> `./rbac.ts`).
-- **Discrepancy previously observed on GitHub**: `default_branch` on `ahmedsarwar8307-cpu/OpenBiz-Manager` was set to `aistudio/workspace-sync` (`688db57a29b2e5a6647d534b9db6227173e0b621`), and unmerged PRs #6–#9 contained incomplete/discarded Phase 1 work (`019`/`020`/`021`).
-- **No direct Git/GitHub write access exists inside this sandbox**, so apply the following manual cleanup steps once you push this workspace to `main`:
-  1. On GitHub → **Settings → General → Default branch**, switch the default branch back to `main`.
-  2. Close unmerged superseded PRs without merging them:
-     - PR #6 (`workstreams/live-audit-returns-cashbank-web`)
-     - PR #7 (`fix/runtime-validation-returns-cashbank`)
-     - PR #8 (`implementation/returns-warehouse-cashbank-reconciliation`)
-     - PR #9 (`phase1-business-workflows`)
-  3. Optionally delete the obsolete branches (`aistudio/workspace-sync`, `aistudio/phase1-completion`, and PR #6–#9 branches) only after confirming you no longer need their history. **Never force-push `main`.**
+> **Release Verdict: NOT Ready for Production Deployment Yet**
+> Automated TypeScript, ESLint, Vite build, shell-syntax, and Vitest suites pass inside this repository, and the compatibility migration `20261226000400_prod_019_020_compatibility_and_remediation.sql` is prepared. **Real PostgreSQL execution tests, migration-history confirmation for `021`, and a full `pg_dump`/`pg_restore` + Storage/Auth recovery rehearsal remain outstanding.** Do not apply migrations to production or deploy to production until every item in Section 6 is completed.
 
 ---
 
-## 2. Six-Phase Implementation Summary
+## 1. Actual Production Database State (Source of Truth)
 
-| Phase | Scope | Key Files |
+| Item | Status on Production Database | Notes |
 |---|---|---|
-| **Phase 1** | Forward-only restoration of `rpc_cancel_invoice` payment/credit-note/adjustment guard, `pg_catalog.btrim` fix in `rpc_create_business`, and `customer_order_adjustments` | `supabase/migrations/20261226000100_*.sql`, `src/data/demoStore.ts`, `src/data/repository.ts` |
-| **Phase 2** | Warehouses, immutable weighted-average inventory movements, explicit stock dispatches & COGS (**invoices never auto-deduct stock**), strictly separated vendor returns (`accepted` reduces payable, zero stock added; `refused` leaves payable unchanged, receives stock into warehouse) | `supabase/migrations/20261226000200_*.sql`, `src/lib/phase1Math.ts`, `src/lib/salesMath.ts`, `src/views/ReturnsWarehouseView.tsx`, `src/views/ReportsView.tsx` |
-| **Phase 3** | Integrated Cash & Bank accounts, immutable source-linked movements (reads **`expenses.total_amount`**), same-currency paired transfers, void synchronization (blocks manual void while linked source transaction is active), bank statement reconciliation | `supabase/migrations/20261226000300_*.sql`, `src/components/CashAccountSelect.tsx`, `src/views/CashBankView.tsx`, `PaymentsView.tsx`, `PurchasesView.tsx`, `ExpensesView.tsx` |
-| **Phase 4** | Demo IndexedDB parity (`returns_warehouse` and `cash_bank` enabled in Demo; `defaultEnabled: false` in Live), 8 extended Demo backup/restore datasets, navigation wiring, Reports Inventory Valuation & COGS KPIs, Electron logging newline fix | `src/types/openbiz.ts`, `src/lib/backup.ts`, `src/components/AppShell.tsx`, `src/App.tsx`, `desktop/main.cjs` |
-| **Phase 5** | RBAC permissions (`inventory.write`, `cash_bank.write`) across all 6 roles, static SQL security verification (forced RLS, `SET search_path = ''`, explicit `REVOKE`/`GRANT`, zero `FLOAT`/`REAL`), updated documentation | `src/lib/rbac.ts`, `docs/DATABASE_MIGRATIONS.md`, `BACKUP_AND_RECOVERY.md`, `docs/PRODUCTION_READINESS.md` |
-| **Phase 6** | Comprehensive Vitest acceptance suite, Playwright E2E workflows, `npm run check`, production `server.ts` probe, `npm audit`, `compile_applet`, `lint_applet` | `tests/phase1_production_readiness.test.ts`, `tests/e2e/phase1_workflows.e2e.ts` |
+| Baseline migrations `001`–`018` + `20261223130829_fix_invoice_cancellation_trim.sql` | **Applied** (pre-remediation baseline commit `0dbd7bb554595ac1ced9f0089ca5b6827067de47`) | `20261223130829` accidentally dropped payment/credit-note guards from `rpc_cancel_invoice`; restored forward-only in `20261226000400`. |
+| `019_cash_bank_ledger.sql` | **Already applied** | Owns `cash_bank_accounts`, `cash_bank_movements`, `cash_bank_source_links`, `cash_bank_reconciliations`, `cash_bank_reconciliation_items`. |
+| `020_returns_warehouse_cash_bank_integration.sql` | **Already applied** | Owns `warehouses`, `inventory_movements`, `customer_order_adjustments`, `vendor_return_cases`, and 15-column `v_purchase_bill_balances`. |
+| `20261224105322_revoke_public_rls_auto_enable` | **Already applied** | `20261226000400` repeats the revoke safely behind `pg_catalog.to_regprocedure('public.rls_auto_enable()') IS NOT NULL`. |
+| `021_fix_expense_cash_bank_source_link.sql` | **Unconfirmed — verify read-only** | Confirm via `supabase_migrations.schema_migrations` before staging/prod rollout. `20261226000400` reconciles `rpc_link_cash_bank_source` (`expenses.total_amount`) idempotently either way. |
+| `20261226000400_prod_019_020_compatibility_and_remediation.sql` | **Intended next forward-only migration (NOT yet applied)** | Bridges `019`/`020` to the current application without parallel tables or destructive DDL. |
+| `20261226000100_phase1_restore_guards_and_customer_adjustments.sql` | **DO NOT APPLY to this production database** | Superseded historical file with incompatible schema assumptions. |
+| `20261226000200_phase2_warehouses_inventory_and_vendor_returns.sql` | **DO NOT APPLY to this production database** | Superseded historical file with parallel non-canonical vendor-return table / incompatible columns. |
+| `20261226000300_phase3_cash_bank_and_reconciliation.sql` | **DO NOT APPLY to this production database** | Superseded historical file creating parallel reconciliation tables. |
+
+> **CRITICAL SUPABASE CLI SAFETY WARNING**
+> Do **not** run a blind `npx supabase@latest db push --remote` against this production database (or a staging clone of it) while `20261226000100`–`20261226000300` remain in `supabase/migrations/`. Those three files are retained only for historical reference and existing static tests, and **must NOT be applied** to any database that already has `019` and `020` installed. Only `20261226000400_prod_019_020_compatibility_and_remediation.sql` is intended to be applied forward-only.
 
 ---
 
-## 3. Weighted-Average Costing & Return Accounting Rules
+## 2. Implemented Remediation Summary
 
-1. **Per-warehouse, per-product weighted-average cost (`unit_cost`)** computed immutably across chronological active `inventory_movements`:
-   - Stock-in (`opening_stock`, `purchase_receipt`, `transfer_in`, `adjustment_in`, `vendor_return_refused_receipt`): `new_avg = (prev_qty * prev_avg + in_qty * in_unit_cost) / (prev_qty + in_qty)`.
-   - Stock-out (`dispatch`, `transfer_out`, `adjustment_out`): valued at current `prev_avg` (or explicit cost when reversed); rejects any movement that would drive warehouse stock negative.
-   - Reversals insert compensating immutable rows rather than deleting or mutating history.
-2. **Invoices never auto-deduct inventory.** Revenue and COGS remain cleanly separated: COGS is recognized only on explicit `stock_dispatches` (and reversed via `rpc_reverse_stock_dispatch`).
-3. **Vendor returns are strictly separated**:
-   - `accepted`: reduces vendor bill balance payable in `v_purchase_bill_balances` and `derivePurchaseBillBalance()`; **must not** reference a warehouse or create stock.
-   - `refused`: leaves vendor payable unchanged; **must** receive returned goods into a warehouse (stock-in movement linked via `inventory_movement_id`).
+| Area | Scope | Key Files |
+|---|---|---|
+| **Compatibility Migration** | Forward-only bridge for `019`/`020` + `20261224105322`: adds `customer_order_adjustments.credit_note_id` (composite FK), restores `rpc_cancel_invoice` guards (payments, credit notes, posted adjustments), fixes `rpc_create_business` (`pg_catalog.btrim`, keeps `007` template seeding), appends `adjustment_applied` as col 16 of `v_invoice_balances`, preserves 15-column `v_purchase_bill_balances` with `security_invoker = true`, reconciles `rpc_link_cash_bank_source` (`expenses.total_amount`), adds `stock_dispatches`, `stock_dispatch_items`, `v_cash_bank_account_balances`, `v_warehouse_stock_balances`, `v_sales_cogs_summary`, `rpc_create_stock_dispatch` (`public.next_document_number`), `rpc_void_stock_dispatch`. | `supabase/migrations/20261226000400_prod_019_020_compatibility_and_remediation.sql` |
+| **Customer Adjustment Accounting** | Standalone recorded adjustments (`credit_note_id IS NULL`) reduce derived `balanceDue` via `adjustmentApplied` in Demo and `adjustment_applied` in SQL `v_invoice_balances` without double-counting credit-note-backed adjustments or inflating `creditApplied`. | `src/types/openbiz.ts`, `src/lib/salesMath.ts`, `src/data/demoStore.ts`, `src/data/repository.ts` |
+| **Live Repository Alignment** | All Live methods aligned to canonical `019`/`020`/`20261226000400` tables and RPCs (`rpc_link_cash_bank_source` with `'customer_refund'`, `vendor_return_cases`, `cash_bank_reconciliations`, `cash_bank_reconciliation_items`, `inventory_movements` `quantity`/`unit_cost`, `purchase_bill_items` product lookup). | `src/data/repository.ts` |
+| **63/64-Table Backup Coverage** | Live JSON export (`server.ts` passes `{ includeExtendedTables: true }`) exports all **63 business-owned tables** (52 core `001`–`018` + 11 extended `019`/`020`/`20261226000400` tables, including composite-key `cash_bank_reconciliation_items`). `scripts/restore_verify.sh` checks all **64 public tables** (`businesses` + 63 business-owned tables), `rowsecurity`, `relforcerowsecurity`, counts, and orphan FKs. | `src/lib/backup.ts`, `server/backupExport.ts`, `server.ts`, `scripts/restore_verify.sh`, `BACKUP_AND_RECOVERY.md` |
+| **Demo Parity & Modules** | `returns_warehouse`, `cash_bank`, and `salespeople` remain `defaultEnabled: false` for Live tenants; Demo workspace retains full local IndexedDB parity. | `src/types/openbiz.ts`, `src/data/demoStore.ts`, `src/views/ReturnsWarehouseView.tsx`, `src/views/CashBankView.tsx` |
+
+### Accounting & Return Rules Enforced
+1. **Per-warehouse weighted-average cost (`unit_cost`)** computed chronologically across active immutable `inventory_movements`; negative warehouse stock is rejected.
+2. **Invoices never auto-deduct stock.** COGS is recognized only on explicit `stock_dispatches` (and reversed via compensating movements/void RPCs).
+3. **Vendor returns are strictly separated**: `accepted` reduces payable in `v_purchase_bill_balances` with zero stock added; `refused` leaves payable unchanged and receives stock into a warehouse.
+4. **Known minor Live `019`/`020` API limitations** (non-blocking for staging, worth tracking): list mappers for `customer_order_adjustments` and `vendor_return_cases` default display currency fields to `'USD'`/`'1'` because `020` child rows do not store currency columns directly (parent invoice/bill currency is still read on create); `019`/`020` expose `rpc_create_*` without update RPCs for warehouses/cash-bank accounts, and `rpc_match_cash_bank_reconciliation` without an unmatch RPC when `movementId === null`.
 
 ---
 
-## 4. External Infrastructure Release Checklist (Manual — Outside Sandbox)
+## 3. Verified Automated Tests (Executed in Repository)
 
-These items cannot be executed from the AI Studio sandbox and must be run in your own environments:
+These checks run locally without connecting to Supabase or PostgreSQL:
 
-1. **Supabase Staging Dry-Run First**:
-   - Run `npx supabase@latest migration list --remote` and verify `001`–`018` and `20261223130829` are present.
-   - Run `npx supabase@latest db push --dry-run --remote`, inspect that only `20261226000100`, `20261226000200`, and `20261226000300` are queued.
-   - Push to staging, verify all 10 new tables have `rowsecurity = true` and `relforcerowsecurity = true`, and test `rpc_cancel_invoice`, `rpc_create_business`, `rpc_record_vendor_return`, `rpc_create_stock_dispatch`, `rpc_sync_source_cash_movement`, and `rpc_transfer_cash_bank` against real PostgreSQL.
-2. **Supabase Production Rollout**:
-   - Take a fresh `pg_dump` backup (`./scripts/backup_db.sh`) and Storage mirror (`node scripts/backup_storage.mjs --mode=backup`) before pushing.
-   - Apply the three timestamped migrations via `npx supabase@latest db push --remote`.
-   - Enable `returns_warehouse` and `cash_bank` modules per business inside **Settings → Modules** only when ready (both stay `defaultEnabled: false` for Live tenants by default).
-3. **Vercel / Cloud Run Deployment**:
-   - Confirm `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `APP_URL`, and `NODE_ENV=production` are configured without exposing any service-role key.
-   - Verify `GET /api/health` returns `200 OK` and test Live login, PDF download, and business backup export.
-4. **Windows Electron Desktop App**:
-   - Run `npm run desktop:dist` via GitHub Actions workflow `.github/workflows/windows-desktop.yml` (or locally on Windows) and verify clean startup, setup screen, and log rotation (`desktop/main.cjs` newline escape fix included).
-5. **Disaster Recovery Drill**:
-   - Execute `scripts/restore_verify.sh` on an isolated staging PostgreSQL database at least once before production cutover.
+- `npm test` (`vitest run`): all **17 test files** (unit, accounting, static SQL, backup/export, desktop config, and release-safety documentation guards — including `tests/production_compatibility_remediation.test.ts`).
+- `npm run lint` (`tsc --noEmit && eslint .`): strict TypeScript type-checking and ESLint across the codebase.
+- `npm run build` (`vite build`): production Vite bundle and PWA build.
+- `bash -n scripts/restore_verify.sh`: shell syntax validation only (does not execute `psql`/`pg_restore`).
+
+---
+
+## 4. Tests NOT Yet Executed Against Real PostgreSQL
+
+Because the sandbox container has no PostgreSQL client/server binaries (`psql`, `pg_dump`, `pg_restore`, `postgres`, and `docker` are absent), **none** of the following runtime database tests have been executed yet:
+
+- Applying `20261226000400_prod_019_020_compatibility_and_remediation.sql` on PostgreSQL 15+ seeded with `001`–`018`, `20261223130829`, `019`, `020`, and `20261224105322`.
+- Confirming exact column ordering and types of `v_invoice_balances` (16 columns), `v_purchase_bill_balances` (15 columns), `v_cash_bank_account_balances`, `v_warehouse_stock_balances`, and `v_sales_cogs_summary` against a live catalog.
+- Runtime execution tests of `rpc_cancel_invoice`, `rpc_create_business`, `rpc_record_customer_order_adjustment`, `rpc_void_customer_order_adjustment`, `rpc_record_vendor_return`, `rpc_void_vendor_return_case`, `rpc_create_stock_dispatch`, `rpc_void_stock_dispatch`, `rpc_link_cash_bank_source`, `rpc_transfer_cash_bank`, `rpc_create_cash_bank_reconciliation`, `rpc_match_cash_bank_reconciliation`, and `rpc_finalize_cash_bank_reconciliation`.
+- Live PostgreSQL Row Level Security (`FORCE ROW LEVEL SECURITY`), tenant-isolation, and RBAC permission tests across Owner, Admin, Accountant, Salesperson, Warehouse/Staff, and Viewer roles.
+- End-to-end Playwright browser tests (`tests/e2e/*.e2e.ts`) against a live staging Supabase project.
+
+---
+
+## 5. Backup & Restore Checks Still Outstanding
+
+- Running `./scripts/backup_db.sh` (`pg_dump --schema=public` + `.sha256` + `pg_restore --list`) against the real Supabase database.
+- Running `./scripts/restore_verify.sh` against an **isolated staging PostgreSQL database** to verify all **64 public tables**, `rowsecurity = true`, `relforcerowsecurity = true`, row counts, and orphan FK checks.
+- Running `node scripts/backup_storage.mjs --mode=backup`, `--mode=verify`, and `--mode=restore` across all three private buckets (`business-assets`, `document-pdfs`, `expense-receipts`).
+- Testing Auth recovery / `business_memberships.user_id` remapping (`pg_dump --schema=public` does **not** include `auth.users`).
+- Verifying Live `GET /api/businesses/:businessId/backup-export` returns HTTP 200 with all 63 business-owned tables against a real authenticated Owner/Admin JWT on staging.
+
+---
+
+## 6. Operations Required Before Production Deployment (Release Checklist)
+
+Perform these steps in order outside this environment:
+
+1. **Read-Only Production Preflight**: Query `supabase_migrations.schema_migrations` using the SQL in `docs/DATABASE_MIGRATIONS.md` to confirm `019`, `020`, `20261223130829`, `20261224105322`, and check whether `021_fix_expense_cash_bank_source_link.sql` is recorded. Never edit already-applied migration files.
+2. **Take Fresh Production Backups First**: Execute `./scripts/backup_db.sh ./backups` and `node scripts/backup_storage.mjs --mode=backup --dir=./backups/storage`, and verify SHA-256 checksums before any schema change.
+3. **Rehearse in an Isolated Staging Database Matching Production**:
+   - Restore the production snapshot into an isolated staging PostgreSQL/Supabase instance (never point `RESTORE_DB_URL` at production).
+   - Apply **only** `supabase/migrations/20261226000400_prod_019_020_compatibility_and_remediation.sql` explicitly (do **not** apply `20261226000100`–`20261226000300`).
+   - Run `./scripts/restore_verify.sh` and confirm all **64 public tables** have `rowsecurity = true` and `relforcerowsecurity = true`, zero orphan FKs, and expected row counts.
+   - Execute the runtime PostgreSQL RPC, view, RLS, and backup-export checks listed in Sections 4–5.
+4. **Resolve Optional Build/Release Items**:
+   - Review `npm audit --audit-level=low` advisories (previously 4 moderate dev/build-time advisories in `vite-plugin-pwa -> workbox-build -> glob/minimatch`, 0 high/critical).
+   - If distributing the Windows desktop app, run `npm run desktop:package` via `.github/workflows/windows-desktop.yml` (or locally on Windows) and verify startup/setup/logs.
+5. **Production Rollout (Only After Explicit Approval)**:
+   - Apply **only** `20261226000400_prod_019_020_compatibility_and_remediation.sql` (and record it in `supabase_migrations.schema_migrations` if executed via SQL editor rather than selective CLI migration). Never apply `20261226000100`–`20261226000300`.
+   - Deploy application runtime with `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `APP_URL`, and `NODE_ENV=production` (never expose service-role keys to the browser or `server.ts`).
+   - Smoke-check `GET /api/health`, Live sign-in, invoice cancellation guard, standalone customer adjustment balance deduction, PDF export, and in-app Live backup export.
+   - Keep `returns_warehouse` and `cash_bank` disabled per tenant in **Settings → Modules** until each business is ready to enable them.
+6. **GitHub Branch / PR Hygiene (Manual)**:
+   - Never force-push `main`.
+   - Confirm GitHub default branch is `main` and review/close any superseded unmerged PRs (#6–#9) only when no longer needed for history.

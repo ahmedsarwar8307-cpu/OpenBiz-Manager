@@ -473,3 +473,74 @@ describe('Workstream 3 — Complete 63-Table Live Backup & Restore Script Covera
     }
   });
 });
+
+describe('Release Safety & Documentation Consistency Guard', () => {
+  const readDoc = (relPath: string) => fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
+
+  it('keeps docs/PRODUCTION_READINESS.md aligned with actual prod state and separates verified vs unverified checks', () => {
+    const prodDoc = readDoc('docs/PRODUCTION_READINESS.md');
+
+    // Actual production database state
+    expect(prodDoc).toContain('019_cash_bank_ledger.sql');
+    expect(prodDoc).toContain('020_returns_warehouse_cash_bank_integration.sql');
+    expect(prodDoc).toContain('20261224105322_revoke_public_rls_auto_enable');
+    expect(prodDoc).toContain('20261226000400_prod_019_020_compatibility_and_remediation.sql');
+    expect(prodDoc).toMatch(/DO NOT APPLY.*production database/i);
+    expect(prodDoc).toContain('20261226000100');
+    expect(prodDoc).toContain('20261226000200');
+    expect(prodDoc).toContain('20261226000300');
+    expect(prodDoc).toMatch(/NOT Ready for Production Deployment Yet/i);
+    expect(prodDoc).toMatch(/blind `npx supabase@latest db push --remote`/i);
+
+    // Clear separation of verified, unverified PostgreSQL, backup/restore, and pre-deployment ops
+    expect(prodDoc).toContain('Verified Automated Tests');
+    expect(prodDoc).toContain('Tests NOT Yet Executed Against Real PostgreSQL');
+    expect(prodDoc).toContain('Backup & Restore Checks Still Outstanding');
+    expect(prodDoc).toContain('Operations Required Before Production Deployment');
+    expect(prodDoc).toContain('021_fix_expense_cash_bank_source_link.sql');
+
+    // Obsolete migration/command instructions must not return
+    expect(prodDoc).not.toMatch(/only `20261226000100`, `20261226000200`, and `20261226000300` are queued/i);
+    expect(prodDoc).not.toMatch(/Apply the three timestamped migrations/i);
+    expect(prodDoc).not.toContain('rpc_sync_source_cash_movement');
+    expect(prodDoc).not.toContain('all 10 new tables');
+    expect(prodDoc).not.toContain('desktop:dist');
+    expect(prodDoc).not.toContain('bank_reconciliation_sessions');
+    expect(prodDoc).not.toContain('bank_statement_lines');
+    expect(prodDoc).not.toMatch(/`vendor_returns`/);
+  });
+
+  it('prevents contradictory migration or backup instructions in DATABASE_MIGRATIONS.md, BACKUP_AND_RECOVERY.md, and README.md', () => {
+    const migDoc = readDoc('docs/DATABASE_MIGRATIONS.md');
+    const backupDoc = readDoc('BACKUP_AND_RECOVERY.md');
+    const readme = readDoc('README.md');
+
+    // DATABASE_MIGRATIONS.md confirms applied prod state and warns against blind db push
+    expect(migDoc).toContain('20261224105322_revoke_public_rls_auto_enable');
+    expect(migDoc).toContain('20261226000400_prod_019_020_compatibility_and_remediation.sql');
+    expect(migDoc).toMatch(/already applied/i);
+    expect(migDoc).toMatch(/Do \*\*not\*\* run a blind `npx supabase@latest db push --remote`/i);
+    expect(migDoc).toContain('must **NOT** be applied');
+    expect(migDoc).not.toMatch(/^npx supabase@latest db push --remote$/m);
+
+    // BACKUP_AND_RECOVERY.md reflects 63/64-table Live export and forbids obsolete claims
+    expect(backupDoc).toContain('20261226000400_prod_019_020_compatibility_and_remediation.sql');
+    expect(backupDoc).toContain('20261224105322_revoke_public_rls_auto_enable');
+    expect(backupDoc).toContain('63 business-owned tables');
+    expect(backupDoc).toContain('64 public tables');
+    expect(backupDoc).toMatch(/Do NOT run a blind `supabase db push --remote`/i);
+    expect(backupDoc).not.toContain('server/backupExport.ts` currently exports the 52 core');
+    expect(backupDoc).not.toContain('confirm all 53 tables');
+    expect(backupDoc).not.toContain('bank_reconciliation_sessions');
+    expect(backupDoc).not.toContain('bank_statement_lines');
+    expect(backupDoc).not.toMatch(/`vendor_returns`/);
+    expect(backupDoc).not.toMatch(/^supabase db push$/m);
+
+    // README.md points to safety docs and warns against blind db push
+    expect(readme).toContain('docs/PRODUCTION_READINESS.md');
+    expect(readme).toContain('20261226000400');
+    expect(readme).toMatch(/Do \*\*not\*\* run a blind `supabase db push --remote`/i);
+    expect(readme).not.toMatch(/before applying with `npx supabase@latest db push --remote`/i);
+  });
+});
+

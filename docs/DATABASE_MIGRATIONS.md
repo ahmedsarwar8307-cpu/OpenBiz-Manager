@@ -59,8 +59,8 @@ This project keeps all PostgreSQL schema definitions, currency rounding function
 ## Production Readiness & Compatibility Remediation (2026-12-23 to 2026-12-26)
 
 19. `supabase/migrations/20261223130829_fix_invoice_cancellation_trim.sql` — Existing baseline migration on `main`. *(Note: accidentally removed payment/credit-note guards from `rpc_cancel_invoice`; restored forward-only in `20261226000400`.)*
-20. **Production `019`/`020` Compatibility Bridge (RECOMMENDED for production):**
-    - `supabase/migrations/20261226000400_prod_019_020_compatibility_and_remediation.sql` — **Forward-only remediation migration** targeting databases that already have `001`–`018`, `019_cash_bank_ledger.sql`, and `020_returns_warehouse_cash_bank_integration.sql` applied. Safe/idempotent whether `021_fix_expense_cash_bank_source_link.sql` or `20261224105322_revoke_public_rls_auto_enable.sql` are already installed.
+20. **Production `019`/`020` Compatibility Bridge (INTENDED forward-only migration):**
+    - `supabase/migrations/20261226000400_prod_019_020_compatibility_and_remediation.sql` — **Forward-only remediation migration** targeting the production database where `001`–`018`, `20261223130829`, `019_cash_bank_ledger.sql`, `020_returns_warehouse_cash_bank_integration.sql`, and `20261224105322_revoke_public_rls_auto_enable` are **already applied**. Safe/idempotent whether `021_fix_expense_cash_bank_source_link.sql` is already installed.
       - Reuses and preserves all existing production tables/records (`cash_bank_accounts`, `cash_bank_movements`, `cash_bank_source_links`, `cash_bank_reconciliations`, `cash_bank_reconciliation_items`, `warehouses`, `inventory_movements`, `customer_order_adjustments`, `vendor_return_cases`).
       - Conditionally revokes `EXECUTE` on `public.rls_auto_enable()` if present.
       - Non-destructively adds `credit_note_id` (composite FK to `credit_notes`) to `customer_order_adjustments`.
@@ -87,19 +87,16 @@ WHERE version IN ('019', '020', '021', '20261223130829', '20261224105322')
 ORDER BY version;
 ```
 
-Do **not** assume `021_fix_expense_cash_bank_source_link.sql` or `20261224105322_revoke_public_rls_auto_enable.sql` are missing or applied until verified via `supabase_migrations.schema_migrations`. Never edit already-applied migration files.
+Confirm via `supabase_migrations.schema_migrations` whether `021_fix_expense_cash_bank_source_link.sql` is recorded (migrations `019`, `020`, and `20261224105322_revoke_public_rls_auto_enable` are already confirmed applied on production). Never edit already-applied migration files.
 
-## Applying Migrations via Supabase CLI
+## Applying Migrations Safely
 
-```powershell
-npx supabase@latest login
-npx supabase@latest link --project-ref <your-project-ref>
-npx supabase@latest migration list --remote
-npx supabase@latest db push --dry-run --remote
-npx supabase@latest db push --remote
-```
+> **CRITICAL RELEASE-SAFETY WARNING:** Do **not** run a blind `npx supabase@latest db push --remote` against the production database (or a staging clone of it) while superseded files `20261226000100`–`20261226000300` remain in `supabase/migrations/`. Those three files must **NOT** be applied to this production database.
 
-**Important:** Supabase CLI v3 uses the local database by default for database commands. The --remote flag explicitly targets the linked hosted Supabase project. Always inspect migration history and dry-run output before applying migrations.
+1. First run `npx supabase@latest login`, `npx supabase@latest link --project-ref <your-project-ref>`, and `npx supabase@latest migration list --remote` (read-only) to inspect applied vs. local migrations.
+2. Against an isolated staging copy matching production (`001`–`018`, `20261223130829`, `019`, `020`, `20261224105322`), apply **only** `supabase/migrations/20261226000400_prod_019_020_compatibility_and_remediation.sql` explicitly and record its version in `supabase_migrations.schema_migrations` if executed outside selective CLI deployment.
+3. For a brand-new empty database only, review the full migration chain and exclude superseded files `20261226000100`–`20261226000300` before running any push.
+4. See `docs/PRODUCTION_READINESS.md` for the full release-safety checklist.
 ## Security Verification Note
 
 - Stage 1–6, Final Upgrade, and Phase 1–3 static SQL & client/server unit checks in `tests/` verify forced RLS across all business-owned tables, `SET search_path = ''` on all `SECURITY DEFINER` RPCs, zero floating-point financial columns, multi-tax arithmetic, and `security_invoker = true` reporting views.
