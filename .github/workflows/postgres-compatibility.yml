@@ -23,9 +23,10 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Install Supabase CLI
-        uses: supabase/setup-cli@v1
+        id: supabase_cli
+        uses: supabase/setup-cli@v3
         with:
-          version: latest
+          version: 3.8.0
 
       - name: Start isolated local Supabase stack
         run: supabase start
@@ -37,5 +38,5 @@ jobs:
         run: supabase test db --local
 
       - name: Stop disposable Supabase stack
-        if: always()
+        if: always() && steps.supabase_cli.outcome == 'success'
         run: supabase stop --no-backup
