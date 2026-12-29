@@ -10,7 +10,7 @@ describe('isolated production snapshot restore ordering', () => {
 
   it('detaches and restores only the migration-created stock-dispatch warehouse FK around pg_restore', () => {
     const detach = script.indexOf('DROP CONSTRAINT stock_dispatches_business_id_warehouse_id_fkey');
-    const restore = script.indexOf('pg_restore \\n  --clean');
+    const restore = script.indexOf('Restoring dump into target verification database');
     const reattach = script.indexOf('ADD CONSTRAINT stock_dispatches_business_id_warehouse_id_fkey');
 
     expect(detach).toBeGreaterThan(-1);
