@@ -99,6 +99,18 @@ BEGIN
     ALTER TABLE public.stock_dispatches
       DROP CONSTRAINT stock_dispatches_business_id_warehouse_id_fkey;
   END IF;
+  -- The production snapshot may predate stock-dispatch tables. The local
+  -- migration-created product FK also blocks replacement of products' unique
+  -- business/id key during pg_restore --clean. Detach only that known FK.
+  IF to_regclass('public.stock_dispatch_items') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatch_items'::regclass
+         AND conname = 'stock_dispatch_items_business_id_product_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatch_items
+      DROP CONSTRAINT stock_dispatch_items_business_id_product_id_fkey;
+  END IF;
 END $block$;
 SQL
 
@@ -127,6 +139,18 @@ BEGIN
       ADD CONSTRAINT stock_dispatches_business_id_warehouse_id_fkey
       FOREIGN KEY (business_id, warehouse_id)
       REFERENCES public.warehouses(business_id, id)
+      ON DELETE RESTRICT;
+  END IF;
+  IF to_regclass('public.stock_dispatch_items') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatch_items'::regclass
+         AND conname = 'stock_dispatch_items_business_id_product_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatch_items
+      ADD CONSTRAINT stock_dispatch_items_business_id_product_id_fkey
+      FOREIGN KEY (business_id, product_id)
+      REFERENCES public.products(business_id, id)
       ON DELETE RESTRICT;
   END IF;
 END $block$;
