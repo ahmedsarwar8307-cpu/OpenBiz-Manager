@@ -1,3 +1,5 @@
 # Production staging rehearsal trigger
 
 This marker intentionally triggers the manually authorised, isolated production backup-and-restore acceptance rehearsal. It contains no credentials or backup data.
+
+Restore ordering fix verified by automated regression test; authorised rehearsal rerun.
