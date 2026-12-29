@@ -82,6 +82,26 @@ if grep -q 'DEFAULT PRIVILEGES' "$FILTERED_TOC_LIST"; then
   exit 1
 fi
 
+echo "Temporarily detaching the migration-created stock-dispatch FK that references the warehouse composite key..."
+# The disposable target has the additive stock-dispatch schema from local migrations.
+# The production snapshot may predate that schema. pg_restore --clean must replace
+# warehouses_business_id_id_key; detach only this known local FK (never CASCADE),
+# then recreate it after the snapshot has restored the canonical warehouse key.
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DO $block$
+BEGIN
+  IF to_regclass('public.stock_dispatches') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatches'::regclass
+         AND conname = 'stock_dispatches_business_id_warehouse_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatches
+      DROP CONSTRAINT stock_dispatches_business_id_warehouse_id_fkey;
+  END IF;
+END $block$;
+SQL
+
 echo "Restoring dump into target verification database without dropping public or pg_trgm..."
 pg_restore \
   --clean \
@@ -92,6 +112,25 @@ pg_restore \
   --dbname="$RESTORE_DB_URL" \
   "$DUMP_FILE"
 rm -f "$TOC_LIST" "$FILTERED_TOC_LIST"
+
+echo "Reinstating the stock-dispatch warehouse FK against the restored composite key..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DO $block$
+BEGIN
+  IF to_regclass('public.stock_dispatches') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatches'::regclass
+         AND conname = 'stock_dispatches_business_id_warehouse_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatches
+      ADD CONSTRAINT stock_dispatches_business_id_warehouse_id_fkey
+      FOREIGN KEY (business_id, warehouse_id)
+      REFERENCES public.warehouses(business_id, id)
+      ON DELETE RESTRICT;
+  END IF;
+END $block$;
+SQL
 
 echo "Restoring authenticated core-table grants..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261223142616_grant_authenticated_table_access.sql"
