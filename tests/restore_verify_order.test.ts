@@ -1,0 +1,23 @@
+import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+
+describe('isolated production snapshot restore ordering', () => {
+  const script = fs.readFileSync(
+    path.resolve(process.cwd(), 'scripts/restore_verify.sh'),
+    'utf8',
+  );
+
+  it('detaches and restores only the migration-created stock-dispatch warehouse FK around pg_restore', () => {
+    const detach = script.indexOf('DROP CONSTRAINT stock_dispatches_business_id_warehouse_id_fkey');
+    const restore = script.indexOf('pg_restore \\n  --clean');
+    const reattach = script.indexOf('ADD CONSTRAINT stock_dispatches_business_id_warehouse_id_fkey');
+
+    expect(detach).toBeGreaterThan(-1);
+    expect(restore).toBeGreaterThan(detach);
+    expect(reattach).toBeGreaterThan(restore);
+    expect(script).toContain('REFERENCES public.warehouses(business_id, id)');
+    expect(script).toContain('ON DELETE RESTRICT');
+    expect(script).not.toMatch(/DROP CONSTRAINT stock_dispatches_business_id_warehouse_id_fkey[^;]*CASCADE/i);
+  });
+});
