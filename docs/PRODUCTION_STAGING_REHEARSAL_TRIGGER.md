@@ -3,3 +3,5 @@
 This marker intentionally triggers the manually authorised, isolated production backup-and-restore acceptance rehearsal. It contains no credentials or backup data.
 
 Restore ordering fix verified by automated regression test; authorised rehearsal rerun.
+
+Second restore-order fix: detach both migration-created stock-dispatch foreign keys around snapshot restore; rerun authorised rehearsal.
