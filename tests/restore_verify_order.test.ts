@@ -14,6 +14,7 @@ describe('isolated production snapshot restore ordering', () => {
     expect(dropViews).toBeGreaterThan(-1);
     expect(dropViews).toBeLessThan(restore);
     expect(script).toContain('DROP VIEW IF EXISTS public.v_warehouse_stock_balances');
+    expect(script).toContain('DROP VIEW IF EXISTS public.v_cash_bank_account_balances');
     expect(script).toContain('Applying the forward-only 019/020 production compatibility bridge');
   });
 
