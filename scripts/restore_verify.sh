@@ -82,6 +82,12 @@ if grep -q 'DEFAULT PRIVILEGES' "$FILTERED_TOC_LIST"; then
   exit 1
 fi
 
+echo "Temporarily removing migration-created views that depend on tables replaced by pg_restore..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DROP VIEW IF EXISTS public.v_sales_cogs_summary;
+DROP VIEW IF EXISTS public.v_warehouse_stock_balances;
+SQL
+
 echo "Temporarily detaching the migration-created stock-dispatch FK that references the warehouse composite key..."
 # The disposable target has the additive stock-dispatch schema from local migrations.
 # The production snapshot may predate that schema. pg_restore --clean must replace
