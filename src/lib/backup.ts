@@ -75,8 +75,9 @@ export const ALL_V1_BACKUP_DATASETS = [
 export const ALL_LIVE_BACKUP_DATASETS = [...ALL_V1_BACKUP_DATASETS, 'customFields'] as const;
 
 /**
- * Extended datasets introduced in forward-only migrations 20261226000100–20261226000300.
- * Kept backward-compatible so pre-Phase-1 openbiz-backup-v1 bundles remain verifiable.
+ * Legacy dataset keys from the superseded 20261226000100–00300 implementation.
+ * Kept only for backward compatibility with historical pre-00400 openbiz-backup-v1 bundles;
+ * current Live exports use PROD_019_020_EXTENDED_DATASETS below.
  */
 export const PHASE1_EXTENDED_BACKUP_DATASETS = [
   'customerOrderAdjustments',

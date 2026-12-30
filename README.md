@@ -42,7 +42,7 @@ It is engineered for small-to-medium businesses running on modest hardware (incl
 
 - **Frontend**: React 19 SPA with Vite 8 and Tailwind CSS v4 (no heavy runtime bundles or browser Chromium processes).
 - **Backend API**: Express 5 server (`server.ts`) providing `/api/health`, server-side PDF generation (`PDFKit`), and authenticated caller-JWT backup export.
-- **Database**: Portable forward-only PostgreSQL migrations (`001`–`018`, `20261223130829`, production `019`/`020` & `20261224105322`, and compatibility bridge `20261226000400_prod_019_020_compatibility_and_remediation.sql`) using `NUMERIC` / `BIGINT` arithmetic, composite `(business_id, id)` tenant foreign keys, `ENABLE` + `FORCE ROW LEVEL SECURITY`, `SECURITY DEFINER` helpers locked down with `SET search_path = ''`, and `security_invoker = true` reporting views. See `docs/PRODUCTION_READINESS.md` before applying any migration.
+- **Database**: Portable forward-only PostgreSQL migrations (`001`–`018`, `20261223130829`, production grant baseline `20261223142616`, safe conditional RLS revoke `20261224105322`, `019`/`020`, compatibility bridge `20261226000400`, and RLS/security/performance corrections `20261227000100`–`00400`) using `NUMERIC` / `BIGINT` arithmetic, composite `(business_id, id)` tenant foreign keys, `ENABLE` + `FORCE ROW LEVEL SECURITY`, `SECURITY DEFINER` helpers locked down with `SET search_path = ''`, and `security_invoker = true` reporting views. See `docs/PRODUCTION_READINESS.md` before applying any migration.
 - **Toolchain**: **Node.js 22+ and `npm`** are the exclusive package manager and runtime (`npm ci`, `npm run lint`, `npm test`, `npm run build`, `npm run test:e2e`, `NODE_ENV=production npm start`). Legacy `bun.lock` has been removed so dependency installation is reproducible via `package-lock.json`.
 
 ## Quick Start
@@ -60,7 +60,7 @@ Open `http://localhost:3000` and click **Enter Demo Workspace** to evaluate all 
 ### Live Supabase Mode
 
 1. Copy `.env.example` to `.env` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (standard app routes authenticate solely with the user's caller JWT—never expose service-role keys).
-2. Inspect remote migration history with `npx supabase@latest migration list --remote`. Do **not** run a blind `supabase db push --remote` against the production database while superseded files `20261226000100`–`20261226000300` remain in `supabase/migrations/`. See `docs/DATABASE_MIGRATIONS.md` and `docs/PRODUCTION_READINESS.md` for the approved compatibility migration (`20261226000400`).
+2. Inspect remote migration history with `npx supabase@latest migration list --remote`. Do **not** run a blind `supabase db push --remote`. Superseded migrations `20261226000100`–`00300` are archived under `supabase/migrations_archive/`; the approved production sequence is `20261226000400` followed by `20261227000100`, `20261227000200`, `20261227000300`, and `20261227000400`. See `docs/DATABASE_MIGRATIONS.md` and `docs/PRODUCTION_READINESS.md`.
 3. Start the server (`npm run dev` for development, or `npm run build && NODE_ENV=production npm start` for production).
 
 ## Verification Commands
@@ -80,6 +80,7 @@ npm run test:e2e  # Headless Playwright Chromium smoke tests (run `npx playwrigh
 - `docs/PROJECTS_AND_MILESTONES.md` — Projects restoration, billing milestones, direct invoice creation/linking, 3 customer modes, and large-dataset searchable pickers
 - `docs/DAILY_EXPENSES.md` — Daily Expenses Register spreadsheet workflow, TSV paste, idempotent saves, void/audit rules, and reporting integration
 - `BACKUP_AND_RECOVERY.md` — Free-tier caveats, manual JSON export verification, `pg_dump`/`pg_restore`, and storage mirroring
+- `docs/VERCEL_DEPLOYMENT.md` — separate Vercel project, serverless Express adapter, environment variables, and preview acceptance checks
 - `SECURITY.md` — Tenant isolation, RBAC enforcement, immutable ledger rules, and vulnerability reporting
 - `CONTRIBUTING.md` — Engineering standards and PR verification checklist
 - `LICENSE` — MIT License

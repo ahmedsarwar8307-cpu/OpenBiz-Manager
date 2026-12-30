@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# OpenBiz Manager - Clean-Instance Restore Verification Script (Migrations 001–018)
+# OpenBiz Manager - Clean-Instance Restore Verification Script (53 core incl. businesses + 11 extended tables; 019/020 + 00400)
 # Usage:
 #   export RESTORE_DB_URL="postgresql://postgres:postgres@localhost:5432/openbiz_restore_test"
 #   ./scripts/restore_verify.sh ./backups/openbiz_YYYYMMDD_HHMMSS.dump [--allow-no-checksum]
@@ -45,15 +45,273 @@ fi
 echo "Checking archive catalog readability..."
 pg_restore --list "$DUMP_FILE" >/dev/null
 
-echo "Restoring dump into target verification database..."
+echo "Temporarily disabling the known ensure_rls event trigger before --clean restore..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DO $block$
+DECLARE
+  existing_function OID;
+BEGIN
+  SELECT evtfoid INTO existing_function
+  FROM pg_catalog.pg_event_trigger
+  WHERE evtname = 'ensure_rls';
+
+  IF FOUND THEN
+    IF existing_function <> ('public.rls_auto_enable()'::REGPROCEDURE)::OID THEN
+      RAISE EXCEPTION 'Refusing to drop unexpected ensure_rls event trigger function.';
+    END IF;
+    EXECUTE 'DROP EVENT TRIGGER ensure_rls';
+  END IF;
+END $block$;
+SQL
+
+echo "Temporarily removing tenant Storage policies before public-schema restore..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DROP POLICY IF EXISTS tenant_storage_select ON storage.objects;
+DROP POLICY IF EXISTS tenant_storage_insert ON storage.objects;
+DROP POLICY IF EXISTS tenant_storage_update ON storage.objects;
+DROP POLICY IF EXISTS tenant_storage_delete ON storage.objects;
+SQL
+
+echo "Building restore TOC while preserving the existing public schema and pg_trgm extension..."
+TOC_LIST="$(mktemp)"
+FILTERED_TOC_LIST="$(mktemp)"
+pg_restore --list "$DUMP_FILE" > "$TOC_LIST"
+awk '!/ SCHEMA - public / && !/ EXTENSION - pg_trgm / && !/ COMMENT - EXTENSION pg_trgm / && !/ DEFAULT ACL / && !/ DEFAULT PRIVILEGES /' "$TOC_LIST" > "$FILTERED_TOC_LIST"
+if grep -q 'DEFAULT PRIVILEGES' "$FILTERED_TOC_LIST"; then
+  echo "Default ACL entries remain in the restore TOC; refusing unsafe restore." >&2
+  exit 1
+fi
+
+echo "Temporarily removing migration-created views that depend on tables replaced by pg_restore..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DROP VIEW IF EXISTS public.v_sales_cogs_summary;
+DROP VIEW IF EXISTS public.v_warehouse_stock_balances;
+DROP VIEW IF EXISTS public.v_cash_bank_account_balances;
+SQL
+
+echo "Temporarily detaching the migration-created stock-dispatch FK that references the warehouse composite key..."
+# The disposable target has the additive stock-dispatch schema from local migrations.
+# The production snapshot may predate that schema. pg_restore --clean must replace
+# warehouses_business_id_id_key; detach only this known local FK (never CASCADE),
+# then recreate it after the snapshot has restored the canonical warehouse key.
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DO $block$
+BEGIN
+  IF to_regclass('public.stock_dispatches') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatches'::regclass
+         AND conname = 'stock_dispatches_business_id_warehouse_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatches
+      DROP CONSTRAINT stock_dispatches_business_id_warehouse_id_fkey;
+  END IF;
+  -- The production snapshot may predate stock-dispatch tables. The local
+  -- migration-created product FK also blocks replacement of products' unique
+  -- business/id key during pg_restore --clean. Detach only that known FK.
+  IF to_regclass('public.stock_dispatch_items') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatch_items'::regclass
+         AND conname = 'stock_dispatch_items_business_id_product_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatch_items
+      DROP CONSTRAINT stock_dispatch_items_business_id_product_id_fkey;
+  END IF;
+  -- The stock-dispatch invoice FK also depends on the invoices composite key
+  -- that the older production snapshot replaces during the clean restore.
+  IF to_regclass('public.stock_dispatches') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatches'::regclass
+         AND conname = 'stock_dispatches_business_id_invoice_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatches
+      DROP CONSTRAINT stock_dispatches_business_id_invoice_id_fkey;
+  END IF;
+  -- Stock-dispatch items also reference the invoice_items composite key.
+  IF to_regclass('public.stock_dispatch_items') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatch_items'::regclass
+         AND conname = 'stock_dispatch_items_business_id_invoice_item_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatch_items
+      DROP CONSTRAINT stock_dispatch_items_business_id_invoice_item_id_fkey;
+  END IF;
+  -- A fifth dependency found in the latest production-shaped rehearsal:
+  -- local-only stock dispatch items reference inventory_movements' composite key.
+  IF to_regclass('public.stock_dispatch_items') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatch_items'::regclass
+         AND conname = 'stock_dispatch_items_business_id_inventory_movement_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatch_items
+      DROP CONSTRAINT stock_dispatch_items_business_id_inventory_movement_id_fkey;
+  END IF;
+  -- Local-only stock-dispatch tables also reference the businesses primary key.
+  -- Detach these two known FKs so pg_restore can replace businesses_pkey safely.
+  IF to_regclass('public.stock_dispatches') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatches'::regclass
+         AND conname = 'stock_dispatches_business_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatches
+      DROP CONSTRAINT stock_dispatches_business_id_fkey;
+  END IF;
+  IF to_regclass('public.stock_dispatch_items') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatch_items'::regclass
+         AND conname = 'stock_dispatch_items_business_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatch_items
+      DROP CONSTRAINT stock_dispatch_items_business_id_fkey;
+  END IF;
+  -- The compatibility migration adds a customer-adjustment FK to the credit-note
+  -- composite key. Detach only this known FK so pg_restore can replace that key.
+  IF to_regclass('public.customer_order_adjustments') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.customer_order_adjustments'::regclass
+         AND conname = 'fk_customer_order_adjustments_credit_note'
+     ) THEN
+    ALTER TABLE public.customer_order_adjustments
+      DROP CONSTRAINT fk_customer_order_adjustments_credit_note;
+  END IF;
+END $block$;
+SQL
+
+echo "Restoring dump into target verification database without dropping public or pg_trgm..."
 pg_restore \
   --clean \
   --if-exists \
   --no-owner \
-  --no-privileges \
   --exit-on-error \
+  --use-list="$FILTERED_TOC_LIST" \
   --dbname="$RESTORE_DB_URL" \
   "$DUMP_FILE"
+rm -f "$TOC_LIST" "$FILTERED_TOC_LIST"
+
+echo "Reinstating the stock-dispatch warehouse FK against the restored composite key..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DO $block$
+BEGIN
+  IF to_regclass('public.stock_dispatches') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatches'::regclass
+         AND conname = 'stock_dispatches_business_id_warehouse_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatches
+      ADD CONSTRAINT stock_dispatches_business_id_warehouse_id_fkey
+      FOREIGN KEY (business_id, warehouse_id)
+      REFERENCES public.warehouses(business_id, id)
+      ON DELETE RESTRICT;
+  END IF;
+  IF to_regclass('public.stock_dispatch_items') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatch_items'::regclass
+         AND conname = 'stock_dispatch_items_business_id_product_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatch_items
+      ADD CONSTRAINT stock_dispatch_items_business_id_product_id_fkey
+      FOREIGN KEY (business_id, product_id)
+      REFERENCES public.products(business_id, id)
+      ON DELETE RESTRICT;
+  END IF;
+  IF to_regclass('public.stock_dispatches') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatches'::regclass
+         AND conname = 'stock_dispatches_business_id_invoice_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatches
+      ADD CONSTRAINT stock_dispatches_business_id_invoice_id_fkey
+      FOREIGN KEY (business_id, invoice_id)
+      REFERENCES public.invoices(business_id, id)
+      ON DELETE RESTRICT;
+  END IF;
+  IF to_regclass('public.stock_dispatch_items') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatch_items'::regclass
+         AND conname = 'stock_dispatch_items_business_id_invoice_item_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatch_items
+      ADD CONSTRAINT stock_dispatch_items_business_id_invoice_item_id_fkey
+      FOREIGN KEY (business_id, invoice_item_id)
+      REFERENCES public.invoice_items(business_id, id)
+      ON DELETE RESTRICT;
+  END IF;
+  IF to_regclass('public.stock_dispatch_items') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatch_items'::regclass
+         AND conname = 'stock_dispatch_items_business_id_inventory_movement_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatch_items
+      ADD CONSTRAINT stock_dispatch_items_business_id_inventory_movement_id_fkey
+      FOREIGN KEY (business_id, inventory_movement_id)
+      REFERENCES public.inventory_movements(business_id, id)
+      ON DELETE RESTRICT;
+  END IF;
+  IF to_regclass('public.customer_order_adjustments') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.customer_order_adjustments'::regclass
+         AND conname = 'fk_customer_order_adjustments_credit_note'
+     ) THEN
+    ALTER TABLE public.customer_order_adjustments
+      ADD CONSTRAINT fk_customer_order_adjustments_credit_note
+      FOREIGN KEY (business_id, credit_note_id)
+      REFERENCES public.credit_notes(business_id, id)
+      ON DELETE RESTRICT;
+  END IF;
+  IF to_regclass('public.stock_dispatches') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatches'::regclass
+         AND conname = 'stock_dispatches_business_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatches
+      ADD CONSTRAINT stock_dispatches_business_id_fkey
+      FOREIGN KEY (business_id) REFERENCES public.businesses(id) ON DELETE RESTRICT;
+  END IF;
+  IF to_regclass('public.stock_dispatch_items') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatch_items'::regclass
+         AND conname = 'stock_dispatch_items_business_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatch_items
+      ADD CONSTRAINT stock_dispatch_items_business_id_fkey
+      FOREIGN KEY (business_id) REFERENCES public.businesses(id) ON DELETE RESTRICT;
+  END IF;
+END $block$;
+SQL
+
+echo "Restoring authenticated core-table grants..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261223142616_grant_authenticated_table_access.sql"
+
+echo "Applying the forward-only 019/020 production compatibility bridge..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261226000400_prod_019_020_compatibility_and_remediation.sql"
+
+echo "Applying stock-dispatch invoice-line and concurrency safeguards..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261227000500_validate_stock_dispatch_invoice_lines.sql"
+
+echo "Recreating/verifying the RLS auto-enable event trigger..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261227000100_restore_rls_auto_enable_event_trigger.sql"
+echo "Reapplying the corrected business tenant SELECT policy..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261227000200_fix_businesses_select_policy.sql"
+echo "Recreating tenant-isolated Storage policies..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261227000300_restore_tenant_storage_policies.sql"
+
+echo "Optimizing RLS auth initplans..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 -f "$(dirname "$0")/../supabase/migrations/20261227000400_optimize_rls_auth_initplans.sql"
 
 echo "Checking core 53 tables (001–018) and extended 11 tables (019/020 + 20261226000400) with RLS & FORCE RLS..."
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
@@ -305,6 +563,102 @@ BEGIN
 
   RAISE NOTICE 'Orphan relationship checks passed cleanly.';
 END $$;
+SQL
+
+echo "Verifying RLS event trigger and API-role function restrictions..."
+psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DO $block$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_extension e
+    JOIN pg_catalog.pg_namespace n ON n.oid=e.extnamespace
+    WHERE e.extname='pg_trgm' AND n.nspname='public'
+  ) THEN
+    RAISE EXCEPTION 'The pg_trgm extension in public was not preserved during restore.';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_event_trigger
+    WHERE evtname = 'ensure_rls'
+      AND evtfoid = 'public.rls_auto_enable()'::REGPROCEDURE
+      AND evtevent = 'ddl_command_end'
+      AND evtenabled = 'O'
+      AND evttags = ARRAY['CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO']::TEXT[]
+  ) THEN
+    RAISE EXCEPTION 'ensure_rls event trigger is missing, disabled, or mismatched.';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_proc
+    WHERE oid = 'public.rls_auto_enable()'::REGPROCEDURE
+      AND prosecdef
+      AND proconfig @> ARRAY['search_path=pg_catalog']::TEXT[]
+  ) THEN
+    RAISE EXCEPTION 'rls_auto_enable must be SECURITY DEFINER with search_path=pg_catalog.';
+  END IF;
+
+  IF has_function_privilege('anon', 'public.rls_auto_enable()', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.rls_auto_enable()', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.rls_auto_enable()', 'EXECUTE') THEN
+    RAISE EXCEPTION 'rls_auto_enable is executable by an API role.';
+  END IF;
+  IF (SELECT count(*) FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname='public' AND c.relkind='r'
+        AND has_table_privilege('authenticated',c.oid,'INSERT')) <> 53 THEN
+    RAISE EXCEPTION 'Expected authenticated CRUD grants on exactly 53 core tables.';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM (VALUES
+      ('cash_bank_accounts'), ('cash_bank_movements'), ('cash_bank_source_links'),
+      ('cash_bank_reconciliations'), ('cash_bank_reconciliation_items'),
+      ('warehouses'), ('inventory_movements'), ('vendor_return_cases'),
+      ('customer_order_adjustments'), ('stock_dispatches'), ('stock_dispatch_items')
+    ) AS extended(table_name)
+    WHERE has_table_privilege('authenticated', format('public.%I', table_name), 'INSERT')
+       OR has_table_privilege('authenticated', format('public.%I', table_name), 'UPDATE')
+       OR has_table_privilege('authenticated', format('public.%I', table_name), 'DELETE')
+  ) THEN
+    RAISE EXCEPTION 'Extended ledger/inventory tables must remain RPC-write-only.';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_policies
+    WHERE schemaname='public' AND tablename='businesses'
+      AND policyname='businesses_select'
+      AND position('auth_has_business_access(id)' IN qual) > 0
+      AND position('created_by' IN qual) = 0
+  ) THEN
+    RAISE EXCEPTION 'businesses_select policy is missing the corrected outer-row correlation.';
+  END IF;
+
+  IF (SELECT count(*) FROM pg_catalog.pg_policies
+      WHERE schemaname='storage' AND tablename='objects'
+        AND policyname IN ('tenant_storage_select','tenant_storage_insert','tenant_storage_update','tenant_storage_delete')) <> 4 THEN
+    RAISE EXCEPTION 'Expected all four tenant Storage policies after restore.';
+  END IF;
+
+  IF (SELECT count(*) FROM storage.buckets
+      WHERE id IN ('business-assets','document-pdfs','expense-receipts')) <> 3 THEN
+    RAISE EXCEPTION 'Expected all three private Storage buckets after restore.';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_policies
+    WHERE schemaname='public' AND tablename='businesses'
+      AND policyname='businesses_insert'
+      AND position('SELECT auth.uid()' IN with_check) > 0
+  ) OR NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_policies
+    WHERE schemaname='public' AND tablename='business_invitations'
+      AND policyname='business_invitations_select'
+      AND position('SELECT auth.jwt()' IN qual) > 0
+  ) THEN
+    RAISE EXCEPTION 'RLS auth helper calls are not initplan-optimized after restore.';
+  END IF;
+END $block$;
 SQL
 
 echo "Restore verification completed successfully."

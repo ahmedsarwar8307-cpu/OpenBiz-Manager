@@ -17,5 +17,5 @@
     "noFallthroughCasesInSwitch": true,
     "types": ["vite/client", "vite-plugin-pwa/client", "node"]
   },
-  "include": ["src", "server.ts", "tests", "vite.config.ts"]
+  "include": ["src", "server.ts", "api", "tests", "vite.config.ts"]
 }

@@ -532,47 +532,77 @@ describe('OpenBiz Manager — Six-Phase Production Readiness Acceptance Suite', 
       expect(hasRolePermission('owner', 'inventory.write', [], false)).toBe(true);
     });
 
-    it('passes static security invariants across all three forward-only timestamped SQL migrations', () => {
+    it('passes static security invariants across the canonical production migration chain', () => {
       const migDir = path.resolve(process.cwd(), 'supabase/migrations');
-      const m1 = fs.readFileSync(path.join(migDir, '20261226000100_phase1_restore_guards_and_customer_adjustments.sql'), 'utf8');
-      const m2 = fs.readFileSync(path.join(migDir, '20261226000200_phase2_warehouses_inventory_and_vendor_returns.sql'), 'utf8');
-      const m3 = fs.readFileSync(path.join(migDir, '20261226000300_phase3_cash_bank_and_reconciliation.sql'), 'utf8');
-      const allSql = `${m1}\n${m2}\n${m3}`;
+      const mGrant = fs.readFileSync(path.join(migDir, '20261223142616_grant_authenticated_table_access.sql'), 'utf8');
+      const m19 = fs.readFileSync(path.join(migDir, '20261224144252_019_cash_bank_ledger.sql'), 'utf8');
+      const m20 = fs.readFileSync(path.join(migDir, '20261224144300_020_returns_warehouse_cash_bank_integration.sql'), 'utf8');
+      const m004 = fs.readFileSync(path.join(migDir, '20261226000400_prod_019_020_compatibility_and_remediation.sql'), 'utf8');
+      const m005 = fs.readFileSync(path.join(migDir, '20261227000100_restore_rls_auto_enable_event_trigger.sql'), 'utf8');
+      const mPolicy = fs.readFileSync(path.join(migDir, '20261227000200_fix_businesses_select_policy.sql'), 'utf8');
+      const mStorage = fs.readFileSync(path.join(migDir, '20261227000300_restore_tenant_storage_policies.sql'), 'utf8');
+      const mRls = fs.readFileSync(path.join(migDir, '20261227000400_optimize_rls_auth_initplans.sql'), 'utf8');
+      const allSql = `${mGrant}\n${m19}\n${m20}\n${m004}\n${m005}\n${mPolicy}\n${mStorage}\n${mRls}`;
 
-      // Phase 1 fixes
-      expect(m1).toContain('pg_catalog.btrim');
-      expect(m1).not.toMatch(/pg_catalog\.trim\s*\(/);
-      expect(m1).toContain('rpc_cancel_invoice');
-      expect(m1).toMatch(/customer_order_adjustments/i);
+      // Canonical 019/020 schema is used; no parallel table families.
+      expect(m19).toContain('cash_bank_accounts');
+      expect(m19).toContain('cash_bank_movements');
+      expect(m20).toContain('vendor_return_cases');
+      expect(m20).toContain('inventory_movements');
+      expect(allSql).not.toMatch(/CREATE TABLE[^;]*\b(vendor_returns|bank_reconciliation_sessions|bank_statement_lines)\b/i);
 
-      // Phase 3 uses expenses.total_amount (never expenses.total)
-      expect(m3).toContain('total_amount');
-      expect(m3).not.toMatch(/\bv_exp\.total\b/);
+      // 00400 carries the production-specific corrections.
+      expect(m004).toContain('pg_catalog.btrim');
+      expect(m004).not.toMatch(/pg_catalog\.trim\s*\(/);
+      expect(m004).toContain('rpc_cancel_invoice');
+      expect(m004).toContain('credit_note_id');
+      expect(m004).toContain('total_amount');
+      expect(m004).toContain('security_invoker = true');
+      expect(mGrant).toContain('GRANT SELECT, INSERT, UPDATE, DELETE');
+      expect(mGrant).toContain('GRANT SELECT ON TABLE public.currencies TO authenticated');
+      expect(mGrant).toContain('REVOKE INSERT, UPDATE, DELETE ON TABLE public.currencies');
+      expect(m005).toContain('CREATE OR REPLACE FUNCTION public.rls_auto_enable()');
+      expect(m005).toContain("SET search_path TO 'pg_catalog'");
+      expect(m005).toContain('CREATE EVENT TRIGGER ensure_rls');
+      expect(m005).toContain('REVOKE ALL ON FUNCTION public.rls_auto_enable()');
+      expect(mPolicy).toContain('public.auth_has_business_access(id)');
+      expect(mPolicy).not.toContain('created_by');
+      expect(mStorage).toContain('CREATE POLICY tenant_storage_select ON storage.objects');
+      expect(mStorage).toContain('CREATE POLICY tenant_storage_insert ON storage.objects');
+      expect(mStorage).toContain('CREATE POLICY tenant_storage_update ON storage.objects');
+      expect(mStorage).toContain('CREATE POLICY tenant_storage_delete ON storage.objects');
+      expect(mStorage).toContain('REVOKE INSERT, UPDATE, DELETE ON TABLE');
+      expect(mRls).toContain('(SELECT auth.uid())');
+      expect(mRls).toContain('(SELECT auth.jwt())');
 
-      // Security invariants across all 3 migrations
+      // Financial and SECURITY DEFINER invariants across the canonical chain.
       expect(allSql).not.toMatch(/\b(FLOAT|REAL|DOUBLE PRECISION)\b/i);
       const secDefCount = (allSql.match(/SECURITY DEFINER/gi) || []).length;
-      const searchPathCount = (allSql.match(/SET search_path = ''/gi) || []).length;
+      const searchPathCount = (allSql.match(/SET search_path = ''|SET search_path TO 'pg_catalog'/gi) || []).length;
       expect(secDefCount).toBeGreaterThanOrEqual(15);
       expect(searchPathCount).toBeGreaterThanOrEqual(secDefCount);
       expect(allSql).toContain('REVOKE ALL ON FUNCTION');
       expect(allSql).toContain('GRANT EXECUTE ON FUNCTION');
 
-      // Every new table enforces FORCE ROW LEVEL SECURITY
-      for (const table of [
-        'customer_order_adjustments',
+      // Canonical migration 019 explicitly protects its two account/ledger tables.
+      expect(m19).toContain('ALTER TABLE public.cash_bank_accounts FORCE ROW LEVEL SECURITY');
+      expect(m19).toContain('ALTER TABLE public.cash_bank_movements FORCE ROW LEVEL SECURITY');
+
+      // Migrations 020 and 00400 apply FORCE RLS through controlled identifier loops.
+      const phase2Tables = [
         'warehouses',
         'inventory_movements',
-        'stock_dispatches',
-        'stock_dispatch_items',
-        'vendor_returns',
-        'cash_bank_accounts',
-        'cash_bank_movements',
-        'bank_reconciliation_sessions',
-        'bank_statement_lines',
-      ]) {
-        expect(allSql).toMatch(new RegExp(`ALTER TABLE public\\.${table} FORCE ROW LEVEL SECURITY`, 'i'));
-      }
+        'customer_order_adjustments',
+        'vendor_return_cases',
+        'cash_bank_source_links',
+        'cash_bank_reconciliations',
+        'cash_bank_reconciliation_items',
+      ];
+      for (const table of phase2Tables) expect(m20).toContain(`'${table}'`);
+      expect(m20).toContain("EXECUTE format('ALTER TABLE public.%I FORCE ROW LEVEL SECURITY',t)");
+
+      for (const table of ['stock_dispatches', 'stock_dispatch_items']) expect(m004).toContain(`'${table}'`);
+      expect(m004).toContain("EXECUTE pg_catalog.format('ALTER TABLE public.%I FORCE ROW LEVEL SECURITY', t)");
     });
   });
 });

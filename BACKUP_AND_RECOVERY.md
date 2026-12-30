@@ -1,19 +1,20 @@
-# Backup and Recovery Runbook (Migrations 001–018 + Production 019/020 + Compatibility Bridge 20261226000400)
+# Backup and Recovery Runbook (Core 001–018 + Production 019/020 + Compatibility 20261226000400 + Security/Recovery Migrations 20261227000100–00400)
 
 > **Verification Status Disclaimer**
-> Automated backup, validation, pagination-failure, and Demo-mode restore tests pass inside this repository. **This container has no PostgreSQL client/server binaries (`psql`, `pg_dump`, `pg_restore`, `postgres`, `docker` are absent). Live PostgreSQL `pg_dump`/`pg_restore`, migration execution, Supabase Storage mirroring, and Auth recovery have NOT been executed against a real production/staging Supabase project from this environment.** Do not treat Live disaster recovery as operationally proven until you execute the full isolated rehearsal below.
+> **Verified in GitHub Actions on a disposable local Supabase/PostgreSQL 17 stack (2026-12-27):** canonical migrations applied; 25/25 PostgreSQL/RLS tests passed; public-schema `pg_dump`/`pg_restore` passed while preserving `public`, `pg_trgm`, object ACLs, and target-managed default ACLs; and private Storage backup/delete/restore/verification passed. This is not the production Supabase project. A production-shaped staging clone, real Live database/Storage backup, Auth-user recovery, and Owner/Admin JWT backup-export validation remain outstanding.
 
 ---
 
 ## Overview
 
-OpenBiz Manager supports two complementary backup layers covering all **63 business-owned tables** (`52` core tables from `001`–`018` + `9` production `019`/`020` tables + `2` additive tables from `20261226000400`, plus root `public.businesses` = `64` public tables total):
+OpenBiz Manager supports two complementary backup layers covering all **63 business-owned tables** (`52` core business tables from `001`–`018` + `9` production `019`/`020` tables + `2` additive tables from `20261226000400`, plus root `public.businesses` = `64` public tables total):
 
 1. **In-App Business JSON Backup + Integrity Verification** (**Settings → Audit Log & Backup**)
    - **Live Mode**: Calls `GET /api/businesses/:businessId/backup-export` using the signed-in Owner/Admin Bearer JWT (enforces PostgreSQL RLS; **never** uses `SUPABASE_SERVICE_ROLE_KEY`). Passes `{ includeExtendedTables: true }` to export all **63** business-owned tables flatly via deterministic pagination (`id ASC`, or `matched_at ASC` for composite-key `cash_bank_reconciliation_items`) with zero fixed row limits, validates metadata/counts/IDs/foreign keys/storage manifest/SHA-256 before returning HTTP 200, and fails loudly if any table is missing, errors, or returns inconsistent counts.
    - **Demo Mode**: Exports the selected Demo business from IndexedDB (`openbiz_demo_db`) as a single in-memory snapshot with full validation. Also supports validated **Demo-only** restore scoped strictly to the target business ID (other Demo businesses stay untouched).
 2. **Logical PostgreSQL `pg_dump` / `pg_restore` + Private Storage Mirroring** (authoritative full-instance recovery for administrators)
    - `scripts/backup_db.sh` creates a compressed custom-format dump of the `public` schema inside a consistent PostgreSQL MVCC snapshot, verifies archive readability with `pg_restore --list`, and writes a mandatory `.sha256` checksum.
+   - The canonical migration chain includes `20261227000100_restore_rls_auto_enable_event_trigger.sql`, which recreates/verifies the `ensure_rls` event trigger during recovery; the restore drill must verify that trigger remains enabled and its function is not executable by API roles.
    - `scripts/backup_storage.mjs` backs up, verifies (offline or remote), and restores objects from all three private Storage buckets without ever making them public.
 
 > **Important Supabase Free-Tier Caveat**
@@ -65,7 +66,7 @@ npx supabase@latest link --project-ref <target-project-ref>
 npx supabase@latest migration list --remote
 ```
 
-For existing production clones where `001`–`018`, `20261223130829`, `019_cash_bank_ledger.sql`, `020_returns_warehouse_cash_bank_integration.sql`, and `20261224105322_revoke_public_rls_auto_enable` are already applied, apply **only** `20261226000400_prod_019_020_compatibility_and_remediation.sql` explicitly on the isolated staging target — never apply `20261226000100`–`20261226000300`.
+For existing production clones where `001`–`018`, `20261223130829`, `019_cash_bank_ledger.sql`, `020_returns_warehouse_cash_bank_integration.sql`, and `20261224105322_revoke_public_rls_auto_enable` are already applied, apply `20261226000400_prod_019_020_compatibility_and_remediation.sql`, followed by `20261227000100` through `20261227000400`, in order on the isolated staging target — never apply `20261226000100`–`20261226000300`.
 
 *(Migration `004` automatically provisions the three private buckets: `business-assets`, `document-pdfs`, and `expense-receipts` with RLS policies scoped by `{business_id}/...`.)*
 
@@ -103,8 +104,8 @@ export RESTORE_DB_URL="postgresql://postgres:<password>@<target-host>:5432/postg
 `restore_verify.sh`:
 1. Verifies the `.sha256` checksum (fails if missing unless `--allow-no-checksum` is explicitly passed).
 2. Checks `pg_restore --list` readability.
-3. Restores into `RESTORE_DB_URL` with `--exit-on-error --no-owner --no-privileges`.
-4. Confirms **all 64 public application tables** (`businesses` + `52` core tables from `001`–`018` + `11` tables from `019`/`020` & `20261226000400`) exist with **both** `rowsecurity = true` AND `relforcerowsecurity = true`.
+3. Builds a pg_restore TOC list that excludes the public-schema drop, the existing pg_trgm extension, and DEFAULT PRIVILEGES entries; restores individual objects with `--clean --exit-on-error --no-owner`, preserving per-object table/function ACLs while retaining target-managed default ACLs. It then reapplies the recorded grant/RLS/Storage policies.
+4. Confirms **all 64 business-scope public tables** (`businesses` + `52` core tables from `001`–`018` + `9` tables from `019`/`020` + `2` tables from `20261226000400`) exist with **both** `rowsecurity = true` AND `relforcerowsecurity = true`.
 5. Prints row counts across financial, daily-expense, project/milestone, cash/bank, reconciliation, warehouse, inventory, customer adjustment, vendor return, stock dispatch, RBAC, and audit tables.
 6. Runs orphan foreign-key checks across `daily_expense_registers`, `project_milestones`, `project_milestone_invoices`, `payment_allocations`, `cash_bank_movements`, `cash_bank_source_links`, `cash_bank_reconciliation_items`, `inventory_movements`, `customer_order_adjustments`, `vendor_return_cases`, `stock_dispatches`, and `stock_dispatch_items`.
 
@@ -159,7 +160,7 @@ After uploading, the script re-checks every entry in the JSON backup's `storageM
 
 ## 6. Authentication Users, Memberships & Employee Recovery
 
-**`pg_dump --schema=public` does NOT back up Supabase Auth user accounts (`auth.users`, `auth.identities`, passwords, MFA factors, or active sessions).**
+**`pg_dump --schema=public` (preserving table/function ACLs) does NOT back up Supabase Auth user accounts (`auth.users`, `auth.identities`, passwords, MFA factors, or active sessions).**
 
 - **Never** export passwords, password hashes, access tokens, refresh tokens, or service-role keys into ordinary business JSON backups (OpenBiz backup validation actively rejects bundles containing any of those fields).
 - **What IS preserved in OpenBiz backups**:
@@ -244,8 +245,8 @@ Demo Mode stores all workspaces locally in browser IndexedDB (`openbiz_demo_db`)
 Run quarterly (or before any major release):
 1. Take a fresh DB dump (`scripts/backup_db.sh`), private Storage archive (`scripts/backup_storage.mjs --mode=backup`), and one in-app JSON backup.
 2. Verify offline checksums (`sha256sum -c` and `scripts/backup_storage.mjs --mode=verify --bundle=...`).
-3. Spin up an **isolated** staging PostgreSQL / Supabase instance matching production (`001`–`018`, `20261223130829`, `019`, `020`, `20261224105322`), then apply **only** `20261226000400_prod_019_020_compatibility_and_remediation.sql` (do **not** apply `20261226000100`–`20261226000300`).
-4. Run `scripts/restore_verify.sh` against the isolated DB and confirm all **64 public tables** (`businesses` + 63 business-owned tables), `rowsecurity`, `relforcerowsecurity`, row counts, and orphan FK checks pass.
+3. Spin up an **isolated** staging PostgreSQL / Supabase instance matching production (`001`–`018`, `20261223130829`, `20261223142616`, `019`, `020`, and the already-applied `20261224105322` security state). Then apply `20261226000400`, `20261227000100`, `20261227000200`, `20261227000300`, and `20261227000400` in order. Do **not** apply archived `20261226000100`–`20261226000300` or the archived original non-conditional `20261224105322` SQL.
+4. Run `scripts/restore_verify.sh` against the isolated DB and confirm all **64 business-scope public tables** (`businesses` + 63 business-owned tables; global `currencies` is separate), `rowsecurity`, `relforcerowsecurity`, the `ensure_rls` event trigger, the corrected `businesses_select` policy, row counts, and orphan FK checks pass.
 5. Restore private Storage into the staging project and re-verify every DB asset reference.
 6. Provision a test Owner user and one restricted role user, map memberships, sign in, and confirm invoices, payments, daily expenses, projects/milestones, branding assets, PDFs, and RBAC restrictions work properly.
 7. Record the drill date, dump checksum, restored row counts, recovery duration, and issues found — then tear down the temporary staging database.

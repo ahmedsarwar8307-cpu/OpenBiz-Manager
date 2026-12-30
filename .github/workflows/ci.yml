@@ -33,6 +33,22 @@ jobs:
       - name: Build production bundle
         run: npm run build
 
+      - name: Verify Vercel serverless API routing locally
+        run: |
+          setsid npx --yes vercel@51.0.0 dev --local --listen 3100 > /tmp/openbiz-vercel.log 2>&1 &
+          server_pid=$!
+          trap 'kill -- -"$server_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:3100/api/health > /tmp/openbiz-vercel-health.json; then
+              cat /tmp/openbiz-vercel-health.json
+              grep -q '"service":"openbiz-manager"' /tmp/openbiz-vercel-health.json
+              exit 0
+            fi
+            sleep 2
+          done
+          cat /tmp/openbiz-vercel.log
+          exit 1
+
       - name: Install Playwright Chromium browser
         run: npx playwright install --with-deps chromium
 

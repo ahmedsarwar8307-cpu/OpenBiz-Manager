@@ -468,6 +468,8 @@ describe('Workstream 3 — Complete 63-Table Live Backup & Restore Script Covera
     const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
     expect(serverSrc).toContain('includeExtendedTables: true');
     expect(verifyScript).toContain('relforcerowsecurity');
+    expect(verifyScript).toContain('20261226000400_prod_019_020_compatibility_and_remediation.sql');
+    expect(verifyScript).toContain('20261227000500_validate_stock_dispatch_invoice_lines.sql');
     for (const spec of LIVE_EXTENDED_BACKUP_TABLES) {
       expect(verifyScript).toContain(`'${spec.table}'`);
     }
