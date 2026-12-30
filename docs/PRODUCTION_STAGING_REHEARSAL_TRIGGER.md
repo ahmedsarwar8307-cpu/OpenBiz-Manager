@@ -7,3 +7,5 @@ Restore ordering fix verified by automated regression test; authorised rehearsal
 Second restore-order fix: detach both migration-created stock-dispatch foreign keys around snapshot restore; rerun authorised rehearsal.
 
 Rerun the authorized isolated production snapshot rehearsal after detaching and restoring the stock-dispatch invoice FK.
+
+Rerun the authorized isolated production snapshot rehearsal after detaching and restoring the stock-dispatch invoice-item FK.
