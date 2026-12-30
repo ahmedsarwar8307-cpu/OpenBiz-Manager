@@ -143,6 +143,26 @@ BEGIN
     ALTER TABLE public.stock_dispatch_items
       DROP CONSTRAINT stock_dispatch_items_business_id_inventory_movement_id_fkey;
   END IF;
+  -- Local-only stock-dispatch tables also reference the businesses primary key.
+  -- Detach these two known FKs so pg_restore can replace businesses_pkey safely.
+  IF to_regclass('public.stock_dispatches') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatches'::regclass
+         AND conname = 'stock_dispatches_business_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatches
+      DROP CONSTRAINT stock_dispatches_business_id_fkey;
+  END IF;
+  IF to_regclass('public.stock_dispatch_items') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatch_items'::regclass
+         AND conname = 'stock_dispatch_items_business_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatch_items
+      DROP CONSTRAINT stock_dispatch_items_business_id_fkey;
+  END IF;
   -- The compatibility migration adds a customer-adjustment FK to the credit-note
   -- composite key. Detach only this known FK so pg_restore can replace that key.
   IF to_regclass('public.customer_order_adjustments') IS NOT NULL
@@ -243,6 +263,26 @@ BEGIN
       FOREIGN KEY (business_id, credit_note_id)
       REFERENCES public.credit_notes(business_id, id)
       ON DELETE RESTRICT;
+  END IF;
+  IF to_regclass('public.stock_dispatches') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatches'::regclass
+         AND conname = 'stock_dispatches_business_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatches
+      ADD CONSTRAINT stock_dispatches_business_id_fkey
+      FOREIGN KEY (business_id) REFERENCES public.businesses(id) ON DELETE RESTRICT;
+  END IF;
+  IF to_regclass('public.stock_dispatch_items') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatch_items'::regclass
+         AND conname = 'stock_dispatch_items_business_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatch_items
+      ADD CONSTRAINT stock_dispatch_items_business_id_fkey
+      FOREIGN KEY (business_id) REFERENCES public.businesses(id) ON DELETE RESTRICT;
   END IF;
 END $block$;
 SQL
