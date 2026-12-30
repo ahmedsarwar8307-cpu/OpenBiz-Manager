@@ -14,3 +14,5 @@ Fifth restore-order fix: detach and recreate the stock-dispatch inventory-moveme
 Sixth restore-order fix: detach and recreate the compatibility migration's customer-adjustment credit-note FK around pg_restore; rerun the authorized isolated production snapshot rehearsal.
 
 Seventh restore-order fix: detach and recreate both stock-dispatch business_id foreign keys around pg_restore; rerun the authorized isolated production snapshot rehearsal.
+
+Eighth restore-order fix: remove migration-created dependent views before pg_restore and recreate them through the compatibility migration; rerun the authorized isolated rehearsal.
