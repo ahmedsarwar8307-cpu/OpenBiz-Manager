@@ -26,6 +26,14 @@ describe('isolated production snapshot restore ordering', () => {
     expect(reattachProduct).toBeGreaterThan(restore);
     expect(script).toContain('REFERENCES public.products(business_id, id)');
 
+    const detachInvoice = script.indexOf('DROP CONSTRAINT stock_dispatches_business_id_invoice_id_fkey');
+    const reattachInvoice = script.indexOf('ADD CONSTRAINT stock_dispatches_business_id_invoice_id_fkey');
+    expect(detachInvoice).toBeGreaterThan(-1);
+    expect(detachInvoice).toBeLessThan(restore);
+    expect(reattachInvoice).toBeGreaterThan(restore);
+    expect(script).toContain('REFERENCES public.invoices(business_id, id)');
+
     expect(script).not.toMatch(/DROP CONSTRAINT stock_dispatches_business_id_warehouse_id_fkey[^;]*CASCADE/i);
+    expect(script).not.toMatch(/DROP CONSTRAINT stock_dispatches_business_id_invoice_id_fkey[^;]*CASCADE/i);
   });
 });
