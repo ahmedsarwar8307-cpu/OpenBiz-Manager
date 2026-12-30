@@ -54,6 +54,18 @@ describe('isolated production snapshot restore ordering', () => {
     expect(reattachCreditNote).toBeGreaterThan(restore);
     expect(script).toContain('REFERENCES public.credit_notes(business_id, id)');
 
+    const detachDispatchBusiness = script.indexOf('DROP CONSTRAINT stock_dispatches_business_id_fkey');
+    const reattachDispatchBusiness = script.indexOf('ADD CONSTRAINT stock_dispatches_business_id_fkey');
+    expect(detachDispatchBusiness).toBeGreaterThan(-1);
+    expect(detachDispatchBusiness).toBeLessThan(restore);
+    expect(reattachDispatchBusiness).toBeGreaterThan(restore);
+    expect(script).toContain('FOREIGN KEY (business_id) REFERENCES public.businesses(id) ON DELETE RESTRICT');
+
+    const detachDispatchItemBusiness = script.indexOf('DROP CONSTRAINT stock_dispatch_items_business_id_fkey');
+    const reattachDispatchItemBusiness = script.indexOf('ADD CONSTRAINT stock_dispatch_items_business_id_fkey');
+    expect(detachDispatchItemBusiness).toBeGreaterThan(-1);
+    expect(detachDispatchItemBusiness).toBeLessThan(restore);
+    expect(reattachDispatchItemBusiness).toBeGreaterThan(restore);
     expect(script).not.toMatch(/DROP CONSTRAINT stock_dispatches_business_id_warehouse_id_fkey[^;]*CASCADE/i);
     expect(script).not.toMatch(/DROP CONSTRAINT stock_dispatch_items_business_id_invoice_item_id_fkey[^;]*CASCADE/i);
     expect(script).not.toMatch(/DROP CONSTRAINT stock_dispatch_items_business_id_inventory_movement_id_fkey[^;]*CASCADE/i);
