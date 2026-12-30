@@ -8,6 +8,15 @@ describe('isolated production snapshot restore ordering', () => {
     'utf8',
   );
 
+  it('drops migration-created dependent views before pg_restore so base tables can be replaced', () => {
+    const dropViews = script.indexOf('DROP VIEW IF EXISTS public.v_sales_cogs_summary');
+    const restore = script.indexOf('Restoring dump into target verification database');
+    expect(dropViews).toBeGreaterThan(-1);
+    expect(dropViews).toBeLessThan(restore);
+    expect(script).toContain('DROP VIEW IF EXISTS public.v_warehouse_stock_balances');
+    expect(script).toContain('Applying the forward-only 019/020 production compatibility bridge');
+  });
+
   it('detaches and restores only the migration-created stock-dispatch warehouse FK around pg_restore', () => {
     const detach = script.indexOf('DROP CONSTRAINT stock_dispatches_business_id_warehouse_id_fkey');
     const restore = script.indexOf('Restoring dump into target verification database');
