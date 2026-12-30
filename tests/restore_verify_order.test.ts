@@ -47,9 +47,17 @@ describe('isolated production snapshot restore ordering', () => {
     expect(reattachMovement).toBeGreaterThan(restore);
     expect(script).toContain('REFERENCES public.inventory_movements(business_id, id)');
 
+    const detachCreditNote = script.indexOf('DROP CONSTRAINT fk_customer_order_adjustments_credit_note');
+    const reattachCreditNote = script.indexOf('ADD CONSTRAINT fk_customer_order_adjustments_credit_note');
+    expect(detachCreditNote).toBeGreaterThan(-1);
+    expect(detachCreditNote).toBeLessThan(restore);
+    expect(reattachCreditNote).toBeGreaterThan(restore);
+    expect(script).toContain('REFERENCES public.credit_notes(business_id, id)');
+
     expect(script).not.toMatch(/DROP CONSTRAINT stock_dispatches_business_id_warehouse_id_fkey[^;]*CASCADE/i);
     expect(script).not.toMatch(/DROP CONSTRAINT stock_dispatch_items_business_id_invoice_item_id_fkey[^;]*CASCADE/i);
     expect(script).not.toMatch(/DROP CONSTRAINT stock_dispatch_items_business_id_inventory_movement_id_fkey[^;]*CASCADE/i);
+    expect(script).not.toMatch(/DROP CONSTRAINT fk_customer_order_adjustments_credit_note[^;]*CASCADE/i);
     expect(script).not.toMatch(/DROP CONSTRAINT stock_dispatches_business_id_invoice_id_fkey[^;]*CASCADE/i);
   });
 });
