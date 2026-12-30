@@ -111,6 +111,17 @@ BEGIN
     ALTER TABLE public.stock_dispatch_items
       DROP CONSTRAINT stock_dispatch_items_business_id_product_id_fkey;
   END IF;
+  -- The stock-dispatch invoice FK also depends on the invoices composite key
+  -- that the older production snapshot replaces during the clean restore.
+  IF to_regclass('public.stock_dispatches') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatches'::regclass
+         AND conname = 'stock_dispatches_business_id_invoice_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatches
+      DROP CONSTRAINT stock_dispatches_business_id_invoice_id_fkey;
+  END IF;
 END $block$;
 SQL
 
@@ -151,6 +162,18 @@ BEGIN
       ADD CONSTRAINT stock_dispatch_items_business_id_product_id_fkey
       FOREIGN KEY (business_id, product_id)
       REFERENCES public.products(business_id, id)
+      ON DELETE RESTRICT;
+  END IF;
+  IF to_regclass('public.stock_dispatches') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatches'::regclass
+         AND conname = 'stock_dispatches_business_id_invoice_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatches
+      ADD CONSTRAINT stock_dispatches_business_id_invoice_id_fkey
+      FOREIGN KEY (business_id, invoice_id)
+      REFERENCES public.invoices(business_id, id)
       ON DELETE RESTRICT;
   END IF;
 END $block$;
