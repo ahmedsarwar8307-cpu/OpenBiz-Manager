@@ -11,3 +11,4 @@ Rerun the authorized isolated production snapshot rehearsal after detaching and 
 Rerun the authorized isolated production snapshot rehearsal after detaching and restoring the stock-dispatch invoice-item FK.
 
 Fifth restore-order fix: detach and recreate the stock-dispatch inventory-movement FK around pg_restore; rerun the authorized isolated production snapshot rehearsal.
+Sixth restore-order fix: detach and recreate the compatibility migration's customer-adjustment credit-note FK around pg_restore; rerun the authorized isolated production snapshot rehearsal.
