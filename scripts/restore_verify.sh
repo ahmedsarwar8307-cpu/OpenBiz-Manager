@@ -143,6 +143,17 @@ BEGIN
     ALTER TABLE public.stock_dispatch_items
       DROP CONSTRAINT stock_dispatch_items_business_id_inventory_movement_id_fkey;
   END IF;
+  -- The compatibility migration adds a customer-adjustment FK to the credit-note
+  -- composite key. Detach only this known FK so pg_restore can replace that key.
+  IF to_regclass('public.customer_order_adjustments') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.customer_order_adjustments'::regclass
+         AND conname = 'fk_customer_order_adjustments_credit_note'
+     ) THEN
+    ALTER TABLE public.customer_order_adjustments
+      DROP CONSTRAINT fk_customer_order_adjustments_credit_note;
+  END IF;
 END $block$;
 SQL
 
@@ -219,6 +230,18 @@ BEGIN
       ADD CONSTRAINT stock_dispatch_items_business_id_inventory_movement_id_fkey
       FOREIGN KEY (business_id, inventory_movement_id)
       REFERENCES public.inventory_movements(business_id, id)
+      ON DELETE RESTRICT;
+  END IF;
+  IF to_regclass('public.customer_order_adjustments') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.customer_order_adjustments'::regclass
+         AND conname = 'fk_customer_order_adjustments_credit_note'
+     ) THEN
+    ALTER TABLE public.customer_order_adjustments
+      ADD CONSTRAINT fk_customer_order_adjustments_credit_note
+      FOREIGN KEY (business_id, credit_note_id)
+      REFERENCES public.credit_notes(business_id, id)
       ON DELETE RESTRICT;
   END IF;
 END $block$;
