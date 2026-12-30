@@ -86,6 +86,7 @@ echo "Temporarily removing migration-created views that depend on tables replace
 psql "$RESTORE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
 DROP VIEW IF EXISTS public.v_sales_cogs_summary;
 DROP VIEW IF EXISTS public.v_warehouse_stock_balances;
+DROP VIEW IF EXISTS public.v_cash_bank_account_balances;
 SQL
 
 echo "Temporarily detaching the migration-created stock-dispatch FK that references the warehouse composite key..."
