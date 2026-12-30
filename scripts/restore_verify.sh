@@ -122,6 +122,16 @@ BEGIN
     ALTER TABLE public.stock_dispatches
       DROP CONSTRAINT stock_dispatches_business_id_invoice_id_fkey;
   END IF;
+  -- Stock-dispatch items also reference the invoice_items composite key.
+  IF to_regclass('public.stock_dispatch_items') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatch_items'::regclass
+         AND conname = 'stock_dispatch_items_business_id_invoice_item_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatch_items
+      DROP CONSTRAINT stock_dispatch_items_business_id_invoice_item_id_fkey;
+  END IF;
 END $block$;
 SQL
 
@@ -174,6 +184,18 @@ BEGIN
       ADD CONSTRAINT stock_dispatches_business_id_invoice_id_fkey
       FOREIGN KEY (business_id, invoice_id)
       REFERENCES public.invoices(business_id, id)
+      ON DELETE RESTRICT;
+  END IF;
+  IF to_regclass('public.stock_dispatch_items') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'public.stock_dispatch_items'::regclass
+         AND conname = 'stock_dispatch_items_business_id_invoice_item_id_fkey'
+     ) THEN
+    ALTER TABLE public.stock_dispatch_items
+      ADD CONSTRAINT stock_dispatch_items_business_id_invoice_item_id_fkey
+      FOREIGN KEY (business_id, invoice_item_id)
+      REFERENCES public.invoice_items(business_id, id)
       ON DELETE RESTRICT;
   END IF;
 END $block$;
