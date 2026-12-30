@@ -9,3 +9,5 @@ Second restore-order fix: detach both migration-created stock-dispatch foreign k
 Rerun the authorized isolated production snapshot rehearsal after detaching and restoring the stock-dispatch invoice FK.
 
 Rerun the authorized isolated production snapshot rehearsal after detaching and restoring the stock-dispatch invoice-item FK.
+
+Fifth restore-order fix: detach and recreate the stock-dispatch inventory-movement FK around pg_restore; rerun the authorized isolated production snapshot rehearsal.
