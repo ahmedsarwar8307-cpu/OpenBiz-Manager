@@ -16,3 +16,5 @@ Sixth restore-order fix: detach and recreate the compatibility migration's custo
 Seventh restore-order fix: detach and recreate both stock-dispatch business_id foreign keys around pg_restore; rerun the authorized isolated production snapshot rehearsal.
 
 Eighth restore-order fix: remove migration-created dependent views before pg_restore and recreate them through the compatibility migration; rerun the authorized isolated rehearsal.
+
+Ninth restore-order fix: remove the cash-bank account balances view before replacing cash_bank_movements; rerun the authorised isolated rehearsal.
